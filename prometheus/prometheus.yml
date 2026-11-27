@@ -7,6 +7,16 @@ global:
   evaluation_interval: 15s
   scrape_timeout: 15s
 
+# Prometheus deletes the oldest data once it is 15 days old, or once the data
+# reaches the size cap, whichever comes first. 15 days is Prometheus's
+# default, set here because a size limit alone drops it. installer/install.sh
+# sets the size cap on the size line, which it finds by its comment (0B means
+# no cap).
+storage:
+  tsdb:
+    retention:
+      time: 15d
+      size: 0B  # __PROMETHEUS_RETENTION_SIZE__
 rule_files:
   - /etc/prometheus/rules/cost.yml
   - /etc/prometheus/rules/pcs-compat.yml

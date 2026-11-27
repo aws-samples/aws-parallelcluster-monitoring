@@ -29,6 +29,12 @@
 #              Head, login and unidentified nodes still fail.
 #   --compute-failure=fail
 #              Every failed install exits non-zero. This is the default.
+#   --prometheus-retention-size=SIZE
+#              Head and login nodes: the size cap on Prometheus data, for
+#              example 20GB (units B, KB, MB, GB, TB, PB, EB). It is saved in
+#              /etc/aws-parallelcluster-monitoring/prometheus.env and kept by
+#              later runs. Default: a quarter of the disk that holds Docker's
+#              data. Data older than 15 days is deleted either way.
 #
 set -euo pipefail
 
@@ -57,8 +63,11 @@ while [[ $# -gt 0 ]]; do
             role="${arg#--role=}" ;;
         --compute-failure=fail|--compute-failure=continue)
             COMPUTE_FAILURE="${arg#*=}" ;;
+        --prometheus-retention-size=?*)
+            # installer/install.sh validates and saves it.
+            export PROMETHEUS_RETENTION_SIZE="${arg#*=}" ;;
         -*)
-            echo "ERROR: unknown option '${arg}'. Options: --role login|compute, --compute-failure=continue" >&2
+            echo "ERROR: unknown option '${arg}'. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE" >&2
             exit 2 ;;
         *)
             npos=$((npos + 1))
@@ -76,7 +85,7 @@ if [[ "${role_given}" == 1 ]]; then
         login|compute) export MONITORING_ROLE="${role}" ;;
         *)
             echo "ERROR: --role must be login or compute, not '${role}'" >&2
-            echo "Usage: post-install.sh [ref] [repo_slug] [options]. Options: --role login|compute, --compute-failure=continue" >&2
+            echo "Usage: post-install.sh [ref] [repo_slug] [options]. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE" >&2
             exit 2
             ;;
     esac

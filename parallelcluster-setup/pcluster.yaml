@@ -17,6 +17,11 @@
 #                     # compute node's bootstrap; the node runs without
 #                     # monitoring and the ComputeNodeNotMonitored alert fires.
 #                     # Default: --compute-failure=fail. Head nodes always fail.
+#     - --prometheus-retention-size=SIZE
+#                     # HeadNode only: the size cap on Prometheus data, for
+#                     # example 20GB. Default: a quarter of the disk that
+#                     # holds Docker's data. Data older than 15 days is
+#                     # deleted either way.
 #                     # See "Installer options" in the README.
 #
 # Testing from a fork:

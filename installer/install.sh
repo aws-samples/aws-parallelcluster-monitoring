@@ -104,6 +104,10 @@ case "${PLATFORM_NODE_TYPE}" in
         # sed token replacement needed. Variables auto-resolve from
         # Prometheus labels (head_instance_id) or user input (fsx_id,
         # s3_bucket). Only prometheus.yml still needs region substitution.
+        # The size cap on Prometheus data (prometheus_retention_size). Read it
+        # before prometheus.yml changes, so an invalid value stops the install
+        # with the file as the last good run left it.
+        prometheus_retention="$(prometheus_retention_size)"
         # Pick the right Prometheus config for the platform.
         if [[ "${PLATFORM}" == "pcs" ]]; then
             cp "${MONITORING_HOME}/prometheus/prometheus-pcs.yml" \
@@ -149,6 +153,15 @@ case "${PLATFORM_NODE_TYPE}" in
         sed -i "s/__AWS_REGION__/${PLATFORM_REGION}/g"        "${MONITORING_HOME}/grafana/datasources/datasource.yml"
         sed -i "s|__MONITORING_HOME__|${MONITORING_HOME}|g" "${MONITORING_HOME}/compose/head.yml"
         sed -i "s|__CREDS_GID__|${creds_gid}|g" "${MONITORING_HOME}/compose/head.yml"
+        # Size cap on Prometheus data, read above. The sed keeps the anchor
+        # comment, so an in-place re-run sets the cap again.
+        if grep -q -E '^ *size: [^ ]+ +# __PROMETHEUS_RETENTION_SIZE__$' "${MONITORING_HOME}/prometheus/prometheus.yml"; then
+            sed -i -E "s|^( *size: )[^ ]+( +# __PROMETHEUS_RETENTION_SIZE__)$|\1${prometheus_retention}\2|" \
+                "${MONITORING_HOME}/prometheus/prometheus.yml"
+            log "Prometheus keeps 15 days of data, or less once it reaches ${prometheus_retention}"
+        else
+            warn "prometheus.yml has no retention size line; Prometheus data has no size cap"
+        fi
 
         # Deploy platform-specific dashboards alongside the shared ones.
         # The per-platform subdir is named 'pcluster' / 'pcs' (NOT the

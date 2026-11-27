@@ -7,7 +7,8 @@ installer with `RES_ENVIRONMENT_NAME` no longer gives Prometheus a duplicate
 scrape job, and resolving `latest` no longer depends on the rate-limited
 GitHub REST API. It also adds an opt-in setting that keeps a failed install
 from failing a compute node's bootstrap, and an alert for compute nodes that
-send no metrics.
+send no metrics. Prometheus data on head and login nodes now has a size cap
+by default, so it can't fill the disk.
 
 ### Added
 - **`post-install.sh --compute-failure=continue`** (the repo review's D5).
@@ -60,6 +61,30 @@ send no metrics.
   call ended the script first, with exit status 1 and no message. So with
   earlier releases, a node whose lookup was rate-limited (HTTP 403) failed
   its bootstrap without saying why.
+- **Prometheus data has a size cap by default** on head and login nodes
+  (the repo review's D4). Before, only the 15-day time limit applied, so a
+  large or busy cluster could fill the disk that holds Docker's data, which
+  is usually the root volume. The default cap is a quarter of that disk's
+  size, computed at install: about 12 GiB on a 50 GiB root volume, and
+  about 8 GiB on a 32 GiB one. That leaves the rest for the OS, the images,
+  Slurm, logs and, on ParallelCluster, the `/home` that the head node
+  exports. Set another cap with `post-install.sh
+  --prometheus-retention-size=SIZE` (for example `20GB`), or with
+  `PROMETHEUS_RETENTION_SIZE=SIZE` on an `installer/install.sh` re-run. The
+  installer saves a value that you set in
+  `/etc/aws-parallelcluster-monitoring/prometheus.env` and reuses it on
+  later runs; delete the file to go back to the default. An invalid value
+  stops the install before Prometheus restarts. The cap and the time limit
+  are now set in `prometheus.yml` (`storage.tsdb.retention`), where
+  Prometheus 3.16 expects them. The time limit is unchanged at 15 days.
+  How much history is kept: 15 days, unless the data reaches the cap
+  first. Then Prometheus keeps about cap ÷ (samples per second × bytes per
+  sample × 86,400) days. Prometheus documents 1 to 2 bytes per sample. For
+  example, 100 compute nodes with about 1,000 series each, scraped every
+  15 s, give about 6,700 samples per second. With the 12 GiB default that
+  is 11 to 22 days, so between 11 and 15 days of history. With the 8 GiB
+  default it is 7 to 15 days. A cluster of 10 such nodes keeps 15 days
+  either way.
 
 ### Fixed
 
@@ -93,6 +118,20 @@ send no metrics.
   lifecycle actions and with user data, where a failure shows, and why head
   and login nodes stay fatal. `parallelcluster-setup/pcluster.yaml` lists
   the option.
+- README: "Prometheus disk use", under "Installer options": the default cap
+  and why, how to set it at creation and on a running node, how to reset
+  it, how to size it, and where to see the cap in effect.
+  `parallelcluster-setup/pcluster.yaml` lists the option.
+
+### Upgrade notes
+
+- If the Prometheus data on a head or login node is already larger than
+  the new default cap, Prometheus deletes the oldest blocks above the cap
+  when it restarts during the upgrade. To keep more, pass
+  `--prometheus-retention-size=SIZE` on the `post-install.sh` run that
+  upgrades the node, or set `PROMETHEUS_RETENTION_SIZE=SIZE` for that run.
+  The installer of earlier releases ignores the setting, so setting it
+  before the upgrade has no effect. Later runs reuse the value.
 
 ## v3.2 — 2026-11-27
 

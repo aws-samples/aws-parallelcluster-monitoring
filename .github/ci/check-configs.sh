@@ -33,6 +33,12 @@ LOGIN_INSTANCE_ID=i-0123456789abcdef0
 RES_ENVIRONMENT_NAME=ci-res
 MONITORING_HOME=/opt/aws-parallelcluster-monitoring
 CREDS_GID=990
+# The size cap on Prometheus data, as install.sh computes it for a 50 GiB
+# disk (a quarter, in MiB).
+PROMETHEUS_RETENTION_SIZE=12800MB
+# install.sh finds the size line by this anchor comment, which stays in the
+# rendered prometheus.yml so that the next run can set the cap again.
+RETENTION_LINE_RE='^( *size: )[^ ]+( +# __PROMETHEUS_RETENTION_SIZE__)$'
 
 fail() {
     echo "ERROR $*" >&2
@@ -59,10 +65,15 @@ image_of() {
     echo "${image}"
 }
 
+# Every placeholder must be rendered. The anchor comment of the Prometheus
+# size line is not a placeholder (see RETENTION_LINE_RE).
 no_placeholders() {
-    if grep -n -E '__[A-Z][A-Z0-9_]*__' "$@"; then
-        fail "a placeholder is left in the rendered file above"
-    fi
+    local f
+    for f in "$@"; do
+        if sed -E "s/${RETENTION_LINE_RE}/\1/" "${f}" | grep -n -E '__[A-Z][A-Z0-9_]*__'; then
+            fail "a placeholder is left in the rendered file ${f}, on the line above"
+        fi
+    done
 }
 
 check_prometheus() {
@@ -79,7 +90,7 @@ check_prometheus() {
     "${promtool[@]}" --version
 
     # The order of install.sh: platform placeholders, then the RES snippet,
-    # then the region.
+    # then the region, then the size cap.
     for platform in pc pcs; do
         for res in "" -res; do
             f="${TMP}/${platform}${res}.yml"
@@ -94,6 +105,9 @@ check_prometheus() {
                 sed "s|__RES_ENVIRONMENT_NAME__|${RES_ENVIRONMENT_NAME}|g" prometheus/prometheus-res.yml >> "${f}"
             fi
             sed -i "s/__AWS_REGION__/${REGION}/g" "${f}"
+            grep -q -E "${RETENTION_LINE_RE}" "${f}" \
+                || fail "${platform}${res}: no size line with the # __PROMETHEUS_RETENTION_SIZE__ anchor, so install.sh would set no size cap"
+            sed -i -E "s/${RETENTION_LINE_RE}/\1${PROMETHEUS_RETENTION_SIZE}\2/" "${f}"
             no_placeholders "${f}"
             echo "== promtool check config: ${platform}${res:+ with the RES snippet}"
             "${promtool[@]}" check config "/tmp/ci/${f##*/}"

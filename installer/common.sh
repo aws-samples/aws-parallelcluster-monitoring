@@ -498,6 +498,56 @@ add_res_scrape_job() {
 }
 
 # ---------------------------------------------------------------------------
+# Print the size cap on Prometheus data (storage.tsdb.retention.size in
+# prometheus.yml). Prometheus deletes its oldest blocks once the data reaches
+# the cap, or once they are 15 days old. The first source that gives a value
+# wins:
+#   1. PROMETHEUS_RETENTION_SIZE (post-install.sh --prometheus-retention-size).
+#      It is validated and saved to ${MONITORING_ETC_DIR}/prometheus.env, so
+#      later re-runs and upgrades keep it: a re-run that fell back to a
+#      smaller default would delete history.
+#   2. The value an earlier run saved there.
+#   3. The default: a quarter of the file system that holds Docker's data
+#      root, where the prometheus-data volume lives, in whole MiB. Prometheus
+#      then takes at most a quarter of that disk, whatever its size. The rest
+#      stays for the OS, the images, Slurm, logs, ParallelCluster's /home
+#      (the head node exports it from its root volume) and the write-ahead
+#      log, which counts toward the cap but is never deleted to meet it.
+# Prometheus reads "MB" and the other units as powers of 1024. Delete the
+# file and re-run install.sh to go back to the default.
+# ---------------------------------------------------------------------------
+MONITORING_ETC_DIR=/etc/aws-parallelcluster-monitoring
+prometheus_retention_size() {
+    local re='^[1-9][0-9]*(B|KB|MB|GB|TB|PB|EB)$'
+    local env_file="${MONITORING_ETC_DIR}/prometheus.env" saved="" root="" bytes=""
+    if [[ -n "${PROMETHEUS_RETENTION_SIZE:-}" ]]; then
+        [[ "${PROMETHEUS_RETENTION_SIZE}" =~ ${re} ]] \
+            || die "Invalid Prometheus retention size '${PROMETHEUS_RETENTION_SIZE}': use a whole number followed by B, KB, MB, GB, TB, PB or EB, for example 20GB"
+        if ! { install -d -m 0755 "${MONITORING_ETC_DIR}" \
+                && printf 'PROMETHEUS_RETENTION_SIZE=%s\n' "${PROMETHEUS_RETENTION_SIZE}" > "${env_file}.new" \
+                && chmod 0644 "${env_file}.new" \
+                && mv -f "${env_file}.new" "${env_file}"; }; then
+            die "Could not save the Prometheus retention size to ${env_file}"
+        fi
+        echo "${PROMETHEUS_RETENTION_SIZE}"
+        return 0
+    fi
+    if [[ -r "${env_file}" ]]; then
+        saved="$(sed -n 's/^PROMETHEUS_RETENTION_SIZE=//p' "${env_file}" | tail -n 1)" || saved=""
+        if [[ "${saved}" =~ ${re} ]]; then
+            echo "${saved}"
+            return 0
+        fi
+        warn "Ignoring ${env_file}: no valid PROMETHEUS_RETENTION_SIZE line"
+    fi
+    root="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null)" || root=""
+    [[ -n "${root}" && -d "${root}" ]] || root=/
+    bytes="$(df -P -B1 "${root}" 2>/dev/null | awk 'NR==2 {print $2}')" || bytes=""
+    [[ "${bytes}" =~ ^[0-9]+$ ]] || die "Could not read the size of the file system that holds ${root}"
+    echo "$((bytes / 4 / 1048576))MB"
+}
+
+# ---------------------------------------------------------------------------
 # Prometheus reads prometheus.yml and its rule files only at start. Compose
 # doesn't recreate the container when only bind-mounted files change, and the
 # single-file bind mount of prometheus.yml still points at the inode that tar

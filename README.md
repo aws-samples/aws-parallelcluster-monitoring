@@ -548,6 +548,7 @@ option stops the install with exit status 2 and lists the valid options.
 |---|---|---|---|
 | `--role login\|compute` | AWS PCS | The node's role, for node groups whose instances have no `monitoring-role` tag, such as those in [standard configuration](#standard-configuration-node-lifecycle-actions). `login` runs the monitoring stack, `compute` the exporters. Also `--role=<role>`. | the `monitoring-role` instance tag, else `compute` |
 | `--compute-failure=continue` | compute | A failed install doesn't fail the node's bootstrap, so the node joins the cluster without monitoring. | `--compute-failure=fail`: every failed install fails the bootstrap |
+| `--prometheus-retention-size=SIZE` | head and login | The size cap on Prometheus data, for example `20GB`. See [Prometheus disk use](#prometheus-disk-use). | a quarter of the disk that holds Docker's data |
 
 ### Failed installs on compute nodes
 
@@ -628,6 +629,75 @@ tmp="$(mktemp)" &&
     curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/main/post-install.sh -o "${tmp}" &&
     bash "${tmp}" latest --compute-failure=continue
 ```
+
+### Prometheus disk use
+
+Prometheus on the head or login node keeps its data in the `prometheus-data`
+Docker volume, on the disk that holds Docker's data (`/var/lib/docker`,
+usually the root volume). Prometheus deletes the oldest data once it is 15
+days old, or once the data reaches a size cap, whichever comes first.
+
+By default the cap is a quarter of the size of that disk, computed at
+install and written in MiB. That is about 12 GiB on a 50 GiB root volume
+and about 8 GiB on a 32 GiB one. Prometheus then can't fill the disk, and
+the rest stays for the OS, the container images, Slurm, logs and, on
+ParallelCluster, `/home`, which the head node exports from its root volume.
+The 15-day time limit is the same as before.
+
+To set the cap when you create the cluster, pass the option on the head
+node or the login node.
+
+ParallelCluster, under `HeadNode`:
+
+```yaml
+CustomActions:
+  OnNodeConfigured:
+    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/main/post-install.sh
+    Args:
+      - latest
+      - --prometheus-retention-size=20GB
+```
+
+AWS PCS, login node user data:
+
+```bash
+#!/bin/bash
+tmp="$(mktemp)" &&
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/main/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" latest --prometheus-retention-size=20GB
+```
+
+To change it on a running head or login node:
+
+```bash
+sudo PROMETHEUS_RETENTION_SIZE=20GB bash /opt/aws-parallelcluster-monitoring/installer/install.sh
+```
+
+The size is a whole number followed by `B`, `KB`, `MB`, `GB`, `TB`, `PB` or
+`EB`. Prometheus reads these units as powers of 1024, so `20GB` is 20 GiB.
+Any other value stops the install before Prometheus restarts.
+
+The installer saves a value that you set in
+`/etc/aws-parallelcluster-monitoring/prometheus.env`, and later runs and
+upgrades use it. To go back to the default, delete that file and run the
+installer again.
+
+When you size the cap:
+
+- The cap counts the write-ahead log, which holds the last few hours of
+  samples and is never deleted to meet the cap. Leave room for it.
+- Keep at least 24 hours of data. The Cluster Costs projection and the idle
+  panels of the Cluster Summary dashboard read the last 24 hours.
+- When the cap is reached first, Prometheus keeps about
+  cap ÷ (samples per second × bytes per sample × 86,400) days of data.
+  Prometheus stores 1 to 2 bytes per sample.
+
+To see the cap in effect, look for the line
+`Prometheus keeps 15 days of data, or less once it reaches <size>` in
+`/var/log/parallelcluster-monitoring-install.log`, or open
+`https://localhost:8443/prometheus/api/v1/status/runtimeinfo` through the
+SSM port forward (Option B of [Access Grafana](#access-grafana)) and read
+`storageRetention`, for example `15d or 12GiB487MiB`.
 
 ## Monitoring Amazon RES desktops
 
