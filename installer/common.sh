@@ -479,6 +479,25 @@ require_python3() {
 }
 
 # ---------------------------------------------------------------------------
+# Add the res_instances scrape job to prometheus.yml for one RES environment:
+#   add_res_scrape_job <prometheus.yml> <prometheus-res.yml> <environment name>
+# The fragment starts with a "# BEGIN res_instances" line and ends with
+# "# END res_instances". Every block between such lines is deleted first, so
+# any number of runs leaves one job, for the last name given. Appending
+# alone, as earlier releases did, added a second job with the same name on
+# a re-run, and Prometheus refuses to start with that. install.sh calls this
+# only when RES_ENVIRONMENT_NAME is set: a run without it leaves
+# prometheus.yml alone, so on ParallelCluster, where the file is edited in
+# place, the job stays. No unmarked job from an older release can be in the
+# file: a new installer arrives in a new tree, with a fresh prometheus.yml.
+# ---------------------------------------------------------------------------
+add_res_scrape_job() {
+    local config="$1" fragment="$2" env_name="$3"
+    sed -i '/^# BEGIN res_instances/,/^# END res_instances/d' "${config}" \
+        && sed "s|__RES_ENVIRONMENT_NAME__|${env_name}|g" "${fragment}" >> "${config}"
+}
+
+# ---------------------------------------------------------------------------
 # Prometheus reads prometheus.yml and its rule files only at start. Compose
 # doesn't recreate the container when only bind-mounted files change, and the
 # single-file bind mount of prometheus.yml still points at the inode that tar

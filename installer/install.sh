@@ -128,15 +128,16 @@ case "${PLATFORM_NODE_TYPE}" in
         fi
         # Amazon RES (Research and Engineering Studio) VDI discovery — opt-in.
         # Only when RES_ENVIRONMENT_NAME is set on this monitoring node do we
-        # append the res_instances scrape job, so RES desktops populate the
-        # RES Node List / Details dashboards. No-op otherwise; non-RES
-        # deployments are completely unchanged. Appended BEFORE the region
+        # add the res_instances scrape job, so RES desktops populate the
+        # RES Node List / Details dashboards. Each run with the variable
+        # replaces the job (add_res_scrape_job), with the same name or a new
+        # one; a run without it leaves prometheus.yml as it is. Non-RES
+        # deployments are completely unchanged. Added BEFORE the region
         # substitution below so the snippet's __AWS_REGION__ is resolved too.
         if [[ -n "${RES_ENVIRONMENT_NAME:-}" && -f "${MONITORING_HOME}/prometheus/prometheus-res.yml" ]]; then
             log "RES discovery enabled for environment: ${RES_ENVIRONMENT_NAME}"
-            sed "s|__RES_ENVIRONMENT_NAME__|${RES_ENVIRONMENT_NAME}|g" \
-                "${MONITORING_HOME}/prometheus/prometheus-res.yml" \
-                >> "${MONITORING_HOME}/prometheus/prometheus.yml"
+            add_res_scrape_job "${MONITORING_HOME}/prometheus/prometheus.yml" \
+                "${MONITORING_HOME}/prometheus/prometheus-res.yml" "${RES_ENVIRONMENT_NAME}"
         fi
         sed -i "s/__AWS_REGION__/${PLATFORM_REGION}/g"        "${MONITORING_HOME}/prometheus/prometheus.yml"
         sed -i "s/__AWS_REGION__/${PLATFORM_REGION}/g"        "${MONITORING_HOME}/cloudwatch-exporter/config.yml"

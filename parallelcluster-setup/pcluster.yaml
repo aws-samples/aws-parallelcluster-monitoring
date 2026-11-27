@@ -5,7 +5,11 @@
 #
 # post-install.sh accepts up to two args:
 #   Args:
-#     - <ref>         # tag (e.g. v3.0), branch (e.g. main), or latest. Default: latest
+#     - <ref>         # tag (e.g. v3.0), branch (e.g. main), or latest. Default: latest.
+#                     # latest is the release that
+#                     # https://github.com/<repo_slug>/releases/latest points to
+#                     # when the node boots; the install fails if that can't be
+#                     # read. This example pins v3.0, in Args and in Script.
 #     - <repo_slug>   # owner/repo. Default: aws-samples/aws-parallelcluster-monitoring
 #
 # Testing from a fork:

@@ -1,3 +1,4 @@
+# BEGIN res_instances (installer/install.sh replaces this block on every run with RES_ENVIRONMENT_NAME)
 #
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
@@ -6,7 +7,11 @@
 #
 # This snippet is APPENDED to prometheus.yml by installer/install.sh ONLY
 # when RES_ENVIRONMENT_NAME is set on the monitoring (head/login) node. It is
-# never active otherwise, so non-RES deployments are unaffected.
+# never active otherwise, so non-RES deployments are unaffected. A re-run
+# with RES_ENVIRONMENT_NAME first deletes the block from the BEGIN line to
+# the END line, then appends it again (add_res_scrape_job in
+# installer/common.sh), so prometheus.yml holds one res_instances job, for
+# the last environment name given. Keep both marker lines.
 #
 # RES tags every VDI instance with `res:EnvironmentName` (and project/owner
 # tags). We discover those instances by tag and force a constant
@@ -63,3 +68,4 @@
         target_label: res_project
       - source_labels: [__meta_ec2_tag_Name]
         target_label: res_desktop
+# END res_instances

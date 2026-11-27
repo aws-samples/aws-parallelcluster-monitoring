@@ -14,7 +14,9 @@
 #              monitoring stack, compute the exporters. Also --role=<role>;
 #              allowed anywhere among the arguments.
 #              Default: the monitoring-role instance tag, else compute.
-#   ref        Git tag, branch, or "latest" (resolves to newest release).
+#   ref        Git tag, branch, or "latest": the release that
+#              https://github.com/<repo_slug>/releases/latest points to when
+#              the node boots. The install fails when that can't be read.
 #              Default: latest
 #   repo_slug  GitHub "owner/repo" to download from.
 #              Default: aws-samples/aws-parallelcluster-monitoring
@@ -67,17 +69,33 @@ trap 'rm -rf "${TARBALL_DIR}"' EXIT
 TARBALL="${TARBALL_DIR}/${MONITORING_DIR_NAME}.tar.gz"
 LOG_FILE="/var/log/parallelcluster-monitoring-install.log"
 
-# Resolve "latest" to the most recent git tag via the GitHub API.
+# Print the tag that https://github.com/<repo>/releases/latest redirects to.
+# That page isn't part of the GitHub REST API, whose unauthenticated limit
+# (60 requests an hour per IP address) one scale-out behind a NAT gateway can
+# use up. 3 attempts, 5 s and then 10 s apart. When none gives a release
+# tag, it prints an error and returns 1: installing any other version would
+# leave nodes on a different version than latest names, without saying so.
+resolve_latest() {
+    local url="https://github.com/${REPO_SLUG}/releases/latest" location="" tag attempt
+    for attempt in 1 2 3; do
+        location=$(curl -fsS -o /dev/null --max-time 30 -w '%{redirect_url}' "${url}") || location=""
+        tag="${location##*/releases/tag/}"
+        if [[ "${tag}" != "${location}" && "${tag}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "${tag}"
+            return 0
+        fi
+        if [[ "${attempt}" -lt 3 ]]; then
+            sleep "$((attempt * 5))"
+        fi
+    done
+    echo "ERROR: could not resolve latest from ${url} (redirect: ${location:-none}); not falling back to another version. Pass a release tag instead of latest to skip this lookup" >&2
+    return 1
+}
+
 if [[ "${REF}" == "latest" ]]; then
-    RESOLVED=$(curl -fsSL "https://api.github.com/repos/${REPO_SLUG}/releases/latest" 2>/dev/null \
-        | grep -o '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4)
-    if [[ -n "${RESOLVED}" ]]; then
-        echo "Resolved 'latest' → ${RESOLVED}"
-        REF="${RESOLVED}"
-    else
-        echo "WARN: could not resolve 'latest', falling back to main branch" >&2
-        REF="main"
-    fi
+    RESOLVED="$(resolve_latest)" || exit 1
+    echo "Resolved 'latest' → ${RESOLVED} (https://github.com/${REPO_SLUG}/releases/latest)"
+    REF="${RESOLVED}"
 fi
 
 # Platform detection

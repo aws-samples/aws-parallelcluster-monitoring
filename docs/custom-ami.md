@@ -41,7 +41,7 @@ On a custom AMI, `installer/install.sh` detects that the container runtime is al
 **Benefits of the custom AMI approach:**
 
 - Compute nodes become ready for Slurm much faster, so jobs start sooner and autoscaling is more responsive.
-- Boot no longer pulls images from quay.io or nvcr.io and no longer installs Docker or the Compose plugin, which removes a class of transient boot failures and rate-limit issues. Nodes still need outbound HTTPS: every boot downloads `post-install.sh` and the monitoring tree from GitHub (with `Args: latest`, it also calls the GitHub API), and GPU nodes still contact the NVIDIA package repository. See [Step 5](#step-5--reference-the-custom-ami-in-your-cluster-configuration).
+- Boot no longer pulls images from quay.io or nvcr.io and no longer installs Docker or the Compose plugin, which removes a class of transient boot failures and rate-limit issues. Nodes still need outbound HTTPS: every boot downloads `post-install.sh` and the monitoring tree from GitHub (with `Args: latest`, it also reads the repository's `releases/latest` page), and GPU nodes still contact the NVIDIA package repository. See [Step 5](#step-5--reference-the-custom-ami-in-your-cluster-configuration).
 - More predictable, repeatable boot times across the fleet.
 
 **Trade-off:** you take on the maintenance of rebuilding the AMI for each ParallelCluster version you upgrade to (see note above).
@@ -189,7 +189,7 @@ This behavior is automatic (added in `installer/install.sh` via `docker_runtime_
 
 These steps still run on every compute-node boot, even on the fast path:
 
-- ParallelCluster downloads `post-install.sh` from GitHub, and `post-install.sh` downloads the monitoring tree from GitHub. With `Args: latest` it also calls the GitHub API to resolve the newest release.
+- ParallelCluster downloads `post-install.sh` from GitHub, and `post-install.sh` downloads the monitoring tree from GitHub. With `Args: latest` it first reads the tag that `https://github.com/aws-samples/aws-parallelcluster-monitoring/releases/latest` redirects to, without the GitHub REST API, and the install fails if it can't.
 - On GPU nodes, the installer downloads the NVIDIA Container Toolkit repository definition, runs the package manager against that repository (the toolkit install itself is a no-op), runs `nvidia-ctk runtime configure` and restarts Docker to activate the NVIDIA runtime.
 
 The head/login node still needs the full installer (it configures Prometheus, Grafana, TLS, SSM, etc.), so leave it on the official AMI unless you also pre-bake its images. On a head or login node, the fast path also installs `jq` and `bc` if the AMI lacks them.

@@ -133,9 +133,24 @@ Scheduling:
 > change the Grafana admin password. `AmazonSSMManagedInstanceCore` on a
 > queue is only for SSM access to its nodes.
 
-> **Pinning a version**: replace `latest` with a specific tag (e.g. `v2.6`)
-> if you need reproducible deployments. `latest` always pulls the newest
-> release from the `main` branch.
+> **What `latest` means.** Each node installs the release that
+> <https://github.com/aws-samples/aws-parallelcluster-monitoring/releases/latest>
+> points to when the node boots. `post-install.sh` reads the tag from that
+> page's redirect, not from the rate-limited GitHub REST API, and tries 3
+> times. If it can't read the tag, the install fails; it doesn't fall back
+> to another version. Nodes that boot after a new release run that release,
+> while nodes already running keep theirs.
+>
+> **Pinning a version.** Put the same release tag in the Script URL
+> (`…/aws-parallelcluster-monitoring/<tag>/post-install.sh`) and in `Args`,
+> as [parallelcluster-setup/pcluster.yaml](parallelcluster-setup/pcluster.yaml)
+> does with `v3.0`, so the script and the tree it installs come from one
+> release. On AWS PCS, do the same in the
+> [node lifecycle action](#standard-configuration-node-lifecycle-actions):
+> the tag in the script location (`scriptLocation`) and in place of
+> `latest` in the arguments, such as `["--role", "login", "<tag>"]`. With
+> launch-template user data, put the tag in the URL and pass it as the
+> argument of `bash "${tmp}"`.
 
 For a complete working example, see
 [parallelcluster-setup/pcluster.yaml](parallelcluster-setup/pcluster.yaml).
@@ -542,12 +557,18 @@ resources):
 sudo RES_ENVIRONMENT_NAME=<your-res-env-name> bash /opt/aws-parallelcluster-monitoring/installer/install.sh
 ```
 
-This appends a `res_instances` Prometheus scrape job that discovers every
+This adds a `res_instances` Prometheus scrape job that discovers every
 running instance tagged `res:EnvironmentName=<your-res-env-name>` and labels
-them `instance_name="RES"`. The installer restarts Prometheus itself, so the
-job takes effect without a manual restart. The head node's IAM role already has
-region-scoped `ec2:DescribeInstances`, so no IAM change is needed when RES is
-in the same region.
+them `instance_name="RES"`. Each re-run with `RES_ENVIRONMENT_NAME` replaces
+the job, with the same name or a new one, so `prometheus.yml` holds one RES
+job, for the last name given. A re-run of `install.sh` without the variable
+keeps the job on ParallelCluster. Two kinds of run start from a fresh
+`prometheus.yml`, so pass the variable to them too: a `post-install.sh`
+re-run, which downloads the tree again, and every run on AWS PCS, which
+copies `prometheus/prometheus-pcs.yml`. The installer restarts Prometheus
+itself, so the job takes effect without a manual restart. The head node's
+IAM role already has region-scoped `ec2:DescribeInstances`, so no IAM change
+is needed when RES is in the same region.
 
 ### 2. Run the exporters on the RES desktops
 
@@ -561,10 +582,12 @@ tmp="$(mktemp)" &&
     RES_ENVIRONMENT_NAME=<your-res-env-name> bash "${tmp}" latest
 ```
 
-The desktop is detected as a RES compute node either from the
-`RES_ENVIRONMENT_NAME` you pass, or from the `res:EnvironmentName` instance
-tag via IMDS (requires `InstanceMetadataTags=enabled` on the launch
-template). Already-running desktops can be enrolled by running the same
+Always pass `RES_ENVIRONMENT_NAME` on RES desktops, as above: the installer
+detects a RES desktop from it. Without it, the installer can only read the
+`res:EnvironmentName` instance tag through IMDS, which works only when the
+launch template enables instance metadata tags
+(`InstanceMetadataTags=enabled`), and the launch templates that RES creates
+don't. Already-running desktops can be enrolled by running the same
 command over SSM.
 
 > **Note:** the desktop's security group must allow the monitoring node to

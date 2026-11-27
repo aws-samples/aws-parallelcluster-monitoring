@@ -1,5 +1,55 @@
 # Changelog
 
+## vNEXT — 2026-11-27
+
+Fixes two installer defects from the 2026-11-25 repo review. Re-running the
+installer with `RES_ENVIRONMENT_NAME` no longer gives Prometheus a duplicate
+scrape job, and resolving `latest` no longer depends on the rate-limited
+GitHub REST API.
+
+### Changed
+
+- **`latest` is read from the releases page** (the repo review's P1-11).
+  `post-install.sh` and the AMI build component
+  (`parallelcluster-setup/build-custom-ami-component.sh`) read the tag that
+  `https://github.com/<repo>/releases/latest` redirects to, in up to 3
+  attempts 5 s and 10 s apart. They no longer call the GitHub REST API,
+  whose unauthenticated limit of 60 requests an hour per IP address a
+  scale-out behind one NAT gateway can use up. When no attempt gives a
+  release tag, the install, or the AMI build, fails with an error that names
+  the URL, and nothing is downloaded. The code that was meant to fall back
+  to `main` is gone. It never ran: under `set -o pipefail`, a failed API
+  call ended the script first, with exit status 1 and no message. So with
+  earlier releases, a node whose lookup was rate-limited (HTTP 403) failed
+  its bootstrap without saying why.
+
+### Fixed
+
+- **Re-running the installer with `RES_ENVIRONMENT_NAME` keeps one RES
+  scrape job** (P1-7). On ParallelCluster, `installer/install.sh` edits
+  `prometheus.yml` in place, and it appended the `res_instances` job on
+  every run with the variable. From the second such run on, Prometheus
+  refused the configuration (`found multiple scrape configs with job name
+  "res_instances"`) and didn't start. `prometheus/prometheus-res.yml` now
+  starts with a `# BEGIN res_instances` line and ends with
+  `# END res_instances`, and the installer deletes that block before it
+  appends it again. Any number of runs leaves one job, for the last name
+  given. A run without the variable keeps the job on ParallelCluster, as
+  before. On AWS PCS, every run starts from `prometheus/prometheus-pcs.yml`,
+  as before, so a run without the variable drops the job there.
+
+### Documentation
+
+- README: what `latest` means, and how to pin a version in both the Script
+  URL and `Args` (on AWS PCS, in the node lifecycle action's script location
+  and arguments, or in the user data's URL and argument). The RES
+  section says that each re-run replaces the job and which runs need the
+  variable again, and that RES desktops must always pass
+  `RES_ENVIRONMENT_NAME`, because the launch templates that RES creates
+  don't enable instance metadata tags.
+- `parallelcluster-setup/pcluster.yaml` and docs/custom-ami.md describe the
+  new `latest` lookup.
+
 ## v3.2 — 2026-11-27
 
 Uses Slurm's native metrics on ParallelCluster head nodes whose slurmctld

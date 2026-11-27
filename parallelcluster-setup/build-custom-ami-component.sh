@@ -22,7 +22,10 @@
 # boot-time installer expects. Bump versions in those files, not here.
 #
 # Optional environment variables:
-#   MONITORING_REF        Git tag/branch to build from (default: latest release)
+#   MONITORING_REF        Git tag/branch to build from. Default: the release
+#                         that https://github.com/<repo>/releases/latest
+#                         points to at build time; the build fails when
+#                         that can't be read
 #   MONITORING_REPO_SLUG  GitHub owner/repo (default: aws-samples/aws-parallelcluster-monitoring)
 #   DCGM_EXPORTER_IMAGE   Override the dcgm-exporter image to pre-pull (GPU only)
 
@@ -39,17 +42,32 @@ TARBALL_DIR="$(mktemp -d)"
 trap 'rm -rf "${TARBALL_DIR}"' EXIT
 TARBALL="${TARBALL_DIR}/${MONITORING_DIR_NAME}-ami.tar.gz"
 
-# Resolve "latest" to the newest release tag (same logic as post-install.sh).
+# Print the tag that https://github.com/<repo>/releases/latest redirects to,
+# without the rate-limited GitHub REST API. The same function as
+# post-install.sh's, with [build-ami] messages. When the tag can't be read,
+# the build fails: an AMI built from another version would not hold the
+# release that latest names.
+resolve_latest() {
+    local url="https://github.com/${REPO_SLUG}/releases/latest" location="" tag attempt
+    for attempt in 1 2 3; do
+        location=$(curl -fsS -o /dev/null --max-time 30 -w '%{redirect_url}' "${url}") || location=""
+        tag="${location##*/releases/tag/}"
+        if [[ "${tag}" != "${location}" && "${tag}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "${tag}"
+            return 0
+        fi
+        if [[ "${attempt}" -lt 3 ]]; then
+            sleep "$((attempt * 5))"
+        fi
+    done
+    echo "[build-ami] ERROR: could not resolve latest from ${url} (redirect: ${location:-none}); not falling back to another version. Set MONITORING_REF to a release tag to skip this lookup" >&2
+    return 1
+}
+
 if [[ "${REF}" == "latest" ]]; then
-    RESOLVED=$(curl -fsSL "https://api.github.com/repos/${REPO_SLUG}/releases/latest" 2>/dev/null \
-        | grep -o '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4)
-    if [[ -n "${RESOLVED}" ]]; then
-        echo "[build-ami] Resolved 'latest' -> ${RESOLVED}"
-        REF="${RESOLVED}"
-    else
-        echo "[build-ami] WARN: could not resolve 'latest', falling back to main" >&2
-        REF="main"
-    fi
+    RESOLVED="$(resolve_latest)" || exit 1
+    echo "[build-ami] Resolved 'latest' -> ${RESOLVED} (https://github.com/${REPO_SLUG}/releases/latest)"
+    REF="${RESOLVED}"
 fi
 
 # Fetch the monitoring tree (tag first, then branch).
