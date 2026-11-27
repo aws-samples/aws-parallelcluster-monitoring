@@ -133,7 +133,7 @@ Build:
 >     AdditionalIamPolicies:
 >       - Policy: arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess
 > ```
-> **Newer GPUs (e.g. B300):** the default `dcgm-exporter` image (4.9.0, with DCGM 4.7.0) covers B300. To pre-bake a different build, set `DCGM_EXPORTER_IMAGE` (by digest, to bypass the Docker 29.x OCI-index pull issue) in the component's environment — the script honors it, same as the boot-time installer. The override must be dcgm-exporter 4.9.0 or later, because `dcgm/counters.csv` uses the DCGM 4.7 field names.
+> **Newer GPUs (e.g. B300):** the default `dcgm-exporter` image (4.9.0, with DCGM 4.7.0) covers B300. To pre-bake a different build, set `DCGM_EXPORTER_IMAGE` (by digest, to bypass the Docker 29.x OCI-index pull issue) in the component's environment — the script honors it, same as the boot-time installer. The override must be dcgm-exporter 4.9.0 or later, because `dcgm/counters.csv` uses the DCGM 4.7 field names. An AMI baked with an override can't serve queues in the [offline boot mode](#offline-boot-mode), which use the default image.
 
 ## Step 4 — Build the image
 
@@ -213,7 +213,7 @@ Without `--offline`, nodes behave as Step 5 describes.
   MONITORING_REPO_SLUG=aws-samples/aws-parallelcluster-monitoring
   ```
   The component writes this file as its last step, so it exists only when the build installed everything. AMIs built by earlier releases don't have it; rebuild them.
-- For GPU queues, a GPU AMI (`build-ami.sh --type gpu`). A CPU AMI has neither the NVIDIA Container Toolkit nor the `dcgm-exporter` image.
+- For GPU queues, a GPU AMI (`build-ami.sh --type gpu`) that holds the default `dcgm-exporter` image. A CPU AMI has neither the NVIDIA Container Toolkit nor the `dcgm-exporter` image. Don't set `DCGM_EXPORTER_IMAGE` when you build an AMI for offline GPU queues: the AMI then holds only the override, an offline boot can't pass the variable, so Compose asks for the default image, and `--pull never` doesn't fetch it.
 - ParallelCluster compute queues. The head node stays on the default mode (see [Head and login nodes](#head-and-login-nodes)). AWS PCS isn't covered.
 
 ### Get `post-install.sh` from S3
@@ -275,14 +275,15 @@ Each case below fails the node's bootstrap with the `monitoring install FAILED w
 
 | Case | Message |
 |---|---|
-| The AMI has no bake marker: an official AMI, or one built by an earlier release | `ERROR: offline mode needs the monitoring tree that parallelcluster-setup/build-ami.sh bakes into the AMI; /opt/aws-parallelcluster-monitoring/.ami-bake not found` |
+| The AMI has no bake marker: an official AMI, or one built by an earlier release. A head node on the official AMI, as Step 5 recommends, stops here too | `ERROR: offline mode needs the monitoring tree that parallelcluster-setup/build-ami.sh bakes into the AMI; /opt/aws-parallelcluster-monitoring/.ami-bake not found` |
 | `Args` name `latest`, which needs GitHub | `ERROR: offline mode can't resolve latest (it needs GitHub); this AMI holds <tag>: pass that version or none` |
 | `Args` name a version other than the one the AMI holds | `ERROR: Args ask for <version>, but this AMI holds <tag>: rebuild the AMI or change Args` |
-| The head node | `[monitoring-install][ERROR] Offline mode (--offline) supports compute nodes only, and this is a head node. Remove --offline from this node's arguments` |
+| A head node on an AMI that has the bake marker, such as one built with `build-ami.sh` | `[monitoring-install][ERROR] Offline mode (--offline) supports compute nodes only, and this is a head node. Remove --offline from this node's arguments` |
 | Docker or the Compose plugin doesn't work on the node | `[monitoring-install][ERROR] Offline mode: Docker and the Docker Compose plugin aren't usable on this node, and offline mode doesn't install them. Use an AMI built with parallelcluster-setup/build-ami.sh` |
 | A GPU node without the NVIDIA Container Toolkit, such as a CPU AMI in a GPU queue | `[monitoring-install][ERROR] Offline mode: the NVIDIA Container Toolkit isn't installed on this GPU node. Use an AMI built with parallelcluster-setup/build-ami.sh --type gpu` |
+| A GPU AMI built with `DCGM_EXPORTER_IMAGE` set, which lacks the default `dcgm-exporter` image | `docker compose ... up -d --pull never` fails with a `No such image` error that names the default `dcgm-exporter` image |
 
-The `ERROR:` lines come from `post-install.sh`, before the installer runs. The `[monitoring-install][ERROR]` lines come from the installer, and the install log has them too.
+The `ERROR:` lines come from `post-install.sh`, before the installer runs. The `[monitoring-install][ERROR]` lines come from the installer, and the `No such image` error from the `docker compose` command that the installer runs; the install log has both.
 
 To let a compute node join the cluster without monitoring when its offline boot fails, add `--compute-failure=continue`:
 
@@ -296,7 +297,7 @@ The failure then shows in the bootstrap output, in the journal and in the `Compu
 
 ### Head and login nodes
 
-Keep the head node and login nodes on the default mode, with the script from GitHub. Their installer downloads the Slurm exporter from GitHub and pulls the head-node images, so it refuses `--offline`.
+Keep the head node and login nodes on the default mode, with the script from GitHub. Their installer downloads the Slurm exporter from GitHub and pulls the head-node images, so it refuses `--offline`. On the official AMI, `post-install.sh` stops first, because the AMI has no bake marker; on an AMI with the marker, the installer refuses (see the table above).
 
 ### Upgrades
 

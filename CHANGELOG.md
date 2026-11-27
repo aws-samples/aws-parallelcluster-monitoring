@@ -68,10 +68,14 @@ docs/custom-ami.md and iam/README.md describe all of it.
   queue's `Iam/S3Access`. The mode refuses, with a message that names the
   fix: an AMI without the bake marker, `latest` or a version other than the
   AMI's in `Args`, a head or login node, a node where Docker or Compose
-  doesn't work, and a GPU node without the toolkit. With
-  `--compute-failure=continue`, these failures don't fail a compute node's
-  bootstrap. Without `--offline`, nodes behave as before, and the compute
-  node's `docker compose` command line is the same as in v3.0.
+  doesn't work, and a GPU node without the toolkit. A head node on the
+  official AMI stops at the missing bake marker. A GPU AMI baked with
+  `DCGM_EXPORTER_IMAGE` set can't boot offline: the boot can't pass the
+  variable, so Compose asks for the default `dcgm-exporter` image, which
+  the AMI lacks, and doesn't pull it. With `--compute-failure=continue`,
+  these failures don't fail a compute node's bootstrap. Without
+  `--offline`, nodes behave as before, and the compute node's
+  `docker compose` command line is the same as in v3.0.
 - **AMIs from `build-ami.sh` carry a bake marker,**
   `/opt/aws-parallelcluster-monitoring/.ami-bake`, with two lines:
   `MONITORING_REF=<tag>` and `MONITORING_REPO_SLUG=<owner/repo>`. The build
@@ -170,8 +174,10 @@ docs/custom-ami.md and iam/README.md describe all of it.
 - docs/custom-ami.md: a new "Offline boot mode" section: the requirements,
   why and how offline queues get `post-install.sh` from S3, the queue
   configuration with `Iam/S3Access`, what still runs at boot, each failure
-  and its message, `--compute-failure=continue`, why head and login nodes
-  stay on the default mode, and upgrades. The boot-impact table, the
+  and its message (for a head node, both the official AMI's and a baked
+  AMI's), that offline GPU AMIs need the default `dcgm-exporter` image,
+  `--compute-failure=continue`, why head and login nodes stay on the
+  default mode, and upgrades. The boot-impact table, the
   benefits and Step 5 now say what the default mode still contacts, and
   that the offline mode contacts no GitHub, container registry or package
   repository.
