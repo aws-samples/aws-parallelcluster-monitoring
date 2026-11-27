@@ -115,12 +115,20 @@ docs/custom-ami.md and iam/README.md describe all of it.
   Prometheus 3.16 expects them. The time limit is unchanged at 15 days.
   How much history is kept: 15 days, unless the data reaches the cap
   first. Then Prometheus keeps about cap ÷ (samples per second × bytes per
-  sample × 86,400) days. Prometheus documents 1 to 2 bytes per sample. For
-  example, 100 compute nodes with about 1,000 series each, scraped every
-  15 s, give about 6,700 samples per second. With the 12 GiB default that
-  is 11 to 22 days, so between 11 and 15 days of history. With the 8 GiB
-  default it is 7 to 15 days. A cluster of 10 such nodes keeps 15 days
-  either way.
+  sample × 86,400) days. Prometheus documents 1 to 2 bytes per sample.
+  Compute nodes make most of the samples: Prometheus scrapes each one every
+  5 seconds (the `ec2_instances` job), so a node with 1,000 series adds 200
+  samples per second, and nodes with more vCPUs or with GPUs have more
+  series. For example, 100 compute nodes with about 1,000 series each give
+  about 20,000 samples per second. The 12 GiB default then keeps about 3.7
+  to 7.5 days, and the 8 GiB default about 2.5 to 5 days. A cluster of 10
+  such nodes keeps 15 days either way. From about 250 such nodes with the
+  8 GiB default, and about 370 with the 12 GiB default, the cap holds less
+  than the 24 hours that the Cluster Costs projection and the Cluster
+  Summary idle panels read (at 2 bytes per sample; at 1 byte, about twice
+  as many nodes). Give those clusters a bigger root volume on the head or
+  login node, which raises the default cap, or a larger cap that the
+  volume can hold.
 
 ### Fixed
 

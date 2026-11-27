@@ -707,6 +707,19 @@ When you size the cap:
 - When the cap is reached first, Prometheus keeps about
   cap ÷ (samples per second × bytes per sample × 86,400) days of data.
   Prometheus stores 1 to 2 bytes per sample.
+- Compute nodes make most of the samples. Prometheus scrapes each one every
+  5 seconds, so a node with 1,000 series adds 200 samples per second. Nodes
+  with more vCPUs, or with GPUs, have more series. On a running cluster,
+  `rate(prometheus_tsdb_head_samples_appended_total[1h])` gives the samples
+  per second, and `count by (instance) ({job="ec2_instances"})` the series
+  of each node.
+- With 1,000 series per compute node, the default cap holds less than 24
+  hours from about 250 compute nodes with an 8 GiB cap, and from about 370
+  with a 12 GiB cap, at 2 bytes per sample. For a cluster that size or
+  larger, give the head or login node a bigger root volume, so that the
+  default cap, a quarter of the disk, grows with it (on ParallelCluster,
+  `HeadNode/LocalStorage/RootVolume/Size`). Or set a larger cap, if the
+  disk can hold it.
 
 To see the cap in effect, look for the line
 `Prometheus keeps 15 days of data, or less once it reaches <size>` in
