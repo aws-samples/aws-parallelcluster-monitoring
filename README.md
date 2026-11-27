@@ -535,6 +535,100 @@ tmp="$(mktemp)" &&
 "arguments": ["--role", "login", "<tag-or-branch>", "<you>/aws-parallelcluster-monitoring"]
 ```
 
+## Installer options
+
+`post-install.sh` takes options anywhere among its arguments, usually after
+the version. On ParallelCluster, add them as more `Args` items. On AWS PCS,
+add them to the arguments of the
+[node lifecycle action](#standard-configuration-node-lifecycle-actions), or
+after the version in the user data's `bash "${tmp}"` line. An unknown
+option stops the install with exit status 2 and lists the valid options.
+
+| Option | Nodes | Effect | Default |
+|---|---|---|---|
+| `--role login\|compute` | AWS PCS | The node's role, for node groups whose instances have no `monitoring-role` tag, such as those in [standard configuration](#standard-configuration-node-lifecycle-actions). `login` runs the monitoring stack, `compute` the exporters. Also `--role=<role>`. | the `monitoring-role` instance tag, else `compute` |
+| `--compute-failure=continue` | compute | A failed install doesn't fail the node's bootstrap, so the node joins the cluster without monitoring. | `--compute-failure=fail`: every failed install fails the bootstrap |
+
+### Failed installs on compute nodes
+
+By default, a failed monitoring install fails the node's bootstrap:
+`post-install.sh` exits non-zero. On ParallelCluster, a compute node whose
+`OnNodeConfigured` script fails is replaced, and repeated failures can put
+the cluster in protected mode.
+
+With `--compute-failure=continue`, a compute node whose install fails exits
+0 and joins the cluster without monitoring. The failure still shows:
+
+- in the bootstrap output: the `monitoring install FAILED with exit <n>`
+  banner, the last 80 lines of the install log, and a line that starts with
+  `WARN: monitoring install failed with exit <n> on this compute node; continuing because of --compute-failure=continue`.
+  The bootstrap output is the node's `/var/log/cloud-init-output.log` on
+  ParallelCluster and with PCS user data, and
+  `/var/log/amazon/pcs/lifecycle/actions/nodeBootstrapped/aws-parallelcluster-monitoring.log`
+  with a PCS node lifecycle action;
+- in `/var/log/parallelcluster-monitoring-install.log` on the node, when the
+  failure came after the download;
+- in the node's journal: `journalctl -t aws-parallelcluster-monitoring`;
+- in monitoring: after 15 minutes, Prometheus on the head or login node
+  raises the `ComputeNodeNotMonitored` alert for the node. It shows in
+  Grafana under **Alerting > Alert rules**, and in Prometheus at
+  `https://localhost:8443/prometheus/alerts` through the SSM port forward
+  (Option B of [Access Grafana](#access-grafana)). No Alertmanager is
+  configured, so no notification is sent.
+
+Head and login nodes always fail on a failed install, with or without the
+option, and so does a node that couldn't be identified. They print
+`--compute-failure=continue applies to compute nodes only (this node: <role>); the failure is fatal`.
+
+On AWS PCS with a node lifecycle action, the error handling behavior
+`TERMINATE` that [standard configuration](#standard-configuration-node-lifecycle-actions)
+sets makes PCS terminate and replace a node whose install fails. With
+`--compute-failure=continue`, the action exits 0 on a compute node whose
+install failed, so PCS keeps the node, without monitoring. With
+launch-template user data, a node whose user data script fails stays in the
+cluster in either case, without monitoring, and the option changes only the
+script's exit status.
+
+On PCS, the option applies once the installer has identified the node as a
+compute node. A failure before that, such as a failed `latest` lookup or
+download, stays fatal in both configurations, so PCS still replaces a node
+whose lifecycle action fails that way. On ParallelCluster,
+`/etc/parallelcluster/cfnconfig` names the node type before the download, so
+the option also covers a failed lookup or download.
+
+`ComputeNodeNotMonitored` fires for every running compute node whose
+node_exporter (port 9100) doesn't answer. So it also fires for the nodes of
+a queue or node group that doesn't run the installer, and when a security
+group blocks port 9100 from the head or login node.
+
+ParallelCluster, in each `SlurmQueue`:
+
+```yaml
+CustomActions:
+  OnNodeConfigured:
+    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/main/post-install.sh
+    Args:
+      - latest
+      - --compute-failure=continue
+```
+
+AWS PCS, in the compute node groups' node lifecycle action
+(`monitoring-compute.json` in
+[standard configuration](#standard-configuration-node-lifecycle-actions)):
+
+```json
+"arguments": ["latest", "--compute-failure=continue"]
+```
+
+AWS PCS, compute node user data:
+
+```bash
+#!/bin/bash
+tmp="$(mktemp)" &&
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/main/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" latest --compute-failure=continue
+```
+
 ## Monitoring Amazon RES desktops
 
 If you run [Amazon Research and Engineering Studio

@@ -29,6 +29,11 @@ export MONITORING_HOME MONITORING_DIR_NAME
 
 log "Platform: ${PLATFORM}"
 log "Node type: ${PLATFORM_NODE_TYPE}"
+# post-install.sh reads this file when the install fails, to apply
+# --compute-failure=continue only on compute nodes.
+if [[ -n "${MONITORING_NODE_TYPE_FILE:-}" ]]; then
+    printf '%s\n' "${PLATFORM_NODE_TYPE}" > "${MONITORING_NODE_TYPE_FILE}"
+fi
 log "Cluster: ${PLATFORM_CLUSTER_NAME}"
 log "Monitoring home: ${MONITORING_HOME}"
 

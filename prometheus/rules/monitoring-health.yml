@@ -1,0 +1,25 @@
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Alerts about the monitoring stack itself. No Alertmanager is configured, so
+# they show in Prometheus (Alerts page) and in Grafana (Alerting > Alert
+# rules), and send no notification.
+groups:
+  - name: monitoring_health
+    rules:
+      # A running compute node whose node_exporter doesn't answer. EC2 service
+      # discovery finds every running compute instance by its tags, whether or
+      # not its install worked, so a node without monitoring shows up as a
+      # down ec2_instances target on port 9100. Causes: a failed install kept
+      # by post-install.sh --compute-failure=continue, a queue or node group
+      # that doesn't run the installer, or a security group that blocks port
+      # 9100 from the head or login node.
+      - alert: ComputeNodeNotMonitored
+        expr: up{job="ec2_instances", instance_name="Compute", instance=~".+:9100"} == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Compute node {{ $labels.instance_id }} sends no metrics'
+          description: 'Prometheus has not reached node_exporter on {{ $labels.instance }} for 15 minutes. Check /var/log/parallelcluster-monitoring-install.log on the node. Causes: a failed install kept by post-install.sh --compute-failure=continue, a queue or node group that does not run the installer, or a security group that blocks port 9100 from the head or login node.'

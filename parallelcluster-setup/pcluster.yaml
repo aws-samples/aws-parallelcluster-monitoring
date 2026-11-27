@@ -3,7 +3,7 @@
 # ubuntu2204 and rhel9 also work. alinux2 works only on ParallelCluster
 # 3.15 or earlier.
 #
-# post-install.sh accepts up to two args:
+# post-install.sh accepts up to two positional args, then options:
 #   Args:
 #     - <ref>         # tag (e.g. v3.0), branch (e.g. main), or latest. Default: latest.
 #                     # latest is the release that
@@ -11,6 +11,13 @@
 #                     # when the node boots; the install fails if that can't be
 #                     # read. This example pins v3.0, in Args and in Script.
 #     - <repo_slug>   # owner/repo. Default: aws-samples/aws-parallelcluster-monitoring
+#   Options (more Args items, after the version):
+#     - --compute-failure=continue
+#                     # SlurmQueues only: a failed install doesn't fail the
+#                     # compute node's bootstrap; the node runs without
+#                     # monitoring and the ComputeNodeNotMonitored alert fires.
+#                     # Default: --compute-failure=fail. Head nodes always fail.
+#                     # See "Installer options" in the README.
 #
 # Testing from a fork:
 #   Script: https://raw.githubusercontent.com/<you>/aws-parallelcluster-monitoring/<branch>/post-install.sh

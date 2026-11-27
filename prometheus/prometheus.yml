@@ -10,6 +10,7 @@ global:
 rule_files:
   - /etc/prometheus/rules/cost.yml
   - /etc/prometheus/rules/pcs-compat.yml
+  - /etc/prometheus/rules/monitoring-health.yml
 
 scrape_configs:
   # The Slurm scrape jobs. installer/install.sh replaces the lines between

@@ -1,0 +1,56 @@
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# promtool test rules for prometheus/rules/monitoring-health.yml. Run from
+# this directory:
+#   promtool test rules monitoring_health_test.yml
+rule_files:
+  - ../rules/monitoring-health.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      # Compute node whose install failed: node_exporter down for 30 minutes.
+      - series: 'up{job="ec2_instances", instance="10.0.0.11:9100", instance_name="Compute", instance_id="i-0aaa"}'
+        values: '0x30'
+      # The same node's DCGM exporter target: never alerts.
+      - series: 'up{job="ec2_instances", instance="10.0.0.11:9400", instance_name="Compute", instance_id="i-0aaa"}'
+        values: '0x30'
+      # A compute node whose node_exporter comes up after 5 minutes.
+      - series: 'up{job="ec2_instances", instance="10.0.0.12:9100", instance_name="Compute", instance_id="i-0bbb"}'
+        values: '0x4 1x25'
+      # The head node: not a compute node.
+      - series: 'up{job="ec2_instances", instance="10.0.0.10:9100", instance_name="HeadNode", instance_id="i-0ccc"}'
+        values: '0x30'
+      # A RES desktop: another job.
+      - series: 'up{job="res_instances", instance="10.0.0.13:9100", instance_name="Compute", instance_id="i-0ddd"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: ComputeNodeNotMonitored
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: ComputeNodeNotMonitored
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: ec2_instances
+              instance: 10.0.0.11:9100
+              instance_name: Compute
+              instance_id: i-0aaa
+            exp_annotations:
+              summary: 'Compute node i-0aaa sends no metrics'
+              description: 'Prometheus has not reached node_exporter on 10.0.0.11:9100 for 15 minutes. Check /var/log/parallelcluster-monitoring-install.log on the node. Causes: a failed install kept by post-install.sh --compute-failure=continue, a queue or node group that does not run the installer, or a security group that blocks port 9100 from the head or login node.'
+      - eval_time: 30m
+        alertname: ComputeNodeNotMonitored
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: ec2_instances
+              instance: 10.0.0.11:9100
+              instance_name: Compute
+              instance_id: i-0aaa
+            exp_annotations:
+              summary: 'Compute node i-0aaa sends no metrics'
+              description: 'Prometheus has not reached node_exporter on 10.0.0.11:9100 for 15 minutes. Check /var/log/parallelcluster-monitoring-install.log on the node. Causes: a failed install kept by post-install.sh --compute-failure=continue, a queue or node group that does not run the installer, or a security group that blocks port 9100 from the head or login node.'

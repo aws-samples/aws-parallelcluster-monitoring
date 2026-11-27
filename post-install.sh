@@ -7,44 +7,68 @@
 # OnNodeConfigured CustomActions) and AWS PCS (via a node lifecycle action,
 # or launch template user data).
 #
-# Usage: post-install.sh [--role login|compute] [ref] [repo_slug]
-#   --role     AWS PCS only: the node's role, for node groups whose instances
-#              have no monitoring-role tag in IMDS (node lifecycle actions,
-#              where the node group has no launch template). login runs the
-#              monitoring stack, compute the exporters. Also --role=<role>;
-#              allowed anywhere among the arguments.
-#              Default: the monitoring-role instance tag, else compute.
+# Usage: post-install.sh [ref] [repo_slug] [options]
 #   ref        Git tag, branch, or "latest": the release that
 #              https://github.com/<repo_slug>/releases/latest points to when
 #              the node boots. The install fails when that can't be read.
-#              Default: latest
+#              Default (also for an empty argument): latest
 #   repo_slug  GitHub "owner/repo" to download from.
 #              Default: aws-samples/aws-parallelcluster-monitoring
+#   More positional arguments are ignored, with a warning.
+#
+# Options, anywhere in the argument list:
+#   --role login|compute
+#              AWS PCS only: the node's role, for node groups whose instances
+#              have no monitoring-role tag in IMDS (node lifecycle actions,
+#              where the node group has no launch template). login runs the
+#              monitoring stack, compute the exporters. Also --role=<role>.
+#              Default: the monitoring-role instance tag, else compute.
+#   --compute-failure=continue
+#              On a compute node, a failed install prints the failure and
+#              exits 0, so the node joins the cluster without monitoring.
+#              Head, login and unidentified nodes still fail.
+#   --compute-failure=fail
+#              Every failed install exits non-zero. This is the default.
 #
 set -euo pipefail
 
-# Separate --role from the positional arguments, and check it before
-# anything is downloaded.
+REF=latest
+REPO_SLUG=aws-samples/aws-parallelcluster-monitoring
+# REF_GIVEN is 1 when the arguments name a version (not empty).
+REF_GIVEN=0
+COMPUTE_FAILURE=fail
 role_given=0
 role=""
-positional=()
+npos=0
+# Every argument is checked before anything is downloaded. --role takes its
+# value from the next argument, or after '=', and that value doesn't count
+# as a positional argument.
+# shellcheck disable=SC2034  # REF_GIVEN
 while [[ $# -gt 0 ]]; do
-    case "$1" in
+    arg="$1"
+    shift
+    case "${arg}" in
         --role)
             role_given=1
-            role="${2:-}"
-            shift
-            [[ $# -gt 0 ]] && shift
-            ;;
+            role="${1:-}"
+            if [[ $# -gt 0 ]]; then shift; fi ;;
         --role=*)
             role_given=1
-            role="${1#--role=}"
-            shift
-            ;;
+            role="${arg#--role=}" ;;
+        --compute-failure=fail|--compute-failure=continue)
+            COMPUTE_FAILURE="${arg#*=}" ;;
+        -*)
+            echo "ERROR: unknown option '${arg}'. Options: --role login|compute, --compute-failure=continue" >&2
+            exit 2 ;;
         *)
-            positional+=("$1")
-            shift
-            ;;
+            npos=$((npos + 1))
+            case "${npos}" in
+                1)
+                    REF="${arg}"
+                    if [[ -n "${arg}" ]]; then REF_GIVEN=1; fi ;;
+                2) REPO_SLUG="${arg}" ;;
+                *) echo "WARN: ignoring extra argument '${arg}'" >&2 ;;
+            esac ;;
     esac
 done
 if [[ "${role_given}" == 1 ]]; then
@@ -52,22 +76,96 @@ if [[ "${role_given}" == 1 ]]; then
         login|compute) export MONITORING_ROLE="${role}" ;;
         *)
             echo "ERROR: --role must be login or compute, not '${role}'" >&2
-            echo "Usage: post-install.sh [--role login|compute] [ref] [repo_slug]" >&2
+            echo "Usage: post-install.sh [ref] [repo_slug] [options]. Options: --role login|compute, --compute-failure=continue" >&2
             exit 2
             ;;
     esac
 fi
+REF="${REF:-latest}"
+REPO_SLUG="${REPO_SLUG:-aws-samples/aws-parallelcluster-monitoring}"
 
-REF="${positional[0]:-latest}"
-REPO_SLUG="${positional[1]:-aws-samples/aws-parallelcluster-monitoring}"
 MONITORING_DIR_NAME="aws-parallelcluster-monitoring"
+LOG_FILE="/var/log/parallelcluster-monitoring-install.log"
+INSTALLER_RAN=0
+
+# The node's role for --compute-failure: what installer/install.sh detected
+# (it writes it to MONITORING_NODE_TYPE_FILE), else cfnconfig's node type on
+# ParallelCluster, else nothing (not identified).
+# shellcheck disable=SC2329  # called by on_exit
+node_role() {
+    local role=""
+    if [[ -n "${MONITORING_NODE_TYPE_FILE:-}" && -r "${MONITORING_NODE_TYPE_FILE}" && -s "${MONITORING_NODE_TYPE_FILE}" ]]; then
+        role="$(head -n 1 "${MONITORING_NODE_TYPE_FILE}" 2>/dev/null)" || role=""
+    fi
+    if [[ -z "${role}" && -n "${cfn_node_type:-}" ]]; then
+        case "${cfn_node_type}" in
+            ComputeFleet) role="compute" ;;
+            HeadNode)     role="head" ;;
+            *)            role="${cfn_node_type}" ;;
+        esac
+    fi
+    echo "${role}"
+}
+
+# Reports every failure, then applies --compute-failure. Head, login and
+# unidentified nodes always keep the failure, so a monitoring node is never
+# left without monitoring by mistake.
+# shellcheck disable=SC2329  # the EXIT trap calls it
+on_exit() {
+    local rc=$? role msg
+    if [[ ${rc} -eq 0 ]]; then
+        rm -rf "${WORK_DIR}"
+        return 0
+    fi
+    echo "=============================================================" >&2
+    echo "monitoring install FAILED with exit ${rc}" >&2
+    if [[ "${INSTALLER_RAN}" == 1 ]]; then
+        echo "last 80 lines of ${LOG_FILE}:" >&2
+    fi
+    echo "=============================================================" >&2
+    if [[ "${INSTALLER_RAN}" == 1 ]]; then
+        tail -n 80 "${LOG_FILE}" >&2 || true
+    fi
+    if [[ "${COMPUTE_FAILURE}" == continue ]]; then
+        role="$(node_role)" || role=""
+        if [[ "${role}" == compute ]]; then
+            msg="WARN: monitoring install failed with exit ${rc} on this compute node; continuing because of --compute-failure=continue. The node runs without monitoring, and Prometheus on the head or login node raises ComputeNodeNotMonitored. See ${LOG_FILE}."
+            echo "${msg}" >&2
+            logger -t aws-parallelcluster-monitoring -p user.warning -- "${msg}" 2>/dev/null || true
+            rm -rf "${WORK_DIR}"
+            exit 0
+        fi
+        echo "--compute-failure=continue applies to compute nodes only (this node: ${role:-not identified}); the failure is fatal" >&2
+    fi
+    rm -rf "${WORK_DIR}"
+    exit "${rc}"
+}
+
 # Download into a private directory that is removed on exit. A fixed /tmp
 # path could be pre-created by another local user, who could then block the
-# install or replace the tarball before root extracts it.
-TARBALL_DIR="$(mktemp -d)"
-trap 'rm -rf "${TARBALL_DIR}"' EXIT
-TARBALL="${TARBALL_DIR}/${MONITORING_DIR_NAME}.tar.gz"
-LOG_FILE="/var/log/parallelcluster-monitoring-install.log"
+# install or replace the tarball before root extracts it. It also holds the
+# node-type file that installer/install.sh writes for on_exit.
+WORK_DIR="$(mktemp -d)"
+trap on_exit EXIT
+TARBALL="${WORK_DIR}/${MONITORING_DIR_NAME}.tar.gz"
+
+# Platform detection
+if [[ -r /etc/parallelcluster/cfnconfig ]]; then
+    # shellcheck disable=SC1091
+    . /etc/parallelcluster/cfnconfig
+    # shellcheck disable=SC2154  # cfn_cluster_user is set by cfnconfig
+    CLUSTER_USER="${cfn_cluster_user}"
+else
+    # PCS / other: Detect the cluster user. Ubuntu-based AMIs use 'ubuntu',
+    # Amazon Linux and RHEL use 'ec2-user', and Rocky Linux AMIs use 'rocky'
+    # (they have no ec2-user).
+    CLUSTER_USER="ec2-user"
+    if [[ -d /home/ubuntu ]] && id ubuntu >/dev/null 2>&1; then
+        CLUSTER_USER="ubuntu"
+    elif ! id ec2-user >/dev/null 2>&1 && id rocky >/dev/null 2>&1; then
+        CLUSTER_USER="rocky"
+    fi
+fi
 
 # Print the tag that https://github.com/<repo>/releases/latest redirects to.
 # That page isn't part of the GitHub REST API, whose unauthenticated limit
@@ -98,23 +196,6 @@ if [[ "${REF}" == "latest" ]]; then
     REF="${RESOLVED}"
 fi
 
-# Platform detection
-if [[ -r /etc/parallelcluster/cfnconfig ]]; then
-    # shellcheck disable=SC1091
-    . /etc/parallelcluster/cfnconfig
-    # shellcheck disable=SC2154  # cfn_cluster_user is set by cfnconfig
-    CLUSTER_USER="${cfn_cluster_user}"
-else
-    # PCS / other: Detect the cluster user. Ubuntu-based AMIs use 'ubuntu',
-    # Amazon Linux and RHEL use 'ec2-user', and Rocky Linux AMIs use 'rocky'
-    # (they have no ec2-user).
-    CLUSTER_USER="ec2-user"
-    if [[ -d /home/ubuntu ]] && id ubuntu >/dev/null 2>&1; then
-        CLUSTER_USER="ubuntu"
-    elif ! id ec2-user >/dev/null 2>&1 && id rocky >/dev/null 2>&1; then
-        CLUSTER_USER="rocky"
-    fi
-fi
 # Install the monitoring tree on NODE-LOCAL disk, NOT under /home.
 # On AWS PCS, /home is a SHARED filesystem (FSx for OpenZFS over NFS) mounted on
 # every node. Extracting/owning/sed-ing the tree there makes the login node and
@@ -143,7 +224,7 @@ fetch_tarball() {
 mkdir -p "${MONITORING_HOME}"
 fetch_tarball
 tar xzf "${TARBALL}" -C "${MONITORING_HOME}" --strip-components 1
-rm -rf "${TARBALL_DIR}"
+rm -f "${TARBALL}"
 
 chown -R "${CLUSTER_USER}:${CLUSTER_USER}" "${MONITORING_HOME}"
 
@@ -152,15 +233,10 @@ chown -R "${CLUSTER_USER}:${CLUSTER_USER}" "${MONITORING_HOME}"
 # existing file's mode, so create the file first; this also tightens a
 # world-readable log left by an older version.
 install -m 0600 /dev/null "${LOG_FILE}"
+INSTALLER_RAN=1
+export MONITORING_NODE_TYPE_FILE="${WORK_DIR}/node-type"
 set +e
 bash -x "${MONITORING_HOME}/installer/install.sh" 2>&1 | tee "${LOG_FILE}"
 rc=${PIPESTATUS[0]}
 set -e
-if [[ ${rc} -ne 0 ]]; then
-    echo "=============================================================" >&2
-    echo "monitoring install FAILED with exit ${rc}" >&2
-    echo "last 80 lines of ${LOG_FILE}:" >&2
-    echo "=============================================================" >&2
-    tail -n 80 "${LOG_FILE}" >&2 || true
-fi
 exit "${rc}"

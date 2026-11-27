@@ -5,8 +5,46 @@
 Fixes two installer defects from the 2026-11-25 repo review. Re-running the
 installer with `RES_ENVIRONMENT_NAME` no longer gives Prometheus a duplicate
 scrape job, and resolving `latest` no longer depends on the rate-limited
-GitHub REST API.
+GitHub REST API. It also adds an opt-in setting that keeps a failed install
+from failing a compute node's bootstrap, and an alert for compute nodes that
+send no metrics.
 
+### Added
+- **`post-install.sh --compute-failure=continue`** (the repo review's D5).
+  With this option, a failed install on a compute node no longer fails the
+  node's bootstrap: `post-install.sh` prints the failure and exits 0, and
+  the node joins the cluster without monitoring. The failure stays visible
+  in the bootstrap output (the existing `monitoring install FAILED with exit
+  <n>` banner and log tail, plus a `WARN: monitoring install failed …` line),
+  in `/var/log/parallelcluster-monitoring-install.log`, in the journal
+  (`journalctl -t aws-parallelcluster-monitoring`), and through the new
+  `ComputeNodeNotMonitored` alert. Head and login nodes, and nodes that
+  couldn't be identified, still fail. The default, `--compute-failure=fail`,
+  is unchanged: every failed install fails the bootstrap. On AWS PCS with a
+  node lifecycle action whose error handling behavior is `TERMINATE`, the
+  option keeps PCS from replacing a compute node whose install failed. On
+  PCS, a failure before the installer identifies the node, such as a failed
+  download, stays fatal. `post-install.sh` takes options anywhere in its
+  arguments, as it took `--role` in v3.1. An argument that starts with `-`
+  and isn't a known option now exits with status 2 and lists the valid
+  ones; v3.1.1 took it for the version or the repository. `--role X` and
+  `--role=X` work as in v3.1. An empty version argument still means
+  `latest`, and a third positional argument is still ignored, now with a
+  warning.
+- **The `ComputeNodeNotMonitored` alert rule**
+  (`prometheus/rules/monitoring-health.yml`). This is a behavior change for
+  every install: Prometheus on every head and login node now loads it, on
+  ParallelCluster through `rule_files` in `prometheus/prometheus.yml`, and on
+  AWS PCS through the existing `rules/*.yml` glob. It fires, with
+  `severity: warning`, for any running compute node whose node_exporter
+  (port 9100) hasn't answered for 15 minutes: a failed install kept by the
+  option, a queue or node group that doesn't run the installer, or a
+  security group that blocks the port. No Alertmanager is configured, so it
+  shows in Prometheus's Alerts page and in Grafana's alert rule list, and
+  sends no notification.
+- **A promtool test for the alert,**
+  `prometheus/tests/monitoring_health_test.yml` (`promtool test rules
+  monitoring_health_test.yml`, from `prometheus/tests`).
 ### Changed
 
 - **`latest` is read from the releases page** (the repo review's P1-11).
@@ -49,6 +87,12 @@ GitHub REST API.
   don't enable instance metadata tags.
 - `parallelcluster-setup/pcluster.yaml` and docs/custom-ami.md describe the
   new `latest` lookup.
+- README: a new "Installer options" section, which also lists v3.1's
+  `--role`, with "Failed installs on compute nodes": the default,
+  `--compute-failure=continue` on ParallelCluster and on AWS PCS with node
+  lifecycle actions and with user data, where a failure shows, and why head
+  and login nodes stay fatal. `parallelcluster-setup/pcluster.yaml` lists
+  the option.
 
 ## v3.2 — 2026-11-27
 
