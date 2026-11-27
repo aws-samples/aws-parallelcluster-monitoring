@@ -104,6 +104,8 @@ Don't add it to your `SlurmQueues`. Compute nodes make no AWS calls for
 monitoring, and the policy can read and change the Grafana admin password,
 so on a compute node any job could do that. Queues need only
 `AmazonSSMManagedInstanceCore`, and only for SSM access to the nodes.
+Queues in the offline boot mode also need `Iam/S3Access`; see
+[Compute queues in the offline boot mode](#compute-queues-in-the-offline-boot-mode).
 
 ### Option 2: CloudFormation
 

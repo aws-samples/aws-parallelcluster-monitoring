@@ -545,6 +545,11 @@ add them to the arguments of the
 [node lifecycle action](#standard-configuration-node-lifecycle-actions), or
 after the version in the user data's `bash "${tmp}"` line. An unknown
 option stops the install with exit status 2 and lists the valid options.
+Releases before vNEXT take only `--role` (from v3.1 on): their
+`post-install.sh` reads any other option right after the version as the
+`owner/repo` to download from, and the install fails. If you pin a
+version, pin vNEXT or later, in both the script URL and the version
+argument.
 
 | Option | Nodes | Effect | Default |
 |---|---|---|---|
@@ -571,7 +576,9 @@ With `--compute-failure=continue`, a compute node whose install fails exits
   `/var/log/amazon/pcs/lifecycle/actions/nodeBootstrapped/aws-parallelcluster-monitoring.log`
   with a PCS node lifecycle action;
 - in `/var/log/parallelcluster-monitoring-install.log` on the node, when the
-  failure came after the download;
+  installer ran. A failure in `post-install.sh` itself, such as a failed
+  download or, with `--offline`, a missing bake marker, comes before that
+  log exists;
 - in the node's journal: `journalctl -t aws-parallelcluster-monitoring`;
 - in monitoring: after 15 minutes, Prometheus on the head or login node
   raises the `ComputeNodeNotMonitored` alert for the node. It shows in

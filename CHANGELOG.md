@@ -152,7 +152,8 @@ docs/custom-ami.md and iam/README.md describe all of it.
   `--compute-failure=continue` on ParallelCluster and on AWS PCS with node
   lifecycle actions and with user data, where a failure shows, and why head
   and login nodes stay fatal. `parallelcluster-setup/pcluster.yaml` lists
-  the option.
+  the option. Both say that releases before vNEXT don't take the new
+  options, so a pinned version must be vNEXT or later.
 - README: "Prometheus disk use", under "Installer options": the default cap
   and why, how to set it at creation and on a running node, how to reset
   it, how to size it, and where to see the cap in effect.
@@ -169,9 +170,9 @@ docs/custom-ami.md and iam/README.md describe all of it.
   custom AMI", and the queues' `Iam/S3Access` in "Keep the monitoring policy
   off the queues". iam/README.md: the optional S3 statement is for the
   HeadNode's `post-install.sh`, and a new "Compute queues in the offline
-  boot mode" says that those queues read the script through `Iam/S3Access`,
-  not through the monitoring policy. `parallelcluster-setup/pcluster.yaml`
-  lists the option.
+  boot mode", which Option 1 points to, says that those queues read the
+  script through `Iam/S3Access`, not through the monitoring policy.
+  `parallelcluster-setup/pcluster.yaml` lists the option.
 
 ### Upgrade notes
 

@@ -11,7 +11,10 @@
 #                     # when the node boots; the install fails if that can't be
 #                     # read. This example pins v3.0, in Args and in Script.
 #     - <repo_slug>   # owner/repo. Default: aws-samples/aws-parallelcluster-monitoring
-#   Options (more Args items, after the version):
+#   Options (more Args items, after the version). Releases before vNEXT
+#   don't have them: their post-install.sh reads an option right after the
+#   version as the repo_slug, and the install fails. To use them, pin vNEXT
+#   or later in both Script and Args.
 #     - --compute-failure=continue
 #                     # SlurmQueues only: a failed install doesn't fail the
 #                     # compute node's bootstrap; the node runs without
