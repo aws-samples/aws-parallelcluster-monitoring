@@ -2,15 +2,22 @@
 
 ## vNEXT — 2026-11-27
 
-Fixes two installer defects from the 2026-11-25 repo review. Re-running the
-installer with `RES_ENVIRONMENT_NAME` no longer gives Prometheus a duplicate
-scrape job, and resolving `latest` no longer depends on the rate-limited
-GitHub REST API. It also adds an opt-in setting that keeps a failed install
-from failing a compute node's bootstrap, and an alert for compute nodes that
-send no metrics. Prometheus data on head and login nodes now has a size cap
-by default, so it can't fill the disk.
+Fixes two installer defects from the 2026-11-25 repo review and settles
+three of its open decisions. Re-running the installer with
+`RES_ENVIRONMENT_NAME` no longer gives Prometheus a duplicate scrape job.
+Resolving `latest` no longer depends on the rate-limited GitHub REST API,
+and there is no fallback to `main` any more: a failed lookup fails the
+install with an error that names the URL. Prometheus data on head and login
+nodes now has a size cap by default, so it can't fill the disk. An opt-in
+setting keeps a failed install from failing a compute node's bootstrap, and
+a new alert rule, which every head and login node now loads, flags compute
+nodes that send no metrics. An opt-in offline boot mode lets compute nodes
+on a custom AMI from `build-ami.sh` start monitoring without contacting
+GitHub, a container registry or a package repository. The README,
+docs/custom-ami.md and iam/README.md describe all of it.
 
 ### Added
+
 - **`post-install.sh --compute-failure=continue`** (the repo review's D5).
   With this option, a failed install on a compute node no longer fails the
   node's bootstrap: `post-install.sh` prints the failure and exits 0, and
@@ -46,6 +53,34 @@ by default, so it can't fill the disk.
 - **A promtool test for the alert,**
   `prometheus/tests/monitoring_health_test.yml` (`promtool test rules
   monitoring_health_test.yml`, from `prometheus/tests`).
+- **`post-install.sh --offline`, an opt-in offline boot mode** (the repo
+  review's D8), for ParallelCluster compute nodes on a custom AMI built with
+  `parallelcluster-setup/build-ami.sh`. The node installs from the
+  monitoring tree, Docker, Compose plugin and images in the AMI and, on GPU
+  nodes, from the NVIDIA Container Toolkit in the AMI. It contacts no
+  GitHub, container registry or package repository: `post-install.sh`
+  downloads nothing, the installer runs no package manager, and Compose
+  starts the containers with `--pull never`. On GPU nodes,
+  `nvidia-ctk runtime configure` and the Docker restart still run, both
+  locally. ParallelCluster accepts only `https://` and `s3://` script URLs,
+  so an offline queue reads `post-install.sh` from an S3 bucket, through the
+  queue's `Iam/S3Access`. The mode refuses, with a message that names the
+  fix: an AMI without the bake marker, `latest` or a version other than the
+  AMI's in `Args`, a head or login node, a node where Docker or Compose
+  doesn't work, and a GPU node without the toolkit. With
+  `--compute-failure=continue`, these failures don't fail a compute node's
+  bootstrap. Without `--offline`, nodes behave as before, and the compute
+  node's `docker compose` command line is the same as in v3.0.
+- **AMIs from `build-ami.sh` carry a bake marker,**
+  `/opt/aws-parallelcluster-monitoring/.ami-bake`, with two lines:
+  `MONITORING_REF=<tag>` and `MONITORING_REPO_SLUG=<owner/repo>`. The build
+  component (`parallelcluster-setup/build-custom-ami-component.sh`) writes
+  it as its last step, after the image pre-pull, so it exists only when the
+  build installed everything, and logs `Wrote the bake marker …`. A
+  `post-install.sh` run without `--offline` removes the marker before it
+  extracts the tree it downloaded, so the marker never names a version that
+  the node doesn't run.
+
 ### Changed
 
 - **`latest` is read from the releases page** (the repo review's P1-11).
@@ -122,6 +157,21 @@ by default, so it can't fill the disk.
   and why, how to set it at creation and on a running node, how to reset
   it, how to size it, and where to see the cap in effect.
   `parallelcluster-setup/pcluster.yaml` lists the option.
+- docs/custom-ami.md: a new "Offline boot mode" section: the requirements,
+  why and how offline queues get `post-install.sh` from S3, the queue
+  configuration with `Iam/S3Access`, what still runs at boot, each failure
+  and its message, `--compute-failure=continue`, why head and login nodes
+  stay on the default mode, and upgrades. The boot-impact table, the
+  benefits and Step 5 now say what the default mode still contacts, and
+  that the offline mode contacts no GitHub, container registry or package
+  repository.
+- README: `--offline` in "Installer options", a new "Offline boot from a
+  custom AMI", and the queues' `Iam/S3Access` in "Keep the monitoring policy
+  off the queues". iam/README.md: the optional S3 statement is for the
+  HeadNode's `post-install.sh`, and a new "Compute queues in the offline
+  boot mode" says that those queues read the script through `Iam/S3Access`,
+  not through the monitoring policy. `parallelcluster-setup/pcluster.yaml`
+  lists the option.
 
 ### Upgrade notes
 
@@ -132,6 +182,11 @@ by default, so it can't fill the disk.
   upgrades the node, or set `PROMETHEUS_RETENTION_SIZE=SIZE` for that run.
   The installer of earlier releases ignores the setting, so setting it
   before the upgrade has no effect. Later runs reuse the value.
+- To use the offline boot mode, rebuild your custom AMIs with
+  `build-ami.sh` (or the build component) of this release or later, and
+  upload the `post-install.sh` of the release that the AMI holds to S3.
+  AMIs built by earlier releases have no bake marker, and `--offline`
+  refuses them. Custom AMIs used without `--offline` keep working as before.
 
 ## v3.2 — 2026-11-27
 

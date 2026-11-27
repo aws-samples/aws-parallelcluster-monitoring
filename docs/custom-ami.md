@@ -26,10 +26,10 @@ For that reason **we do not publish a prebuilt AMI**. This page documents the pr
 
 On a custom AMI, `installer/install.sh` detects that the container runtime is already present and **skips the entire per-OS bootstrap** (docker install + Compose plugin download), and `docker compose up` starts the containers from the **pre-baked images** instead of pulling them. So the monitoring stack adds only a few seconds to boot.
 
-| Compute node type | Standard method (installer runs full bootstrap every boot) | Custom AMI (runtime + images pre-baked) |
-|---|---|---|
-| CPU node | docker install + ~34 MB Compose plugin download + `node-exporter` image pull | OS bootstrap skipped, image served from cache; only the installer downloads from GitHub remain |
-| GPU node | above **plus** NVIDIA Container Toolkit install + Docker restart + `dcgm-exporter` image pull (about 49 MB to download, about 150 MB on disk with Docker 25) | toolkit install is a no-op and both images are served from cache; the node still contacts the NVIDIA package repository and restarts Docker for the NVIDIA runtime |
+| Compute node type | Standard method (installer runs full bootstrap every boot) | Custom AMI, default mode (runtime + images pre-baked) | Custom AMI, [offline boot mode](#offline-boot-mode) (`--offline`) |
+|---|---|---|---|
+| CPU node | docker install + ~34 MB Compose plugin download + `node-exporter` image pull | OS bootstrap skipped, image served from cache; the node still downloads `post-install.sh` and the monitoring tree from GitHub | no contact with GitHub, a container registry or a package repository; ParallelCluster reads `post-install.sh` from your S3 bucket |
+| GPU node | above **plus** NVIDIA Container Toolkit install + Docker restart + `dcgm-exporter` image pull (about 49 MB to download, about 150 MB on disk with Docker 25) | toolkit install is a no-op and both images are served from cache; the node still downloads from GitHub, contacts the NVIDIA package repository and restarts Docker for the NVIDIA runtime | as for CPU nodes; the node registers the NVIDIA runtime from the toolkit in the AMI and restarts Docker, both local |
 
 > **Validated live** (ParallelCluster 3.15.1, Amazon Linux 2023). Custom-AMI compute nodes were compared against a control queue on the stock AMI, both running the same installer pinned to `main`:
 >
@@ -41,7 +41,7 @@ On a custom AMI, `installer/install.sh` detects that the container runtime is al
 **Benefits of the custom AMI approach:**
 
 - Compute nodes become ready for Slurm much faster, so jobs start sooner and autoscaling is more responsive.
-- Boot no longer pulls images from quay.io or nvcr.io and no longer installs Docker or the Compose plugin, which removes a class of transient boot failures and rate-limit issues. Nodes still need outbound HTTPS: every boot downloads `post-install.sh` and the monitoring tree from GitHub (with `Args: latest`, it also reads the repository's `releases/latest` page), and GPU nodes still contact the NVIDIA package repository. See [Step 5](#step-5--reference-the-custom-ami-in-your-cluster-configuration).
+- Boot no longer pulls images from quay.io or nvcr.io and no longer installs Docker or the Compose plugin, which removes a class of transient boot failures and rate-limit issues. In the default mode, nodes still need outbound HTTPS: every boot downloads `post-install.sh` and the monitoring tree from GitHub (with `Args: latest`, it also reads the repository's `releases/latest` page), and GPU nodes still contact the NVIDIA package repository. See [Step 5](#step-5--reference-the-custom-ami-in-your-cluster-configuration). In the [offline boot mode](#offline-boot-mode), a node contacts no GitHub, container registry or package repository: ParallelCluster reads `post-install.sh` from your S3 bucket, and the node starts monitoring from what the AMI holds.
 - More predictable, repeatable boot times across the fleet.
 
 **Trade-off:** you take on the maintenance of rebuilding the AMI for each ParallelCluster version you upgrade to (see note above).
@@ -187,12 +187,124 @@ Keep the existing `OnNodeConfigured` post-install action in place (see [the Quic
 
 This behavior is automatic (added in `installer/install.sh` via `docker_runtime_ready`); no extra flag or slimmed script is needed. It needs installer v2.11 or later, the version that `Args` selects. With an older release the node runs the full OS bootstrap on every boot, and the custom AMI saves only the image pulls.
 
-These steps still run on every compute-node boot, even on the fast path:
+In the default mode, these steps still run on every compute-node boot, even on the fast path:
 
 - ParallelCluster downloads `post-install.sh` from GitHub, and `post-install.sh` downloads the monitoring tree from GitHub. With `Args: latest` it first reads the tag that `https://github.com/aws-samples/aws-parallelcluster-monitoring/releases/latest` redirects to, without the GitHub REST API, and the install fails if it can't.
 - On GPU nodes, the installer downloads the NVIDIA Container Toolkit repository definition, runs the package manager against that repository (the toolkit install itself is a no-op), runs `nvidia-ctk runtime configure` and restarts Docker to activate the NVIDIA runtime.
 
+The [offline boot mode](#offline-boot-mode) removes the GitHub downloads and the package-manager run: ParallelCluster reads `post-install.sh` from your S3 bucket, and the node uses the tree, the toolkit and the images in the AMI.
+
 The head/login node still needs the full installer (it configures Prometheus, Grafana, TLS, SSM, etc.), so leave it on the official AMI unless you also pre-bake its images. On a head or login node, the fast path also installs `jq` and `bc` if the AMI lacks them.
+
+## Offline boot mode
+
+With `--offline` in `Args`, a compute node on an AMI built with `build-ami.sh` boots and starts monitoring without contacting GitHub, a container registry or a package repository:
+
+- `post-install.sh` downloads no monitoring tree. It uses the tree that the AMI build put in `/opt/aws-parallelcluster-monitoring`.
+- The installer uses the Docker, Compose plugin and images in the AMI and, on GPU nodes, the NVIDIA Container Toolkit in the AMI. It installs no package, and it starts the containers with `docker compose ... up -d --pull never`, so Compose never contacts a registry.
+
+Without `--offline`, nodes behave as Step 5 describes.
+
+### Requirements
+
+- An AMI built with [`parallelcluster-setup/build-ami.sh`](../parallelcluster-setup/build-ami.sh), or with the build component of Step 3, from a release that has the offline boot mode. These AMIs carry `/opt/aws-parallelcluster-monitoring/.ami-bake`, two lines that name what the AMI holds:
+  ```
+  MONITORING_REF=<tag>
+  MONITORING_REPO_SLUG=aws-samples/aws-parallelcluster-monitoring
+  ```
+  The component writes this file as its last step, so it exists only when the build installed everything. AMIs built by earlier releases don't have it; rebuild them.
+- For GPU queues, a GPU AMI (`build-ami.sh --type gpu`). A CPU AMI has neither the NVIDIA Container Toolkit nor the `dcgm-exporter` image.
+- ParallelCluster compute queues. The head node stays on the default mode (see [Head and login nodes](#head-and-login-nodes)). AWS PCS isn't covered.
+
+### Get `post-install.sh` from S3
+
+ParallelCluster downloads the `OnNodeConfigured` script itself, before the script runs, and it accepts only `https://` and `s3://` URLs. A GitHub URL would make every boot contact GitHub again, and ParallelCluster can't run a script that is already on the node. So offline queues read `post-install.sh` from an S3 bucket.
+
+Upload the `post-install.sh` of the release that the AMI holds. The build log names that release on the line `[build-ami] Resolved 'latest' -> <tag>`, and again on `Wrote the bake marker /opt/aws-parallelcluster-monitoring/.ami-bake: MONITORING_REF=<tag>` (Step 4 shows how to read the build log):
+
+```bash
+curl -fsSL -o post-install.sh \
+  https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/<tag>/post-install.sh
+aws s3 cp post-install.sh s3://<bucket>/aws-parallelcluster-monitoring/<tag>/post-install.sh
+```
+
+Use a bucket in the cluster's Region. In subnets without internet access, the S3 gateway endpoint that ParallelCluster already needs there serves the download (see [AWS ParallelCluster in a single subnet with no internet access](https://docs.aws.amazon.com/parallelcluster/latest/ug/aws-parallelcluster-in-a-single-public-subnet-no-internet-v3.html)). A gateway endpoint reaches only buckets in its own Region.
+
+### Queue configuration
+
+```yaml
+Scheduling:
+  Scheduler: slurm
+  SlurmQueues:
+    - Name: queue0
+      Image:
+        CustomAmi: ami-0abc123customami456   # built with build-ami.sh
+      CustomActions:
+        OnNodeConfigured:
+          Script: s3://<bucket>/aws-parallelcluster-monitoring/<tag>/post-install.sh
+          Args:
+            - --offline
+      Iam:
+        S3Access:
+          - BucketName: <bucket>
+            KeyName: aws-parallelcluster-monitoring/*
+        AdditionalIamPolicies:
+          - Policy: arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      # keep your existing ComputeResources and Networking here
+```
+
+From `S3Access`, ParallelCluster adds a policy to the queue's role that allows `s3:Get*` and `s3:List*` on `arn:aws:s3:::<bucket>/aws-parallelcluster-monitoring/*` only. The monitoring policy of [iam/README.md](../iam/README.md) stays off the queues.
+
+With `Args: [--offline]`, the node uses the version that the AMI holds and prints `Offline mode: using <tag> baked into this AMI (/opt/aws-parallelcluster-monitoring); no download`. To also check that the AMI holds the version you expect, put that version before the option:
+
+```yaml
+          Args:
+            - <tag>
+            - --offline
+```
+
+### What still runs at boot
+
+- ParallelCluster downloads `post-install.sh` from S3 with the queue's role.
+- On GPU nodes, the installer runs `nvidia-ctk runtime configure --runtime=docker` and restarts Docker to load the NVIDIA runtime. Both steps are local.
+- The installer's other steps are local too: the EFA collector timer, and `docker compose ... up -d --pull never` with the images in the AMI. The install log, `/var/log/parallelcluster-monitoring-install.log`, has the line `Offline mode: using the AMI's container runtime and images; no downloads, package installs or image pulls`.
+
+### When the offline boot fails
+
+Each case below fails the node's bootstrap with the `monitoring install FAILED with exit <n>` banner, like any failed install. None of them downloads anything first.
+
+| Case | Message |
+|---|---|
+| The AMI has no bake marker: an official AMI, or one built by an earlier release | `ERROR: offline mode needs the monitoring tree that parallelcluster-setup/build-ami.sh bakes into the AMI; /opt/aws-parallelcluster-monitoring/.ami-bake not found` |
+| `Args` name `latest`, which needs GitHub | `ERROR: offline mode can't resolve latest (it needs GitHub); this AMI holds <tag>: pass that version or none` |
+| `Args` name a version other than the one the AMI holds | `ERROR: Args ask for <version>, but this AMI holds <tag>: rebuild the AMI or change Args` |
+| The head node | `[monitoring-install][ERROR] Offline mode (--offline) supports compute nodes only, and this is a head node. Remove --offline from this node's arguments` |
+| Docker or the Compose plugin doesn't work on the node | `[monitoring-install][ERROR] Offline mode: Docker and the Docker Compose plugin aren't usable on this node, and offline mode doesn't install them. Use an AMI built with parallelcluster-setup/build-ami.sh` |
+| A GPU node without the NVIDIA Container Toolkit, such as a CPU AMI in a GPU queue | `[monitoring-install][ERROR] Offline mode: the NVIDIA Container Toolkit isn't installed on this GPU node. Use an AMI built with parallelcluster-setup/build-ami.sh --type gpu` |
+
+The `ERROR:` lines come from `post-install.sh`, before the installer runs. The `[monitoring-install][ERROR]` lines come from the installer, and the install log has them too.
+
+To let a compute node join the cluster without monitoring when its offline boot fails, add `--compute-failure=continue`:
+
+```yaml
+          Args:
+            - --offline
+            - --compute-failure=continue
+```
+
+The failure then shows in the bootstrap output, in the journal and in the `ComputeNodeNotMonitored` alert, as [Failed installs on compute nodes](../README.md#failed-installs-on-compute-nodes) in the README describes.
+
+### Head and login nodes
+
+Keep the head node and login nodes on the default mode, with the script from GitHub. Their installer downloads the Slurm exporter from GitHub and pulls the head-node images, so it refuses `--offline`.
+
+### Upgrades
+
+The AMI holds one release. To move offline queues to another release:
+
+1. Rebuild the AMI (Steps 1–4, or `build-ami.sh`). It bakes the release that `latest` names at build time.
+2. Upload that release's `post-install.sh` to `s3://<bucket>/aws-parallelcluster-monitoring/<tag>/post-install.sh`.
+3. Change the queue's `CustomAmi` and `Script` together and run `pcluster update-cluster`. Both settings need the compute fleet stopped or a `QueueUpdateStrategy`.
 
 ## Maintenance reminder
 

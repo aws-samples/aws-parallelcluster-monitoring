@@ -35,6 +35,14 @@
 #              /etc/aws-parallelcluster-monitoring/prometheus.env and kept by
 #              later runs. Default: a quarter of the disk that holds Docker's
 #              data. Data older than 15 days is deleted either way.
+#   --offline  ParallelCluster compute nodes on a custom AMI built with
+#              parallelcluster-setup/build-ami.sh: install from the
+#              monitoring tree, Docker, Compose and images in the AMI, with
+#              no download, package install or image pull. It needs the
+#              AMI's bake marker, /opt/aws-parallelcluster-monitoring/.ami-bake.
+#              A ref, when given, must be the version the AMI holds;
+#              repo_slug isn't used. Head and login nodes refuse it. See
+#              "Offline boot mode" in docs/custom-ami.md.
 #
 set -euo pipefail
 
@@ -43,13 +51,13 @@ REPO_SLUG=aws-samples/aws-parallelcluster-monitoring
 # REF_GIVEN is 1 when the arguments name a version (not empty).
 REF_GIVEN=0
 COMPUTE_FAILURE=fail
+OFFLINE=0
 role_given=0
 role=""
 npos=0
 # Every argument is checked before anything is downloaded. --role takes its
 # value from the next argument, or after '=', and that value doesn't count
 # as a positional argument.
-# shellcheck disable=SC2034  # REF_GIVEN
 while [[ $# -gt 0 ]]; do
     arg="$1"
     shift
@@ -66,8 +74,10 @@ while [[ $# -gt 0 ]]; do
         --prometheus-retention-size=?*)
             # installer/install.sh validates and saves it.
             export PROMETHEUS_RETENTION_SIZE="${arg#*=}" ;;
+        --offline)
+            OFFLINE=1 ;;
         -*)
-            echo "ERROR: unknown option '${arg}'. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE" >&2
+            echo "ERROR: unknown option '${arg}'. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline" >&2
             exit 2 ;;
         *)
             npos=$((npos + 1))
@@ -85,7 +95,7 @@ if [[ "${role_given}" == 1 ]]; then
         login|compute) export MONITORING_ROLE="${role}" ;;
         *)
             echo "ERROR: --role must be login or compute, not '${role}'" >&2
-            echo "Usage: post-install.sh [ref] [repo_slug] [options]. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE" >&2
+            echo "Usage: post-install.sh [ref] [repo_slug] [options]. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline" >&2
             exit 2
             ;;
     esac
@@ -199,12 +209,6 @@ resolve_latest() {
     return 1
 }
 
-if [[ "${REF}" == "latest" ]]; then
-    RESOLVED="$(resolve_latest)" || exit 1
-    echo "Resolved 'latest' → ${RESOLVED} (https://github.com/${REPO_SLUG}/releases/latest)"
-    REF="${RESOLVED}"
-fi
-
 # Install the monitoring tree on NODE-LOCAL disk, NOT under /home.
 # On AWS PCS, /home is a SHARED filesystem (FSx for OpenZFS over NFS) mounted on
 # every node. Extracting/owning/sed-ing the tree there makes the login node and
@@ -230,10 +234,49 @@ fetch_tarball() {
     return 1
 }
 
-mkdir -p "${MONITORING_HOME}"
-fetch_tarball
-tar xzf "${TARBALL}" -C "${MONITORING_HOME}" --strip-components 1
-rm -f "${TARBALL}"
+# --offline: use the tree that parallelcluster-setup/build-ami.sh baked into
+# the AMI. The bake marker, which build-custom-ami-component.sh writes as its
+# last step, names the version the AMI holds. Each error returns 1, so
+# on_exit reports it and --compute-failure applies.
+use_baked_tree() {
+    local marker="${MONITORING_HOME}/.ami-bake" f baked_ref
+    for f in "${marker}" "${MONITORING_HOME}/installer/install.sh"; do
+        if [[ ! -r "${f}" ]]; then
+            echo "ERROR: offline mode needs the monitoring tree that parallelcluster-setup/build-ami.sh bakes into the AMI; ${f} not found" >&2
+            return 1
+        fi
+    done
+    baked_ref="$(sed -n 's/^MONITORING_REF=//p' "${marker}" | head -n 1)"
+    if [[ "${REF_GIVEN}" == 1 && "${REF}" == latest ]]; then
+        echo "ERROR: offline mode can't resolve latest (it needs GitHub); this AMI holds ${baked_ref}: pass that version or none" >&2
+        return 1
+    fi
+    if [[ "${REF_GIVEN}" == 1 && "${REF}" != "${baked_ref}" ]]; then
+        echo "ERROR: Args ask for ${REF}, but this AMI holds ${baked_ref}: rebuild the AMI or change Args" >&2
+        return 1
+    fi
+    echo "Offline mode: using ${baked_ref} baked into this AMI (${MONITORING_HOME}); no download"
+}
+
+if [[ "${OFFLINE}" == 1 ]]; then
+    use_baked_tree || exit 1
+    # installer/install.sh then downloads nothing, installs no package and
+    # pulls no image.
+    export MONITORING_OFFLINE=1
+else
+    if [[ "${REF}" == "latest" ]]; then
+        RESOLVED="$(resolve_latest)" || exit 1
+        echo "Resolved 'latest' → ${RESOLVED} (https://github.com/${REPO_SLUG}/releases/latest)"
+        REF="${RESOLVED}"
+    fi
+    mkdir -p "${MONITORING_HOME}"
+    fetch_tarball
+    # The downloaded tree replaces any tree baked into a custom AMI, so the
+    # bake marker would name the wrong version: remove it.
+    rm -f "${MONITORING_HOME}/.ami-bake"
+    tar xzf "${TARBALL}" -C "${MONITORING_HOME}" --strip-components 1
+    rm -f "${TARBALL}"
+fi
 
 chown -R "${CLUSTER_USER}:${CLUSTER_USER}" "${MONITORING_HOME}"
 

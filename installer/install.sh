@@ -34,6 +34,13 @@ log "Node type: ${PLATFORM_NODE_TYPE}"
 if [[ -n "${MONITORING_NODE_TYPE_FILE:-}" ]]; then
     printf '%s\n' "${PLATFORM_NODE_TYPE}" > "${MONITORING_NODE_TYPE_FILE}"
 fi
+# post-install.sh --offline: only compute nodes can boot from what a custom
+# AMI holds. Head and login nodes download, install packages and pull images.
+if [[ "${MONITORING_OFFLINE:-0}" == 1 ]]; then
+    [[ "${PLATFORM_NODE_TYPE}" == compute ]] \
+        || die "Offline mode (--offline) supports compute nodes only, and this is a ${PLATFORM_NODE_TYPE} node. Remove --offline from this node's arguments"
+    log "Offline mode: using the AMI's container runtime and images; no downloads, package installs or image pulls"
+fi
 log "Cluster: ${PLATFORM_CLUSTER_NAME}"
 log "Monitoring home: ${MONITORING_HOME}"
 
@@ -58,6 +65,8 @@ if docker_runtime_ready; then
     usermod -a -G docker "${PLATFORM_USER}" 2>/dev/null || true
     # The skipped OS bootstrap is what installs jq and bc on head/login nodes.
     case "${PLATFORM_NODE_TYPE}" in head|login) ensure_jq_and_bc ;; esac
+elif [[ "${MONITORING_OFFLINE:-0}" == 1 ]]; then
+    die "Offline mode: Docker and the Docker Compose plugin aren't usable on this node, and offline mode doesn't install them. Use an AMI built with parallelcluster-setup/build-ami.sh"
 else
     log "Running OS bootstrap: ${os_script}"
     # shellcheck disable=SC1090
@@ -382,28 +391,37 @@ except Exception:
         install_efa_collector
 
         if has_nvidia_gpu; then
-            log "NVIDIA GPU detected — installing nvidia-container-toolkit"
-            # Replaces deprecated nvidia-docker2.
-            case "${OS_ID}" in
-                amzn|rhel|rocky|almalinux|centos)
-                    curl -fsSL https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo \
-                        -o /etc/yum.repos.d/nvidia-container-toolkit.repo
-                    (dnf -y install nvidia-container-toolkit 2>/dev/null) \
-                        || yum -y install nvidia-container-toolkit
-                    ;;
-                ubuntu|debian)
-                    curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
-                        -o /usr/share/keyrings/nvidia-container-toolkit-keyring.asc
-                    curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
-                        | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.asc] https://#g' \
-                        > /etc/apt/sources.list.d/nvidia-container-toolkit.list
-                    # Wait for the apt and dpkg locks instead of failing:
-                    # unattended-upgrades can hold them in the first minutes
-                    # after boot (apt-daily-upgrade.timer is Persistent).
-                    apt-get -o DPkg::Lock::Timeout=600 update
-                    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y nvidia-container-toolkit
-                    ;;
-            esac
+            if [[ "${MONITORING_OFFLINE:-0}" == 1 ]]; then
+                # A GPU AMI from build-ami.sh --type gpu holds the toolkit.
+                command -v nvidia-ctk >/dev/null 2>&1 \
+                    || die "Offline mode: the NVIDIA Container Toolkit isn't installed on this GPU node. Use an AMI built with parallelcluster-setup/build-ami.sh --type gpu"
+                log "NVIDIA GPU detected — offline mode: using the NVIDIA Container Toolkit in the AMI"
+            else
+                log "NVIDIA GPU detected — installing nvidia-container-toolkit"
+                # Replaces deprecated nvidia-docker2.
+                case "${OS_ID}" in
+                    amzn|rhel|rocky|almalinux|centos)
+                        curl -fsSL https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo \
+                            -o /etc/yum.repos.d/nvidia-container-toolkit.repo
+                        (dnf -y install nvidia-container-toolkit 2>/dev/null) \
+                            || yum -y install nvidia-container-toolkit
+                        ;;
+                    ubuntu|debian)
+                        curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
+                            -o /usr/share/keyrings/nvidia-container-toolkit-keyring.asc
+                        curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+                            | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.asc] https://#g' \
+                            > /etc/apt/sources.list.d/nvidia-container-toolkit.list
+                        # Wait for the apt and dpkg locks instead of failing:
+                        # unattended-upgrades can hold them in the first minutes
+                        # after boot (apt-daily-upgrade.timer is Persistent).
+                        apt-get -o DPkg::Lock::Timeout=600 update
+                        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y nvidia-container-toolkit
+                        ;;
+                esac
+            fi
+            # Both modes: register the NVIDIA runtime and restart Docker to
+            # load it. Both are local.
             nvidia-ctk runtime configure --runtime=docker
             systemctl restart docker
 
@@ -416,12 +434,9 @@ except Exception:
             # dcgm-exporter 4.9.0 or later. When this is unset or empty,
             # compute.gpu.yml uses its default, 4.9.0, which covers B300. See #50.
             export DCGM_EXPORTER_IMAGE="${DCGM_EXPORTER_IMAGE:-}"
-            docker compose \
-                -f "${MONITORING_HOME}/compose/compute.gpu.yml" \
-                -p monitoring-compute up -d
+            compose_up_compute "${MONITORING_HOME}/compose/compute.gpu.yml"
         else
-            docker compose -f "${MONITORING_HOME}/compose/compute.yml" \
-                -p monitoring-compute up -d
+            compose_up_compute "${MONITORING_HOME}/compose/compute.yml"
         fi
         ;;
 

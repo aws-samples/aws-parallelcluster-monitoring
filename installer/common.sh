@@ -633,3 +633,18 @@ verify_docker() {
     log "docker: $(docker --version)"
     log "compose: $(docker compose version --short)"
 }
+
+# ---------------------------------------------------------------------------
+# Start the compute-node containers: compose_up_compute <compose file>.
+# With post-install.sh --offline (MONITORING_OFFLINE=1), Compose never pulls:
+# the images come from the custom AMI, and a pull would contact a registry.
+# The default branch is the command of earlier releases, unchanged, so
+# Compose still pulls only the images that are missing.
+# ---------------------------------------------------------------------------
+compose_up_compute() {
+    if [[ "${MONITORING_OFFLINE:-0}" == 1 ]]; then
+        docker compose -f "$1" -p monitoring-compute up -d --pull never
+    else
+        docker compose -f "$1" -p monitoring-compute up -d
+    fi
+}

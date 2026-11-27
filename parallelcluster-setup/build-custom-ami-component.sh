@@ -28,6 +28,16 @@
 #                         that can't be read
 #   MONITORING_REPO_SLUG  GitHub owner/repo (default: aws-samples/aws-parallelcluster-monitoring)
 #   DCGM_EXPORTER_IMAGE   Override the dcgm-exporter image to pre-pull (GPU only)
+#
+# The bake marker: as its last step, the component writes
+# /opt/aws-parallelcluster-monitoring/.ami-bake, mode 0644:
+#   MONITORING_REF=<the tag or branch it installed, with latest resolved>
+#   MONITORING_REPO_SLUG=<owner/repo>
+# post-install.sh --offline reads it to boot from this tree without any
+# download, and refuses to run without it. It is written after the image
+# pre-pull, so it exists only when the tree, the container runtime, the
+# images and, on GPU builds, the NVIDIA Container Toolkit are all in place.
+# A post-install.sh run without --offline downloads a tree and removes it.
 
 set -euo pipefail
 
@@ -154,5 +164,11 @@ else
     docker compose -f "${MONITORING_HOME}/compose/compute.yml" pull 2>&1 \
         || die "docker compose pull failed for compose/compute.yml"
 fi
+
+# 3. The bake marker (see the header). Last, so that a failed step above
+#    leaves none.
+printf 'MONITORING_REF=%s\nMONITORING_REPO_SLUG=%s\n' "${REF}" "${REPO_SLUG}" > "${MONITORING_HOME}/.ami-bake"
+chmod 0644 "${MONITORING_HOME}/.ami-bake"
+log "Wrote the bake marker ${MONITORING_HOME}/.ami-bake: MONITORING_REF=${REF}"
 
 log "Custom AMI pre-installation complete"

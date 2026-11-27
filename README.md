@@ -131,7 +131,9 @@ Scheduling:
 > calls for monitoring: they run only node_exporter, and dcgm-exporter on
 > GPU nodes. On a compute node, the policy would let any job read and
 > change the Grafana admin password. `AmazonSSMManagedInstanceCore` on a
-> queue is only for SSM access to its nodes.
+> queue is only for SSM access to its nodes. Queues in the
+> [offline boot mode](docs/custom-ami.md#offline-boot-mode) also need
+> `Iam/S3Access` to the bucket that holds their `post-install.sh`.
 
 > **What `latest` means.** Each node installs the release that
 > <https://github.com/aws-samples/aws-parallelcluster-monitoring/releases/latest>
@@ -549,6 +551,7 @@ option stops the install with exit status 2 and lists the valid options.
 | `--role login\|compute` | AWS PCS | The node's role, for node groups whose instances have no `monitoring-role` tag, such as those in [standard configuration](#standard-configuration-node-lifecycle-actions). `login` runs the monitoring stack, `compute` the exporters. Also `--role=<role>`. | the `monitoring-role` instance tag, else `compute` |
 | `--compute-failure=continue` | compute | A failed install doesn't fail the node's bootstrap, so the node joins the cluster without monitoring. | `--compute-failure=fail`: every failed install fails the bootstrap |
 | `--prometheus-retention-size=SIZE` | head and login | The size cap on Prometheus data, for example `20GB`. See [Prometheus disk use](#prometheus-disk-use). | a quarter of the disk that holds Docker's data |
+| `--offline` | ParallelCluster compute nodes on a custom AMI from `parallelcluster-setup/build-ami.sh` | The node installs from what the AMI holds and contacts no GitHub, container registry or package repository. See [Offline boot from a custom AMI](#offline-boot-from-a-custom-ami). | off: every boot downloads the monitoring tree from GitHub |
 
 ### Failed installs on compute nodes
 
@@ -698,6 +701,15 @@ To see the cap in effect, look for the line
 `https://localhost:8443/prometheus/api/v1/status/runtimeinfo` through the
 SSM port forward (Option B of [Access Grafana](#access-grafana)) and read
 `storageRetention`, for example `15d or 12GiB487MiB`.
+
+### Offline boot from a custom AMI
+
+With `--offline`, a ParallelCluster compute node on a custom AMI built with
+`parallelcluster-setup/build-ami.sh` boots and starts monitoring from what
+the AMI holds, without contacting GitHub, a container registry or a package
+repository. The queue reads `post-install.sh` from your S3 bucket; see
+[Offline boot mode](docs/custom-ami.md#offline-boot-mode) for the
+requirements, the queue configuration and the failure messages.
 
 ## Monitoring Amazon RES desktops
 

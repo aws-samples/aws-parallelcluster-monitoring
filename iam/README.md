@@ -28,7 +28,7 @@ if someone compromises the HeadNode they can't pivot to other resources.
 |---|---|---|
 | EC2DescribeForPrometheusSdAndCostMetrics | `ec2:DescribeInstances`: Prometheus EC2 service discovery and the cost collector (`cluster-cost-collector`). `ec2:DescribeVolumes` and `ec2:DescribeSpotPriceHistory`: the cost collector, for the EBS volumes of cluster instances and Spot prices | Region-scoped via condition |
 | PricingReadForCostMetrics | `pricing:GetProducts`: the cost collector, for EC2, EBS and AWS PCS list prices | Global (pricing is a global service) |
-| S3ReadPostInstallBucketOnly | `s3:GetObject`, `s3:GetObjectVersion`, `s3:ListBucket`: only if you host `post-install.sh` in your own S3 bucket. `render-policy.sh` adds this statement only when you pass the bucket | Only that bucket |
+| S3ReadPostInstallBucketOnly | `s3:GetObject`, `s3:GetObjectVersion`, `s3:ListBucket`: only if you host the HeadNode's `post-install.sh` in your own S3 bucket. `render-policy.sh` adds this statement only when you pass the bucket | Only that bucket |
 | SSMGrafanaPasswordForThisClusterOnly | `ssm:GetParameter`, `ssm:PutParameter`, `ssm:AddTagsToResource`: the installer stores the Grafana admin password; the installer and, at every boot, `grafana-cognito-refresh.service` read the optional Cognito config; the password refresh reads the password | Only `/parallelcluster/${ClusterName}/grafana/*` |
 | KMSForSSMSecureString | `kms:Decrypt`: decrypt the SecureString parameters | Only via `ssm.${Region}.amazonaws.com` |
 | CloudWatchMetricsReadForStorageDashboard | `cloudwatch:ListMetrics`, `cloudwatch:GetMetricStatistics`: cloudwatch-exporter (FSx and EFS metrics for the Storage dashboard) and the Grafana CloudWatch datasource health check | Region-scoped via condition |
@@ -44,7 +44,7 @@ if someone compromises the HeadNode they can't pivot to other resources.
 - CloudFormation or FSx API calls (FSx metrics come from CloudWatch)
 - Any IAM action
 - S3 access, unless you pass a bucket to `render-policy.sh`; then only read
-  access to that bucket
+  access to that bucket, for the HeadNode's `post-install.sh`
 - SSM parameters outside `/parallelcluster/${ClusterName}/grafana/*`
 - Log events and Logs Insights queries outside
   `/aws/parallelcluster/${ClusterName}*` (`logs:DescribeLogGroups` lists the
@@ -110,6 +110,23 @@ so on a compute node any job could do that. Queues need only
 Embed the template as an inline policy in a custom IAM role; pass that
 role's ARN to pcluster via `HeadNode.Iam.InstanceRole`. See the AWS
 ParallelCluster docs for inline custom roles.
+
+### Compute queues in the offline boot mode
+
+A queue in the [offline boot mode](../docs/custom-ami.md#offline-boot-mode)
+reads its `post-install.sh` from your S3 bucket. Give the queue that access
+with its own `Iam/S3Access`, not with this policy, which stays off the
+queues (see Option 1):
+
+```yaml
+Iam:
+  S3Access:
+    - BucketName: <bucket>
+      KeyName: aws-parallelcluster-monitoring/*
+```
+
+ParallelCluster generates the policy for it: `s3:Get*` and `s3:List*` on
+`arn:aws:s3:::<bucket>/aws-parallelcluster-monitoring/*` only.
 
 ## Validation
 
