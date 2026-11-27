@@ -24,9 +24,10 @@
 #              monitoring stack, compute the exporters. Also --role=<role>.
 #              Default: the monitoring-role instance tag, else compute.
 #   --compute-failure=continue
-#              On a compute node, a failed install prints the failure and
-#              exits 0, so the node joins the cluster without monitoring.
-#              Head, login and unidentified nodes still fail.
+#              On a ParallelCluster or AWS PCS compute node, a failed
+#              install prints the failure and exits 0, so the node joins the
+#              cluster without monitoring. Head, login and unidentified
+#              nodes, and RES desktops, still fail.
 #   --compute-failure=fail
 #              Every failed install exits non-zero. This is the default.
 #   --prometheus-retention-size=SIZE
@@ -128,7 +129,8 @@ node_role() {
 
 # Reports every failure, then applies --compute-failure. Head, login and
 # unidentified nodes always keep the failure, so a monitoring node is never
-# left without monitoring by mistake.
+# left without monitoring by mistake. So do RES desktops, which the
+# installer names "RES desktop" in the node-type file: no alert covers them.
 # shellcheck disable=SC2329  # the EXIT trap calls it
 on_exit() {
     local rc=$? role msg

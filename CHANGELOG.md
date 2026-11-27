@@ -26,9 +26,10 @@ docs/custom-ami.md and iam/README.md describe all of it.
   <n>` banner and log tail, plus a `WARN: monitoring install failed …` line),
   in `/var/log/parallelcluster-monitoring-install.log`, in the journal
   (`journalctl -t aws-parallelcluster-monitoring`), and through the new
-  `ComputeNodeNotMonitored` alert. Head and login nodes, and nodes that
-  couldn't be identified, still fail. The default, `--compute-failure=fail`,
-  is unchanged: every failed install fails the bootstrap. On AWS PCS with a
+  `ComputeNodeNotMonitored` alert. Head and login nodes, nodes that
+  couldn't be identified, and RES desktops, which the alert doesn't cover,
+  still fail. The default, `--compute-failure=fail`, is unchanged: every
+  failed install fails the bootstrap. On AWS PCS with a
   node lifecycle action whose error handling behavior is `TERMINATE`, the
   option keeps PCS from replacing a compute node whose install failed. On
   PCS, a failure before the installer identifies the node, such as a failed

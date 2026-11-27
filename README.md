@@ -554,7 +554,7 @@ argument.
 | Option | Nodes | Effect | Default |
 |---|---|---|---|
 | `--role login\|compute` | AWS PCS | The node's role, for node groups whose instances have no `monitoring-role` tag, such as those in [standard configuration](#standard-configuration-node-lifecycle-actions). `login` runs the monitoring stack, `compute` the exporters. Also `--role=<role>`. | the `monitoring-role` instance tag, else `compute` |
-| `--compute-failure=continue` | compute | A failed install doesn't fail the node's bootstrap, so the node joins the cluster without monitoring. | `--compute-failure=fail`: every failed install fails the bootstrap |
+| `--compute-failure=continue` | ParallelCluster and AWS PCS compute nodes | A failed install doesn't fail the node's bootstrap, so the node joins the cluster without monitoring. | `--compute-failure=fail`: every failed install fails the bootstrap |
 | `--prometheus-retention-size=SIZE` | head and login | The size cap on Prometheus data, for example `20GB`. See [Prometheus disk use](#prometheus-disk-use). | a quarter of the disk that holds Docker's data |
 | `--offline` | ParallelCluster compute nodes on a custom AMI from `parallelcluster-setup/build-ami.sh` | The node installs from what the AMI holds and contacts no GitHub, container registry or package repository. See [Offline boot from a custom AMI](#offline-boot-from-a-custom-ami). | off: every boot downloads the monitoring tree from GitHub |
 
@@ -588,8 +588,14 @@ With `--compute-failure=continue`, a compute node whose install fails exits
   configured, so no notification is sent.
 
 Head and login nodes always fail on a failed install, with or without the
-option, and so does a node that couldn't be identified. They print
-`--compute-failure=continue applies to compute nodes only (this node: <role>); the failure is fatal`.
+option, and so do [RES desktops](#monitoring-amazon-res-desktops) and nodes
+that couldn't be identified. They print
+`--compute-failure=continue applies to compute nodes only (this node: <role>); the failure is fatal`,
+where `<role>` is, for example, `head`, `login`, `RES desktop` or
+`not identified`.
+`ComputeNodeNotMonitored` doesn't cover RES desktops, which Prometheus
+scrapes in the `res_instances` job, so a failure kept on a desktop would
+show nowhere in monitoring.
 
 On AWS PCS with a node lifecycle action, the error handling behavior
 `TERMINATE` that [standard configuration](#standard-configuration-node-lifecycle-actions)

@@ -30,9 +30,16 @@ export MONITORING_HOME MONITORING_DIR_NAME
 log "Platform: ${PLATFORM}"
 log "Node type: ${PLATFORM_NODE_TYPE}"
 # post-install.sh reads this file when the install fails, to apply
-# --compute-failure=continue only on compute nodes.
+# --compute-failure=continue only on compute nodes. A RES desktop runs the
+# compute exporters, but ComputeNodeNotMonitored covers only the
+# ec2_instances job, so a failure kept there would show nowhere in
+# monitoring: the desktop is named apart, and its failures stay fatal.
 if [[ -n "${MONITORING_NODE_TYPE_FILE:-}" ]]; then
-    printf '%s\n' "${PLATFORM_NODE_TYPE}" > "${MONITORING_NODE_TYPE_FILE}"
+    if [[ "${PLATFORM}" == res ]]; then
+        printf 'RES desktop\n' > "${MONITORING_NODE_TYPE_FILE}"
+    else
+        printf '%s\n' "${PLATFORM_NODE_TYPE}" > "${MONITORING_NODE_TYPE_FILE}"
+    fi
 fi
 # post-install.sh --offline: only compute nodes can boot from what a custom
 # AMI holds. Head and login nodes download, install packages and pull images.
