@@ -114,9 +114,12 @@ docs/custom-ami.md and iam/README.md describe all of it.
   installer saves a value that you set in
   `/etc/aws-parallelcluster-monitoring/prometheus.env` and reuses it on
   later runs; delete the file to go back to the default. An invalid value
-  stops the install before Prometheus restarts. The cap and the time limit
-  are now set in `prometheus.yml` (`storage.tsdb.retention`), where
-  Prometheus 3.16 expects them. The time limit is unchanged at 15 days.
+  stops the install: `post-install.sh` checks the option and the variable
+  on every node before it downloads anything, and exits with status 2, and
+  an `installer/install.sh` run stops before it changes `prometheus.yml` or
+  restarts Prometheus. The cap and the time limit are now set in
+  `prometheus.yml` (`storage.tsdb.retention`), where Prometheus 3.16
+  expects them. The time limit is unchanged at 15 days.
   How much history is kept: 15 days, unless the data reaches the cap
   first. Then Prometheus keeps about cap ÷ (samples per second × bytes per
   sample × 86,400) days. Prometheus documents 1 to 2 bytes per sample.
@@ -197,7 +200,9 @@ docs/custom-ami.md and iam/README.md describe all of it.
   `--prometheus-retention-size=SIZE` on the `post-install.sh` run that
   upgrades the node, or set `PROMETHEUS_RETENTION_SIZE=SIZE` for that run.
   The installer of earlier releases ignores the setting, so setting it
-  before the upgrade has no effect. Later runs reuse the value.
+  before the upgrade has no effect. Later runs reuse the value. A value
+  that isn't valid stops that run before the download, and the node keeps
+  the release it runs.
 - To use the offline boot mode, rebuild your custom AMIs with
   `build-ami.sh` (or the build component) of this release or later, and
   upload the `post-install.sh` of the release that the AMI holds to S3.

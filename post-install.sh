@@ -35,7 +35,9 @@
 #              example 20GB (units B, KB, MB, GB, TB, PB, EB). It is saved in
 #              /etc/aws-parallelcluster-monitoring/prometheus.env and kept by
 #              later runs. Default: a quarter of the disk that holds Docker's
-#              data. Data older than 15 days is deleted either way.
+#              data. Data older than 15 days is deleted either way. Any other
+#              value, here or in PROMETHEUS_RETENTION_SIZE, exits 2 before
+#              anything is downloaded, on every node.
 #   --offline  ParallelCluster compute nodes on a custom AMI built with
 #              parallelcluster-setup/build-ami.sh: install from the
 #              monitoring tree, Docker, Compose and images in the AMI, with
@@ -73,7 +75,8 @@ while [[ $# -gt 0 ]]; do
         --compute-failure=fail|--compute-failure=continue)
             COMPUTE_FAILURE="${arg#*=}" ;;
         --prometheus-retention-size=?*)
-            # installer/install.sh validates and saves it.
+            # Checked below, as the environment variable is;
+            # installer/install.sh saves it.
             export PROMETHEUS_RETENTION_SIZE="${arg#*=}" ;;
         --offline)
             OFFLINE=1 ;;
@@ -100,6 +103,16 @@ if [[ "${role_given}" == 1 ]]; then
             exit 2
             ;;
     esac
+fi
+# The size cap on Prometheus data, from the option or the environment.
+# installer/install.sh checks it too, but on a re-run that comes after the
+# download has replaced the tree, so a mistyped value would leave the node
+# half-upgraded. Same pattern and message as prometheus_retention_size in
+# installer/common.sh.
+retention_re='^[1-9][0-9]*(B|KB|MB|GB|TB|PB|EB)$'
+if [[ -n "${PROMETHEUS_RETENTION_SIZE:-}" && ! "${PROMETHEUS_RETENTION_SIZE}" =~ ${retention_re} ]]; then
+    echo "ERROR: Invalid Prometheus retention size '${PROMETHEUS_RETENTION_SIZE}': use a whole number followed by B, KB, MB, GB, TB, PB or EB, for example 20GB" >&2
+    exit 2
 fi
 REF="${REF:-latest}"
 REPO_SLUG="${REPO_SLUG:-aws-samples/aws-parallelcluster-monitoring}"

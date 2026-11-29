@@ -691,7 +691,10 @@ sudo PROMETHEUS_RETENTION_SIZE=20GB bash /opt/aws-parallelcluster-monitoring/ins
 
 The size is a whole number followed by `B`, `KB`, `MB`, `GB`, `TB`, `PB` or
 `EB`. Prometheus reads these units as powers of 1024, so `20GB` is 20 GiB.
-Any other value stops the install before Prometheus restarts.
+Any other value stops the install: `post-install.sh` exits with status 2
+before it downloads anything, on every node, and an `install.sh` run stops
+before it changes `prometheus.yml` or restarts Prometheus. Compute nodes
+ignore a valid value.
 
 The installer saves a value that you set in
 `/etc/aws-parallelcluster-monitoring/prometheus.env`, and later runs and
