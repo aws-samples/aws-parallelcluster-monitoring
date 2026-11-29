@@ -195,7 +195,7 @@ record_kept_failure() {
 # desktop whose node_exporter is down.
 # shellcheck disable=SC2329  # the EXIT trap calls it
 on_exit() {
-    local rc=$? role msg components c list="" seen
+    local rc=$? role msg components c list="" seen see
     if [[ ${rc} -eq 0 ]]; then
         rm -rf "${WORK_DIR}"
         return 0
@@ -219,7 +219,14 @@ on_exit() {
             else
                 seen="Could not write ${FAILURE_TEXTFILE}, so only ComputeNodeNotMonitored can flag this node, after 15 minutes without node_exporter."
             fi
-            msg="WARN: monitoring install failed with exit ${rc} on this compute node (component: ${list}); continuing because of --compute-failure=continue. ${seen} See ${LOG_FILE}."
+            # The install log covers this run only once the installer ran.
+            # Before that it is missing, or left from an earlier run.
+            if [[ "${INSTALLER_RAN}" == 1 ]]; then
+                see="See ${LOG_FILE}."
+            else
+                see="The installer didn't run, so ${LOG_FILE} doesn't cover this run: see the error that post-install.sh printed before this line."
+            fi
+            msg="WARN: monitoring install failed with exit ${rc} on this compute node (component: ${list}); continuing because of --compute-failure=continue. ${seen} ${see}"
             echo "${msg}" >&2
             logger -t aws-parallelcluster-monitoring -p user.warning -- "${msg}" 2>/dev/null || true
             rm -rf "${WORK_DIR}"
