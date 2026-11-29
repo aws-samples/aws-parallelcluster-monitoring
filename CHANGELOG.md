@@ -10,26 +10,37 @@ and there is no fallback to `main` any more: a failed lookup fails the
 install with an error that names the URL. Prometheus data on head and login
 nodes now has a size cap by default, so it can't fill the disk. An opt-in
 setting keeps a failed install from failing a compute node's bootstrap, and
-a new alert rule, which every head and login node now loads, flags compute
-nodes that send no metrics. An opt-in offline boot mode lets compute nodes
-on a custom AMI from `build-ami.sh` start monitoring without contacting
-GitHub, a container registry or a package repository. The README,
-docs/custom-ami.md and iam/README.md describe all of it.
+two new alert rules, which every head and login node now loads, flag
+compute nodes whose kept install failed or that send no metrics. An opt-in
+offline boot mode lets compute nodes on a custom AMI from `build-ami.sh`
+start monitoring without contacting GitHub, a container registry or a
+package repository. The README, docs/custom-ami.md and iam/README.md
+describe all of it.
 
 ### Added
 
 - **`post-install.sh --compute-failure=continue`** (the repo review's D5).
   With this option, a failed install on a compute node no longer fails the
   node's bootstrap: `post-install.sh` prints the failure and exits 0, and
-  the node joins the cluster without monitoring. The failure stays visible
-  in the bootstrap output (the existing `monitoring install FAILED with exit
-  <n>` banner and log tail, plus a `WARN: monitoring install failed …` line),
-  in `/var/log/parallelcluster-monitoring-install.log`, in the journal
-  (`journalctl -t aws-parallelcluster-monitoring`), and through the new
-  `ComputeNodeNotMonitored` alert. Head and login nodes, nodes that
-  couldn't be identified, and RES desktops, which the alert doesn't cover,
-  still fail. The default, `--compute-failure=fail`, is unchanged: every
-  failed install fails the bootstrap. On AWS PCS with a
+  the node joins the cluster without monitoring, or with part of it. The
+  failure stays visible in the bootstrap output (the existing `monitoring
+  install FAILED with exit <n>` banner and log tail, plus a `WARN:
+  monitoring install failed …` line that names the failed component), in
+  `/var/log/parallelcluster-monitoring-install.log`, in the journal
+  (`journalctl -t aws-parallelcluster-monitoring`), and in monitoring.
+  `post-install.sh` records the failed component, such as `download`,
+  `container-runtime` or `dcgm-exporter`, as
+  `aws_parallelcluster_monitoring_install_failed{component="<component>"} 1`
+  in `/var/lib/prometheus/node-exporter/monitoring_install.prom`, which
+  node_exporter exports. While the node's node_exporter answers, the new
+  `MonitoringInstallFailed` alert fires on that metric, for example on a
+  GPU node whose dcgm-exporter didn't start. When node_exporter doesn't
+  answer, the new `ComputeNodeNotMonitored` alert fires after 15 minutes
+  instead. The next install on the node that succeeds deletes the file, and
+  the alert resolves. Head and login nodes, nodes that couldn't be
+  identified, and RES desktops, which `ComputeNodeNotMonitored` doesn't
+  cover, still fail. The default, `--compute-failure=fail`, is unchanged:
+  every failed install fails the bootstrap. On AWS PCS with a
   node lifecycle action whose error handling behavior is `TERMINATE`, the
   option keeps PCS from replacing a compute node whose install failed. On
   PCS, a failure before the installer identifies the node, such as a failed
@@ -51,7 +62,15 @@ docs/custom-ami.md and iam/README.md describe all of it.
   security group that blocks the port. No Alertmanager is configured, so it
   shows in Prometheus's Alerts page and in Grafana's alert rule list, and
   sends no notification.
-- **A promtool test for the alert,**
+- **The `MonitoringInstallFailed` alert rule**, in the same file, which
+  every head and login node loads with `ComputeNodeNotMonitored`. It fires
+  at once, with `severity: warning`, for every
+  `aws_parallelcluster_monitoring_install_failed` series with the value 1,
+  and its `component` label names the part of the install that failed.
+  Only a failure kept by `--compute-failure=continue` writes that metric,
+  and `installer/install.sh` deletes the file at the end of every install
+  that succeeds, so the rule changes nothing for other installs.
+- **A promtool test for both alerts,**
   `prometheus/tests/monitoring_health_test.yml` (`promtool test rules
   monitoring_health_test.yml`, from `prometheus/tests`).
 - **`post-install.sh --offline`, an opt-in offline boot mode** (the repo
@@ -166,7 +185,8 @@ docs/custom-ami.md and iam/README.md describe all of it.
 - README: a new "Installer options" section, which also lists v3.1's
   `--role`, with "Failed installs on compute nodes": the default,
   `--compute-failure=continue` on ParallelCluster and on AWS PCS with node
-  lifecycle actions and with user data, where a failure shows, and why head
+  lifecycle actions and with user data, where a failure shows (including
+  the failure metric, its components and the two alerts), and why head
   and login nodes stay fatal. `parallelcluster-setup/pcluster.yaml` lists
   the option. Both say that releases before vNEXT don't take the new
   options, so a pinned version must be vNEXT or later.

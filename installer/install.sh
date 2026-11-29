@@ -13,6 +13,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=installer/common.sh
 . "${SCRIPT_DIR}/common.sh"
+# The component that a failure names, for post-install.sh
+# --compute-failure=continue (installing_component): the checks of the
+# platform, the node and the OS, up to the container runtime.
+installing_component installer
 
 # Detect platform (ParallelCluster or PCS) and source its config.
 # shellcheck source=installer/platform/platform.sh
@@ -32,8 +36,9 @@ log "Node type: ${PLATFORM_NODE_TYPE}"
 # post-install.sh reads this file when the install fails, to apply
 # --compute-failure=continue only on compute nodes. A RES desktop runs the
 # compute exporters, but ComputeNodeNotMonitored covers only the
-# ec2_instances job, so a failure kept there would show nowhere in
-# monitoring: the desktop is named apart, and its failures stay fatal.
+# ec2_instances job, so a failure kept there with node_exporter down would
+# show nowhere in monitoring: the desktop is named apart, and its failures
+# stay fatal.
 if [[ -n "${MONITORING_NODE_TYPE_FILE:-}" ]]; then
     if [[ "${PLATFORM}" == res ]]; then
         printf 'RES desktop\n' > "${MONITORING_NODE_TYPE_FILE}"
@@ -65,6 +70,7 @@ os_script="$(pick_os_script "${SCRIPT_DIR}/os")"
 # compute node's monitoring boot overhead on a pre-baked AMI. `docker start`
 # is a no-op if it's already running; it fails harmlessly (|| true) when
 # docker isn't installed yet, and we fall through to the OS bootstrap.
+installing_component container-runtime
 systemctl start docker >/dev/null 2>&1 || true
 if docker_runtime_ready; then
     log "Container runtime already present (pre-baked AMI) — skipping OS bootstrap (${os_script##*/})"
@@ -395,9 +401,11 @@ except Exception:
         # EFA hw_counters textfile collector. Compute nodes are where EFA
         # hardware lives (p4/p5/hpc6a/c5n/...); writes an empty file and is
         # a no-op on non-EFA instances.
+        installing_component efa-collector
         install_efa_collector
 
         if has_nvidia_gpu; then
+            installing_component nvidia-container-toolkit
             if [[ "${MONITORING_OFFLINE:-0}" == 1 ]]; then
                 # A GPU AMI from build-ami.sh --type gpu holds the toolkit.
                 command -v nvidia-ctk >/dev/null 2>&1 \
@@ -464,5 +472,12 @@ if [[ "${PLATFORM_NODE_TYPE}" == "head" || "${PLATFORM_NODE_TYPE}" == "login" ]]
     log "    --name /${PLATFORM}/${PLATFORM_CLUSTER_NAME}/grafana/admin-password \\"
     log "    --with-decryption --query Parameter.Value --output text"
     log "==========================================================="
+fi
+# This install succeeded: delete the record of a failure that an earlier run
+# kept (post-install.sh --compute-failure=continue), so the
+# MonitoringInstallFailed alert resolves.
+if [[ -e "${INSTALL_FAILURE_TEXTFILE}" ]]; then
+    rm -f "${INSTALL_FAILURE_TEXTFILE}"
+    log "Deleted ${INSTALL_FAILURE_TEXTFILE}: the failure that an earlier install kept is over"
 fi
 log "Done."

@@ -293,7 +293,7 @@ To let a compute node join the cluster without monitoring when its offline boot 
             - --compute-failure=continue
 ```
 
-The failure then shows in the bootstrap output, in the journal and in the `ComputeNodeNotMonitored` alert, as [Failed installs on compute nodes](../README.md#failed-installs-on-compute-nodes) in the README describes.
+The failure then shows in the bootstrap output, in the journal and in monitoring, through the `MonitoringInstallFailed` or the `ComputeNodeNotMonitored` alert, as [Failed installs on compute nodes](../README.md#failed-installs-on-compute-nodes) in the README describes.
 
 ### Head and login nodes
 

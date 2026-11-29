@@ -54,3 +54,66 @@ tests:
             exp_annotations:
               summary: 'Compute node i-0aaa sends no metrics'
               description: 'Prometheus has not reached node_exporter on 10.0.0.11:9100 for 15 minutes. Check /var/log/parallelcluster-monitoring-install.log on the node. Causes: a failed install kept by post-install.sh --compute-failure=continue, a queue or node group that does not run the installer, or a security group that blocks port 9100 from the head or login node.'
+      # No node exports the failure metric here.
+      - eval_time: 30m
+        alertname: MonitoringInstallFailed
+        exp_alerts: []
+  # MonitoringInstallFailed: failures kept by --compute-failure=continue on
+  # nodes whose node_exporter answers.
+  - interval: 1m
+    input_series:
+      # A GPU node whose dcgm-exporter didn't start: node_exporter answers
+      # and exports the failure metric for 30 minutes.
+      - series: 'up{job="ec2_instances", instance="10.0.0.21:9100", instance_name="Compute", instance_id="i-0eee"}'
+        values: '1x30'
+      - series: 'aws_parallelcluster_monitoring_install_failed{job="ec2_instances", instance="10.0.0.21:9100", instance_name="Compute", instance_id="i-0eee", component="dcgm-exporter"}'
+        values: '1x30'
+      # A node whose next install succeeded at 10 minutes: the file is
+      # deleted, so the series ends.
+      - series: 'aws_parallelcluster_monitoring_install_failed{job="ec2_instances", instance="10.0.0.22:9100", instance_name="Compute", instance_id="i-0fff", component="download"}'
+        values: '1x9 stale'
+      # A value other than 1: never alerts.
+      - series: 'aws_parallelcluster_monitoring_install_failed{job="ec2_instances", instance="10.0.0.23:9100", instance_name="Compute", instance_id="i-0ggg", component="node-exporter"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: MonitoringInstallFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: ec2_instances
+              instance: 10.0.0.21:9100
+              instance_name: Compute
+              instance_id: i-0eee
+              component: dcgm-exporter
+            exp_annotations:
+              summary: 'Monitoring install failed on i-0eee (component: dcgm-exporter)'
+              description: 'post-install.sh --compute-failure=continue kept this node after its monitoring install failed (component: dcgm-exporter). Its node_exporter answers, but other parts of its monitoring may be missing or out of date. See the bootstrap output and /var/log/parallelcluster-monitoring-install.log on the node, fix the cause and run post-install.sh again: the next install that succeeds clears this alert.'
+          - exp_labels:
+              severity: warning
+              job: ec2_instances
+              instance: 10.0.0.22:9100
+              instance_name: Compute
+              instance_id: i-0fff
+              component: download
+            exp_annotations:
+              summary: 'Monitoring install failed on i-0fff (component: download)'
+              description: 'post-install.sh --compute-failure=continue kept this node after its monitoring install failed (component: download). Its node_exporter answers, but other parts of its monitoring may be missing or out of date. See the bootstrap output and /var/log/parallelcluster-monitoring-install.log on the node, fix the cause and run post-install.sh again: the next install that succeeds clears this alert.'
+      # After the successful install on i-0fff.
+      - eval_time: 15m
+        alertname: MonitoringInstallFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: ec2_instances
+              instance: 10.0.0.21:9100
+              instance_name: Compute
+              instance_id: i-0eee
+              component: dcgm-exporter
+            exp_annotations:
+              summary: 'Monitoring install failed on i-0eee (component: dcgm-exporter)'
+              description: 'post-install.sh --compute-failure=continue kept this node after its monitoring install failed (component: dcgm-exporter). Its node_exporter answers, but other parts of its monitoring may be missing or out of date. See the bootstrap output and /var/log/parallelcluster-monitoring-install.log on the node, fix the cause and run post-install.sh again: the next install that succeeds clears this alert.'
+      # node_exporter answers, so ComputeNodeNotMonitored stays quiet.
+      - eval_time: 30m
+        alertname: ComputeNodeNotMonitored
+        exp_alerts: []

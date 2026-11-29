@@ -26,7 +26,10 @@
 #   --compute-failure=continue
 #              On a ParallelCluster or AWS PCS compute node, a failed
 #              install prints the failure and exits 0, so the node joins the
-#              cluster without monitoring. Head, login and unidentified
+#              cluster without monitoring, or with part of it. The failed
+#              component is recorded for Prometheus in
+#              /var/lib/prometheus/node-exporter/monitoring_install.prom
+#              until an install succeeds. Head, login and unidentified
 #              nodes, and RES desktops, still fail.
 #   --compute-failure=fail
 #              Every failed install exits non-zero. This is the default.
@@ -120,6 +123,16 @@ REPO_SLUG="${REPO_SLUG:-aws-samples/aws-parallelcluster-monitoring}"
 MONITORING_DIR_NAME="aws-parallelcluster-monitoring"
 LOG_FILE="/var/log/parallelcluster-monitoring-install.log"
 INSTALLER_RAN=0
+# A failure kept by --compute-failure=continue, for Prometheus: node_exporter
+# reads this file, and the MonitoringInstallFailed alert fires on it.
+# installer/install.sh deletes it at the end of every install that succeeds
+# (INSTALL_FAILURE_TEXTFILE in installer/common.sh names the same file).
+FAILURE_TEXTFILE=/var/lib/prometheus/node-exporter/monitoring_install.prom
+# The component that a failure names until the installer runs: the download
+# of the tree, or with --offline the tree baked into the AMI. Once the
+# installer runs, it writes its own to MONITORING_COMPONENT_FILE.
+COMPONENT=download
+if [[ "${OFFLINE}" == 1 ]]; then COMPONENT=baked-tree; fi
 
 # The node's role for --compute-failure: what installer/install.sh detected
 # (it writes it to MONITORING_NODE_TYPE_FILE), else cfnconfig's node type on
@@ -140,13 +153,49 @@ node_role() {
     echo "${role}"
 }
 
+# The components that failed, one per line: what installer/install.sh wrote
+# to MONITORING_COMPONENT_FILE once it ran, else COMPONENT.
+# shellcheck disable=SC2329  # called by on_exit
+failed_components() {
+    if [[ "${INSTALLER_RAN}" != 1 ]]; then
+        echo "${COMPONENT}"
+    elif [[ -s "${MONITORING_COMPONENT_FILE:-}" ]]; then
+        cat "${MONITORING_COMPONENT_FILE}"
+    else
+        echo installer
+    fi
+}
+
+# Writes FAILURE_TEXTFILE with one aws_parallelcluster_monitoring_install_failed
+# series per component in $1 (one per line). node_exporter reads only *.prom
+# files, as nobody, so the file is written aside, made world-readable and
+# then renamed.
+# shellcheck disable=SC2329  # called by on_exit
+record_kept_failure() {
+    local tmp c
+    mkdir -p "${FAILURE_TEXTFILE%/*}" || return 1
+    tmp="$(mktemp "${FAILURE_TEXTFILE}.XXXXXX")" || return 1
+    if {
+        echo "# HELP aws_parallelcluster_monitoring_install_failed The monitoring install failed in this component, and post-install.sh --compute-failure=continue kept the node."
+        echo "# TYPE aws_parallelcluster_monitoring_install_failed gauge"
+        while read -r c; do
+            echo "aws_parallelcluster_monitoring_install_failed{component=\"${c}\"} 1"
+        done <<<"$1"
+    } > "${tmp}" && chmod 0644 "${tmp}" && mv -f "${tmp}" "${FAILURE_TEXTFILE}"; then
+        return 0
+    fi
+    rm -f "${tmp}"
+    return 1
+}
+
 # Reports every failure, then applies --compute-failure. Head, login and
 # unidentified nodes always keep the failure, so a monitoring node is never
 # left without monitoring by mistake. So do RES desktops, which the
-# installer names "RES desktop" in the node-type file: no alert covers them.
+# installer names "RES desktop" in the node-type file: no alert covers a
+# desktop whose node_exporter is down.
 # shellcheck disable=SC2329  # the EXIT trap calls it
 on_exit() {
-    local rc=$? role msg
+    local rc=$? role msg components c list="" seen
     if [[ ${rc} -eq 0 ]]; then
         rm -rf "${WORK_DIR}"
         return 0
@@ -163,7 +212,14 @@ on_exit() {
     if [[ "${COMPUTE_FAILURE}" == continue ]]; then
         role="$(node_role)" || role=""
         if [[ "${role}" == compute ]]; then
-            msg="WARN: monitoring install failed with exit ${rc} on this compute node; continuing because of --compute-failure=continue. The node runs without monitoring, and Prometheus on the head or login node raises ComputeNodeNotMonitored. See ${LOG_FILE}."
+            components="$(failed_components)" || components=installer
+            while read -r c; do list="${list:+${list}, }${c}"; done <<<"${components}"
+            if record_kept_failure "${components}"; then
+                seen="${FAILURE_TEXTFILE} records it as aws_parallelcluster_monitoring_install_failed: Prometheus on the head or login node raises MonitoringInstallFailed while this node's node_exporter answers, and ComputeNodeNotMonitored after 15 minutes when it doesn't. The next install that succeeds deletes the file."
+            else
+                seen="Could not write ${FAILURE_TEXTFILE}, so only ComputeNodeNotMonitored can flag this node, after 15 minutes without node_exporter."
+            fi
+            msg="WARN: monitoring install failed with exit ${rc} on this compute node (component: ${list}); continuing because of --compute-failure=continue. ${seen} See ${LOG_FILE}."
             echo "${msg}" >&2
             logger -t aws-parallelcluster-monitoring -p user.warning -- "${msg}" 2>/dev/null || true
             rm -rf "${WORK_DIR}"
@@ -302,6 +358,7 @@ chown -R "${CLUSTER_USER}:${CLUSTER_USER}" "${MONITORING_HOME}"
 install -m 0600 /dev/null "${LOG_FILE}"
 INSTALLER_RAN=1
 export MONITORING_NODE_TYPE_FILE="${WORK_DIR}/node-type"
+export MONITORING_COMPONENT_FILE="${WORK_DIR}/component"
 set +e
 bash -x "${MONITORING_HOME}/installer/install.sh" 2>&1 | tee "${LOG_FILE}"
 rc=${PIPESTATUS[0]}

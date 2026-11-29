@@ -635,16 +635,60 @@ verify_docker() {
 }
 
 # ---------------------------------------------------------------------------
+# The component of the install that runs now, for a failure that
+# post-install.sh --compute-failure=continue keeps:
+#   installing_component <component>...
+# writes the names, one per line, to MONITORING_COMPONENT_FILE, which
+# post-install.sh sets (without it, this does nothing). When it keeps a
+# failure, post-install.sh writes one
+# aws_parallelcluster_monitoring_install_failed{component="<name>"} 1 series
+# per name to INSTALL_FAILURE_TEXTFILE. node_exporter exports it, and the
+# MonitoringInstallFailed alert (prometheus/rules/monitoring-health.yml)
+# fires while node_exporter answers. install.sh deletes the file at the end
+# of every install that succeeds, so the alert resolves. post-install.sh
+# names the same file (FAILURE_TEXTFILE).
+# ---------------------------------------------------------------------------
+# shellcheck disable=SC2034  # used by installer/install.sh
+readonly INSTALL_FAILURE_TEXTFILE=/var/lib/prometheus/node-exporter/monitoring_install.prom
+installing_component() {
+    if [[ -n "${MONITORING_COMPONENT_FILE:-}" ]]; then
+        printf '%s\n' "$@" > "${MONITORING_COMPONENT_FILE}"
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # Start the compute-node containers: compose_up_compute <compose file>.
 # With post-install.sh --offline (MONITORING_OFFLINE=1), Compose never pulls:
 # the images come from the custom AMI, and a pull would contact a registry.
 # The default branch is the command of earlier releases, unchanged, so
 # Compose still pulls only the images that are missing.
+# When Compose fails, the exporters whose containers don't run are the failed
+# components: on a GPU node, dcgm-exporter can fail at start, when the NVIDIA
+# runtime's hook runs, while node_exporter runs. "exporters" stays when both
+# run.
 # ---------------------------------------------------------------------------
 compose_up_compute() {
+    local rc=0 name down=""
+    installing_component exporters
     if [[ "${MONITORING_OFFLINE:-0}" == 1 ]]; then
-        docker compose -f "$1" -p monitoring-compute up -d --pull never
+        docker compose -f "$1" -p monitoring-compute up -d --pull never || rc=$?
     else
-        docker compose -f "$1" -p monitoring-compute up -d
+        docker compose -f "$1" -p monitoring-compute up -d || rc=$?
     fi
+    if [[ "${rc}" == 0 ]]; then
+        return 0
+    fi
+    while read -r name; do
+        if [[ "$(docker inspect -f '{{.State.Running}}' "${name}" 2>/dev/null)" != true ]]; then
+            case "${name}" in
+                nvidia-dcgm) down="${down} dcgm-exporter" ;;
+                *)           down="${down} ${name}" ;;
+            esac
+        fi
+    done < <(sed -n 's/^ *container_name: *//p' "$1")
+    if [[ -n "${down}" ]]; then
+        # shellcheck disable=SC2086  # container names, without spaces
+        installing_component ${down}
+    fi
+    return "${rc}"
 }

@@ -554,7 +554,7 @@ argument.
 | Option | Nodes | Effect | Default |
 |---|---|---|---|
 | `--role login\|compute` | AWS PCS | The node's role, for node groups whose instances have no `monitoring-role` tag, such as those in [standard configuration](#standard-configuration-node-lifecycle-actions). `login` runs the monitoring stack, `compute` the exporters. Also `--role=<role>`. | the `monitoring-role` instance tag, else `compute` |
-| `--compute-failure=continue` | ParallelCluster and AWS PCS compute nodes | A failed install doesn't fail the node's bootstrap, so the node joins the cluster without monitoring. | `--compute-failure=fail`: every failed install fails the bootstrap |
+| `--compute-failure=continue` | ParallelCluster and AWS PCS compute nodes | A failed install doesn't fail the node's bootstrap: the node joins the cluster without monitoring, or with part of it, and an alert names the node. See [Failed installs on compute nodes](#failed-installs-on-compute-nodes). | `--compute-failure=fail`: every failed install fails the bootstrap |
 | `--prometheus-retention-size=SIZE` | head and login | The size cap on Prometheus data, for example `20GB`. See [Prometheus disk use](#prometheus-disk-use). | a quarter of the disk that holds Docker's data |
 | `--offline` | ParallelCluster compute nodes on a custom AMI from `parallelcluster-setup/build-ami.sh` | The node installs from what the AMI holds and contacts no GitHub, container registry or package repository. See [Offline boot from a custom AMI](#offline-boot-from-a-custom-ami). | off: every boot downloads the monitoring tree from GitHub |
 
@@ -566,11 +566,12 @@ By default, a failed monitoring install fails the node's bootstrap:
 the cluster in protected mode.
 
 With `--compute-failure=continue`, a compute node whose install fails exits
-0 and joins the cluster without monitoring. The failure still shows:
+0 and joins the cluster without monitoring, or with part of it, such as node
+metrics without GPU metrics. The failure still shows:
 
 - in the bootstrap output: the `monitoring install FAILED with exit <n>`
   banner, the last 80 lines of the install log, and a line that starts with
-  `WARN: monitoring install failed with exit <n> on this compute node; continuing because of --compute-failure=continue`.
+  `WARN: monitoring install failed with exit <n> on this compute node (component: <component>); continuing because of --compute-failure=continue`.
   The bootstrap output is the node's `/var/log/cloud-init-output.log` on
   ParallelCluster and with PCS user data, and
   `/var/log/amazon/pcs/lifecycle/actions/nodeBootstrapped/aws-parallelcluster-monitoring.log`
@@ -580,12 +581,30 @@ With `--compute-failure=continue`, a compute node whose install fails exits
   download or, with `--offline`, a missing bake marker, comes before that
   log exists;
 - in the node's journal: `journalctl -t aws-parallelcluster-monitoring`;
-- in monitoring: after 15 minutes, Prometheus on the head or login node
-  raises the `ComputeNodeNotMonitored` alert for the node. It shows in
-  Grafana under **Alerting > Alert rules**, and in Prometheus at
+- in monitoring. `post-install.sh` records the failed component in
+  `/var/lib/prometheus/node-exporter/monitoring_install.prom`, as
+  `aws_parallelcluster_monitoring_install_failed{component="<component>"} 1`,
+  which node_exporter on the node exports. While node_exporter answers,
+  for example on a GPU node whose dcgm-exporter didn't start, Prometheus on
+  the head or login node raises the `MonitoringInstallFailed` alert for the
+  node, with the component in its `component` label. When node_exporter
+  doesn't answer, Prometheus raises `ComputeNodeNotMonitored` for the node
+  after 15 minutes instead. Both alerts show in Grafana under **Alerting >
+  Alert rules**, and in Prometheus at
   `https://localhost:8443/prometheus/alerts` through the SSM port forward
   (Option B of [Access Grafana](#access-grafana)). No Alertmanager is
   configured, so no notification is sent.
+
+The component is the part of the install that failed: `download` (the
+`latest` lookup, or the download or extraction of the monitoring tree),
+`baked-tree` (with `--offline`, the tree or the bake marker in the AMI),
+`installer` (the installer's checks of the platform, the node and the OS),
+`container-runtime` (Docker or the Docker Compose plugin), `efa-collector`,
+`nvidia-container-toolkit` (GPU nodes), `node-exporter` or `dcgm-exporter`
+(a container that Compose couldn't start), or `exporters` (Compose failed,
+but the containers run). The next install on the node that succeeds, such
+as a `post-install.sh` re-run with the same arguments, deletes the file,
+and the alert resolves.
 
 Head and login nodes always fail on a failed install, with or without the
 option, and so do [RES desktops](#monitoring-amazon-res-desktops) and nodes
@@ -594,17 +613,17 @@ that couldn't be identified. They print
 where `<role>` is, for example, `head`, `login`, `RES desktop` or
 `not identified`.
 `ComputeNodeNotMonitored` doesn't cover RES desktops, which Prometheus
-scrapes in the `res_instances` job, so a failure kept on a desktop would
-show nowhere in monitoring.
+scrapes in the `res_instances` job, so a failure kept on a desktop whose
+node_exporter doesn't answer would show nowhere in monitoring.
 
 On AWS PCS with a node lifecycle action, the error handling behavior
 `TERMINATE` that [standard configuration](#standard-configuration-node-lifecycle-actions)
 sets makes PCS terminate and replace a node whose install fails. With
 `--compute-failure=continue`, the action exits 0 on a compute node whose
-install failed, so PCS keeps the node, without monitoring. With
-launch-template user data, a node whose user data script fails stays in the
-cluster in either case, without monitoring, and the option changes only the
-script's exit status.
+install failed, so PCS keeps the node, without monitoring or with part of
+it. With launch-template user data, a node whose user data script fails
+stays in the cluster in either case. There the option changes the script's
+exit status, and adds the WARN line and `monitoring_install.prom`.
 
 On PCS, the option applies once the installer has identified the node as a
 compute node. A failure before that, such as a failed `latest` lookup or

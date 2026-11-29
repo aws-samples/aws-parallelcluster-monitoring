@@ -18,7 +18,9 @@
 #     - --compute-failure=continue
 #                     # SlurmQueues only: a failed install doesn't fail the
 #                     # compute node's bootstrap; the node runs without
-#                     # monitoring and the ComputeNodeNotMonitored alert fires.
+#                     # monitoring, or with part of it, and the
+#                     # MonitoringInstallFailed or ComputeNodeNotMonitored
+#                     # alert names it.
 #                     # Default: --compute-failure=fail. Head nodes always fail.
 #     - --prometheus-retention-size=SIZE
 #                     # HeadNode only: the size cap on Prometheus data, for
