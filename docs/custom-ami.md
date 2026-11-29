@@ -297,7 +297,7 @@ The failure then shows in the bootstrap output, in the journal and in monitoring
 
 ### Head and login nodes
 
-Keep the head node and login nodes on the default mode, with the script from GitHub. Their installer downloads the Slurm exporter from GitHub and pulls the head-node images, so it refuses `--offline`. On the official AMI, `post-install.sh` stops first, because the AMI has no bake marker; on an AMI with the marker, the installer refuses (see the table above).
+Keep the head node and login nodes on the default mode, with the script from GitHub. Their installer pulls the head-node images and, on a ParallelCluster head node whose slurmctld doesn't serve [native Slurm metrics](slurm-metrics.md), downloads the Slurm exporter from GitHub, so it refuses `--offline`. On the official AMI, `post-install.sh` stops first, because the AMI has no bake marker; on an AMI with the marker, the installer refuses (see the table above).
 
 ### Upgrades
 
