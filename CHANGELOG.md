@@ -1,6 +1,6 @@
 # Changelog
 
-## vNEXT — 2026-11-27
+## v3.3 — 2026-11-29
 
 Fixes two installer defects from the 2026-11-25 repo review and settles
 three of its open decisions. Re-running the installer with
@@ -201,8 +201,8 @@ describe all of it.
   stream for a failed script, and the journal for a kept failure, whose
   error output ParallelCluster doesn't keep), and why head
   and login nodes stay fatal. `parallelcluster-setup/pcluster.yaml` lists
-  the option. Both say that releases before vNEXT don't take the new
-  options, so a pinned version must be vNEXT or later.
+  the option. Both say that releases before v3.3 don't take the new
+  options, so a pinned version must be v3.3 or later.
 - README: "Prometheus disk use", under "Installer options": the default cap
   and why, how to set it at creation and on a running node, how to reset
   it, how to size it with the series, samples per second and bytes per

@@ -545,10 +545,10 @@ add them to the arguments of the
 [node lifecycle action](#standard-configuration-node-lifecycle-actions), or
 after the version in the user data's `bash "${tmp}"` line. An unknown
 option stops the install with exit status 2 and lists the valid options.
-Releases before vNEXT take only `--role` (from v3.1 on): their
+Releases before v3.3 take only `--role` (from v3.1 on): their
 `post-install.sh` reads any other option right after the version as the
 `owner/repo` to download from, and the install fails. If you pin a
-version, pin vNEXT or later, in both the script URL and the version
+version, pin v3.3 or later, in both the script URL and the version
 argument.
 
 | Option | Nodes | Effect | Default |
