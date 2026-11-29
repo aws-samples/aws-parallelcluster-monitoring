@@ -733,8 +733,8 @@ When you size the cap:
   5 seconds, so a node with 1,000 series adds 200 samples per second. Nodes
   with more vCPUs, or with GPUs, have more series. On a running cluster,
   `rate(prometheus_tsdb_head_samples_appended_total[1h])` gives the samples
-  per second, and `count by (instance) ({job="ec2_instances"})` the series
-  of each node.
+  per second, and `count by (instance_id) ({job="ec2_instances"})` the
+  series of each node.
 - With 1,000 series per compute node, the default cap holds less than 24
   hours from about 250 compute nodes with an 8 GiB cap, and from about 370
   with a 12 GiB cap, at 2 bytes per sample. For a cluster that size or
