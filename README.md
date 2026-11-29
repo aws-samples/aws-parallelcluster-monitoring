@@ -563,24 +563,36 @@ argument.
 By default, a failed monitoring install fails the node's bootstrap:
 `post-install.sh` exits non-zero. On ParallelCluster, a compute node whose
 `OnNodeConfigured` script fails is replaced, and repeated failures can put
-the cluster in protected mode.
+the cluster in protected mode. ParallelCluster writes the script's error
+output, with the `monitoring install FAILED with exit <n>` banner and the
+last 80 lines of the install log, to the node's
+`/var/log/parallelcluster/bootstrap_error_msg`. With CloudWatch cluster logs
+on, the log stream `<host>.<instance-id>.bootstrap_error_msg` of the
+cluster's log group keeps it after the node is gone.
 
 With `--compute-failure=continue`, a compute node whose install fails exits
 0 and joins the cluster without monitoring, or with part of it, such as node
 metrics without GPU metrics. The failure still shows:
 
-- in the bootstrap output: the `monitoring install FAILED with exit <n>`
-  banner, the last 80 lines of the install log, and a line that starts with
+- in the error output of `post-install.sh`: the
+  `monitoring install FAILED with exit <n>` banner, the last 80 lines of the
+  install log when the installer ran, and a line that starts with
   `WARN: monitoring install failed with exit <n> on this compute node (component: <component>); continuing because of --compute-failure=continue`.
-  The bootstrap output is the node's `/var/log/cloud-init-output.log` on
-  ParallelCluster and with PCS user data, and
-  `/var/log/amazon/pcs/lifecycle/actions/nodeBootstrapped/aws-parallelcluster-monitoring.log`
-  with a PCS node lifecycle action;
+  With PCS user data, that output is in the node's
+  `/var/log/cloud-init-output.log`, and with a PCS node lifecycle action in
+  `/var/log/amazon/pcs/lifecycle/actions/nodeBootstrapped/aws-parallelcluster-monitoring.log`.
+  ParallelCluster keeps an `OnNodeConfigured` script's error output only
+  when the script fails, so there the WARN line is only in the journal
+  (below), and a `post-install.sh` re-run with the same arguments shows the
+  error again;
 - in `/var/log/parallelcluster-monitoring-install.log` on the node, when the
   installer ran. A failure in `post-install.sh` itself, such as a failed
-  download or, with `--offline`, a missing bake marker, comes before that
-  log exists;
-- in the node's journal: `journalctl -t aws-parallelcluster-monitoring`;
+  download or, with `--offline`, a missing bake marker, comes before the
+  installer runs, so that log doesn't cover it;
+- in the node's journal: `journalctl -t aws-parallelcluster-monitoring`.
+  On ParallelCluster with CloudWatch cluster logs on, the WARN line is also
+  in the node's system log stream (`<host>.<instance-id>.system-messages` on
+  Amazon Linux);
 - in monitoring. `post-install.sh` records the failed component in
   `/var/lib/prometheus/node-exporter/monitoring_install.prom`, as
   `aws_parallelcluster_monitoring_install_failed{component="<component>"} 1`,
@@ -722,33 +734,43 @@ installer again.
 
 When you size the cap:
 
-- The cap counts the write-ahead log, which holds the last few hours of
-  samples and is never deleted to meet the cap. Leave room for it.
 - Keep at least 24 hours of data. The Cluster Costs projection and the idle
   panels of the Cluster Summary dashboard read the last 24 hours.
-- When the cap is reached first, Prometheus keeps about
-  cap ÷ (samples per second × bytes per sample × 86,400) days of data.
-  Prometheus stores 1 to 2 bytes per sample.
-- Compute nodes make most of the samples. Prometheus scrapes each one every
-  5 seconds, so a node with 1,000 series adds 200 samples per second. Nodes
-  with more vCPUs, or with GPUs, have more series. On a running cluster,
+- The cap counts the newest 2 to 3 hours of samples, which Prometheus keeps
+  in its write-ahead log and never deletes to meet the cap. They take about
+  7.4 bytes per sample, and older data about 1.6. So the newest 3 hours take
+  about samples per second × 7.4 × 10,800 bytes, and when the cap is reached
+  first, the rest of the cap holds about
+  rest ÷ (samples per second × 1.6 × 86,400) days of older data.
+- Compute nodes make most of the samples: Prometheus scrapes each one every
+  5 seconds. On ParallelCluster 3.16.3 with Amazon Linux 2023, a c5.large
+  compute node has 732 series, about 146 samples per second, and a
+  g4dn.xlarge GPU node 864 series, about 173 samples per second.
+  node_exporter adds about 20 series per vCPU, so a node with 96 vCPUs has
+  about 2,600 series, about 520 samples per second. The head node and
+  Prometheus itself add about 400 samples per second. On a running cluster,
   `rate(prometheus_tsdb_head_samples_appended_total[1h])` gives the samples
   per second, and `count by (instance_id) ({job="ec2_instances"})` the
   series of each node.
-- With 1,000 series per compute node, the default cap holds less than 24
-  hours from about 250 compute nodes with an 8 GiB cap, and from about 370
-  with a 12 GiB cap, at 2 bytes per sample. For a cluster that size or
-  larger, give the head or login node a bigger root volume, so that the
-  default cap, a quarter of the disk, grows with it (on ParallelCluster,
+- With these numbers, the default cap holds 24 hours for up to about 410
+  c5.large compute nodes with a 12 GiB cap, and about 260 with an 8 GiB cap,
+  or for about 115 and 70 compute nodes with 96 vCPUs. For a larger cluster,
+  give the head or login node a bigger root volume, so that the default cap,
+  a quarter of the disk, grows with it (on ParallelCluster,
   `HeadNode/LocalStorage/RootVolume/Size`). Or set a larger cap, if the
   disk can hold it.
 
-To see the cap in effect, look for the line
-`Prometheus keeps 15 days of data, or less once it reaches <size>` in
-`/var/log/parallelcluster-monitoring-install.log`, or open
+To see the cap in effect, open
 `https://localhost:8443/prometheus/api/v1/status/runtimeinfo` through the
 SSM port forward (Option B of [Access Grafana](#access-grafana)) and read
-`storageRetention`, for example `15d or 12GiB487MiB`.
+`storageRetention`, for example `15d or 12GiB492MiB`. Each installer run
+also prints the line
+`Prometheus keeps 15 days of data, or less once it reaches <size>`, and
+`/var/log/parallelcluster-monitoring-install.log` keeps it from the last
+`post-install.sh` run, at cluster creation or at an upgrade. A re-run of
+`install.sh`, as above, prints the line in its own output and doesn't write
+the install log, so after such a re-run the log still names the previous
+cap: read `storageRetention` instead.
 
 ### Offline boot from a custom AMI
 

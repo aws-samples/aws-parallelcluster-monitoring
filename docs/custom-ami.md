@@ -230,6 +230,8 @@ aws s3 cp post-install.sh s3://<bucket>/aws-parallelcluster-monitoring/<tag>/pos
 
 Use a bucket in the cluster's Region. In subnets without internet access, the S3 gateway endpoint that ParallelCluster already needs there serves the download (see [AWS ParallelCluster in a single subnet with no internet access](https://docs.aws.amazon.com/parallelcluster/latest/ug/aws-parallelcluster-in-a-single-public-subnet-no-internet-v3.html)). A gateway endpoint reaches only buckets in its own Region.
 
+Every node of an offline queue runs the script at that key as root at each boot, so whoever can write it decides what those nodes run. Only administrators should be able to write the `aws-parallelcluster-monitoring/` prefix of the bucket. The queues themselves only read it (see [Queue configuration](#queue-configuration)).
+
 ### Queue configuration
 
 ```yaml
@@ -268,6 +270,7 @@ With `Args: [--offline]`, the node uses the version that the AMI holds and print
 - ParallelCluster downloads `post-install.sh` from S3 with the queue's role.
 - On GPU nodes, the installer runs `nvidia-ctk runtime configure --runtime=docker` and restarts Docker to load the NVIDIA runtime. Both steps are local.
 - The installer's other steps are local too: the EFA collector timer, and `docker compose ... up -d --pull never` with the images in the AMI. The install log, `/var/log/parallelcluster-monitoring-install.log`, has the line `Offline mode: using the AMI's container runtime and images; no downloads, package installs or image pulls`.
+- ParallelCluster's own bootstrap still calls AWS services in the Region, as on any node, and the operating system's services still run. On Amazon Linux 2023, for example, the `update-motd` service runs `dnf` once at boot to count available updates. Without access to the package repositories, it fails quietly and the boot goes on.
 
 ### When the offline boot fails
 
@@ -293,7 +296,7 @@ To let a compute node join the cluster without monitoring when its offline boot 
             - --compute-failure=continue
 ```
 
-The failure then shows in the bootstrap output, in the journal and in monitoring, through the `MonitoringInstallFailed` or the `ComputeNodeNotMonitored` alert, as [Failed installs on compute nodes](../README.md#failed-installs-on-compute-nodes) in the README describes.
+The failure then shows in the node's journal (`journalctl -t aws-parallelcluster-monitoring`) and in monitoring, through the `MonitoringInstallFailed` or the `ComputeNodeNotMonitored` alert, as [Failed installs on compute nodes](../README.md#failed-installs-on-compute-nodes) in the README describes. ParallelCluster doesn't keep the error output of an `OnNodeConfigured` script that exits 0, so to see the error itself, run `post-install.sh` again on the node with the same arguments.
 
 ### Head and login nodes
 

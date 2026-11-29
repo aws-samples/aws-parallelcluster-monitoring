@@ -88,7 +88,7 @@ tests:
               component: dcgm-exporter
             exp_annotations:
               summary: 'Monitoring install failed on i-0eee (component: dcgm-exporter)'
-              description: 'post-install.sh --compute-failure=continue kept this node after its monitoring install failed (component: dcgm-exporter). Its node_exporter answers, but other parts of its monitoring may be missing or out of date. See the bootstrap output and /var/log/parallelcluster-monitoring-install.log on the node, fix the cause and run post-install.sh again: the next install that succeeds clears this alert.'
+              description: 'post-install.sh --compute-failure=continue kept this node after its monitoring install failed (component: dcgm-exporter). Its node_exporter answers, but other parts of its monitoring may be missing or out of date. See journalctl -t aws-parallelcluster-monitoring and /var/log/parallelcluster-monitoring-install.log on the node, fix the cause and run post-install.sh again: the next install that succeeds clears this alert.'
           - exp_labels:
               severity: warning
               job: ec2_instances
@@ -98,7 +98,7 @@ tests:
               component: download
             exp_annotations:
               summary: 'Monitoring install failed on i-0fff (component: download)'
-              description: 'post-install.sh --compute-failure=continue kept this node after its monitoring install failed (component: download). Its node_exporter answers, but other parts of its monitoring may be missing or out of date. See the bootstrap output and /var/log/parallelcluster-monitoring-install.log on the node, fix the cause and run post-install.sh again: the next install that succeeds clears this alert.'
+              description: 'post-install.sh --compute-failure=continue kept this node after its monitoring install failed (component: download). Its node_exporter answers, but other parts of its monitoring may be missing or out of date. See journalctl -t aws-parallelcluster-monitoring and /var/log/parallelcluster-monitoring-install.log on the node, fix the cause and run post-install.sh again: the next install that succeeds clears this alert.'
       # After the successful install on i-0fff.
       - eval_time: 15m
         alertname: MonitoringInstallFailed
@@ -112,7 +112,7 @@ tests:
               component: dcgm-exporter
             exp_annotations:
               summary: 'Monitoring install failed on i-0eee (component: dcgm-exporter)'
-              description: 'post-install.sh --compute-failure=continue kept this node after its monitoring install failed (component: dcgm-exporter). Its node_exporter answers, but other parts of its monitoring may be missing or out of date. See the bootstrap output and /var/log/parallelcluster-monitoring-install.log on the node, fix the cause and run post-install.sh again: the next install that succeeds clears this alert.'
+              description: 'post-install.sh --compute-failure=continue kept this node after its monitoring install failed (component: dcgm-exporter). Its node_exporter answers, but other parts of its monitoring may be missing or out of date. See journalctl -t aws-parallelcluster-monitoring and /var/log/parallelcluster-monitoring-install.log on the node, fix the cause and run post-install.sh again: the next install that succeeds clears this alert.'
       # node_exporter answers, so ComputeNodeNotMonitored stays quiet.
       - eval_time: 30m
         alertname: ComputeNodeNotMonitored

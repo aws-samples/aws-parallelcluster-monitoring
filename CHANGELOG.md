@@ -23,11 +23,14 @@ describe all of it.
   With this option, a failed install on a compute node no longer fails the
   node's bootstrap: `post-install.sh` prints the failure and exits 0, and
   the node joins the cluster without monitoring, or with part of it. The
-  failure stays visible in the bootstrap output (the existing `monitoring
-  install FAILED with exit <n>` banner and log tail, plus a `WARN:
-  monitoring install failed …` line that names the failed component), in
-  `/var/log/parallelcluster-monitoring-install.log`, in the journal
-  (`journalctl -t aws-parallelcluster-monitoring`), and in monitoring.
+  failure stays visible in the error output of `post-install.sh` (the
+  existing `monitoring install FAILED with exit <n>` banner and log tail,
+  plus a `WARN: monitoring install failed …` line that names the failed
+  component), in `/var/log/parallelcluster-monitoring-install.log` when the
+  installer ran, in the journal (`journalctl -t aws-parallelcluster-monitoring`),
+  and in monitoring. ParallelCluster keeps an `OnNodeConfigured` script's
+  error output only when the script fails, so on ParallelCluster the WARN
+  line of a kept failure is in the journal, not in the bootstrap output.
   `post-install.sh` records the failed component, such as `download`,
   `container-runtime` or `dcgm-exporter`, as
   `aws_parallelcluster_monitoring_install_failed{component="<component>"} 1`
@@ -47,10 +50,10 @@ describe all of it.
   download, stays fatal. `post-install.sh` takes options anywhere in its
   arguments, as it took `--role` in v3.1. An argument that starts with `-`
   and isn't a known option now exits with status 2 and lists the valid
-  ones; v3.1.1 took it for the version or the repository. `--role X` and
-  `--role=X` work as in v3.1. An empty version argument still means
-  `latest`, and a third positional argument is still ignored, now with a
-  warning.
+  ones; earlier releases took it for the version or the repository.
+  `--role X` and `--role=X` work as in v3.1. An empty version argument
+  still means `latest`, and a third positional argument is still ignored,
+  now with a warning.
 - **The `ComputeNodeNotMonitored` alert rule**
   (`prometheus/rules/monitoring-health.yml`). This is a behavior change for
   every install: Prometheus on every head and login node now loads it, on
@@ -140,21 +143,28 @@ describe all of it.
   `prometheus.yml` (`storage.tsdb.retention`), where Prometheus 3.16
   expects them. The time limit is unchanged at 15 days.
   How much history is kept: 15 days, unless the data reaches the cap
-  first. Then Prometheus keeps about cap ÷ (samples per second × bytes per
-  sample × 86,400) days. Prometheus documents 1 to 2 bytes per sample.
-  Compute nodes make most of the samples: Prometheus scrapes each one every
-  5 seconds (the `ec2_instances` job), so a node with 1,000 series adds 200
-  samples per second, and nodes with more vCPUs or with GPUs have more
-  series. For example, 100 compute nodes with about 1,000 series each give
-  about 20,000 samples per second. The 12 GiB default then keeps about 3.7
-  to 7.5 days, and the 8 GiB default about 2.5 to 5 days. A cluster of 10
-  such nodes keeps 15 days either way. From about 250 such nodes with the
-  8 GiB default, and about 370 with the 12 GiB default, the cap holds less
-  than the 24 hours that the Cluster Costs projection and the Cluster
-  Summary idle panels read (at 2 bytes per sample; at 1 byte, about twice
-  as many nodes). Give those clusters a bigger root volume on the head or
-  login node, which raises the default cap, or a larger cap that the
-  volume can hold.
+  first. The cap counts the newest 2 to 3 hours, which Prometheus keeps in
+  its write-ahead log at about 7.4 bytes per sample and never deletes to
+  meet the cap; older data takes about 1.6 bytes per sample (both measured
+  on ParallelCluster 3.16.3, see Validation). So the newest 3 hours take
+  about samples per second × 7.4 × 10,800 bytes, and the rest of the cap
+  keeps about rest ÷ (samples per second × 1.6 × 86,400) days. Compute
+  nodes make most of the samples: Prometheus scrapes each one every 5
+  seconds (the `ec2_instances` job). Measured on Amazon Linux 2023, a
+  c5.large compute node gives about 146 samples per second (732 series), a
+  g4dn.xlarge GPU node about 173 (864 series), and the head node and
+  Prometheus itself about 400. node_exporter adds about 20 series per
+  vCPU, so a node with 96 vCPUs gives about 520 samples per second (about
+  2,600 series). For example, 100 c5.large compute nodes give about 15,000
+  samples per second: the 12 GiB default then keeps about 5.7 days, and
+  the 8 GiB default about 3.5 days. 10 such nodes give about 1,900 samples
+  per second and keep 15 days with either default. The default cap holds
+  less than the 24 hours that the Cluster Costs projection and the Cluster
+  Summary idle panels read from about 410 c5.large compute nodes with the
+  12 GiB default, and about 260 with the 8 GiB default, or from about 115
+  and 70 nodes with 96 vCPUs. Give those clusters a bigger root volume on
+  the head or login node, which raises the default cap, or a larger cap
+  that the volume can hold.
 
 ### Fixed
 
@@ -186,17 +196,23 @@ describe all of it.
   `--role`, with "Failed installs on compute nodes": the default,
   `--compute-failure=continue` on ParallelCluster and on AWS PCS with node
   lifecycle actions and with user data, where a failure shows (including
-  the failure metric, its components and the two alerts), and why head
+  the failure metric, its components and the two alerts; on ParallelCluster,
+  `/var/log/parallelcluster/bootstrap_error_msg` and its CloudWatch log
+  stream for a failed script, and the journal for a kept failure, whose
+  error output ParallelCluster doesn't keep), and why head
   and login nodes stay fatal. `parallelcluster-setup/pcluster.yaml` lists
   the option. Both say that releases before vNEXT don't take the new
   options, so a pinned version must be vNEXT or later.
 - README: "Prometheus disk use", under "Installer options": the default cap
   and why, how to set it at creation and on a running node, how to reset
-  it, how to size it, and where to see the cap in effect.
-  `parallelcluster-setup/pcluster.yaml` lists the option.
+  it, how to size it with the series, samples per second and bytes per
+  sample measured on ParallelCluster 3.16.3, and where to see the cap in
+  effect: `storageRetention`, because an `install.sh` re-run doesn't write
+  the install log. `parallelcluster-setup/pcluster.yaml` lists the option.
 - docs/custom-ami.md: a new "Offline boot mode" section: the requirements,
   why and how offline queues get `post-install.sh` from S3, the queue
-  configuration with `Iam/S3Access`, what still runs at boot, each failure
+  configuration with `Iam/S3Access`, that only administrators should be
+  able to write the script's S3 prefix, what still runs at boot, each failure
   and its message (for a head node, both the official AMI's and a baked
   AMI's), that offline GPU AMIs need the default `dcgm-exporter` image,
   `--compute-failure=continue`, why head and login nodes stay on the

@@ -37,4 +37,4 @@ groups:
           severity: warning
         annotations:
           summary: 'Monitoring install failed on {{ $labels.instance_id }} (component: {{ $labels.component }})'
-          description: 'post-install.sh --compute-failure=continue kept this node after its monitoring install failed (component: {{ $labels.component }}). Its node_exporter answers, but other parts of its monitoring may be missing or out of date. See the bootstrap output and /var/log/parallelcluster-monitoring-install.log on the node, fix the cause and run post-install.sh again: the next install that succeeds clears this alert.'
+          description: 'post-install.sh --compute-failure=continue kept this node after its monitoring install failed (component: {{ $labels.component }}). Its node_exporter answers, but other parts of its monitoring may be missing or out of date. See journalctl -t aws-parallelcluster-monitoring and /var/log/parallelcluster-monitoring-install.log on the node, fix the cause and run post-install.sh again: the next install that succeeds clears this alert.'
