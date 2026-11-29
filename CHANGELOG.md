@@ -245,6 +245,64 @@ describe all of it.
   AMIs built by earlier releases have no bake marker, and `--offline`
   refuses them. Custom AMIs used without `--offline` keep working as before.
 
+### Validation
+
+This release was validated live on 2026-11-29 in us-east-1, on
+ParallelCluster 3.16.3 with Slurm 25.11.8 and Amazon Linux 2023: two
+clusters with a c5.xlarge head node on the official AMI, static c5.large
+compute nodes in three queues and a dynamic one, and a c5.large and a
+g4dn.xlarge (Tesla T4) compute node on custom AMIs built with
+`build-ami.sh`. AWS PCS was covered by the local test harness only. Every
+check passed:
+
+- **RES re-run.** Four runs on a head node, with `RES_ENVIRONMENT_NAME`
+  set to one name, then to another, then unset, then on a `post-install.sh`
+  re-run, each left one `res_instances` job for the last name given.
+  promtool accepted the configuration, and Prometheus restarted ready
+  every time.
+- **`latest`.** With api.github.com unreachable, a compute node resolved
+  `latest` to v3.2 through the releases page and installed the v3.2
+  tarball, with no branch download. With github.com unreachable too, the
+  install failed after 3 attempts with the error that names the URL, and
+  downloaded nothing. v3.2's `post-install.sh`, with only the API
+  unreachable, exited 1 with no message, as Changed describes.
+- **Size cap.** On the 50 GiB root volume, the default was 12780MB, and
+  Prometheus reported `15d or 12GiB492MiB`. A value set with the variable
+  or the option was saved, kept by `install.sh` re-runs and by a
+  `post-install.sh` re-run, and replaced by a new one; deleting
+  `prometheus.env` restored the default. `20G` was refused by
+  `post-install.sh`, with exit status 2 and nothing downloaded or changed,
+  and by `install.sh`, before it changed `prometheus.yml` or restarted
+  Prometheus. With 107 MB of backfilled blocks and a 64MB cap, Prometheus
+  deleted the oldest blocks until the rest, 34 MB, fit. The series,
+  samples per second and bytes per sample in Changed were measured on
+  these clusters.
+- **Failed install, default.** A dynamic node whose image pulls were
+  blocked failed its `OnNodeConfigured` script, with the banner in
+  ParallelCluster's `bootstrap_error_msg`. ParallelCluster terminated it
+  and launched a replacement, which failed the same way, and the fleet
+  stayed RUNNING.
+- **Failed install, kept.** With `--compute-failure=continue`, a node whose
+  image pulls were blocked joined the cluster and ran jobs, and
+  `ComputeNodeNotMonitored` fired for it, and only for it, in Prometheus
+  and in Grafana's alert rule list. On a healthy node, a failed download
+  kept by the option raised `MonitoringInstallFailed` with
+  `component="download"` within seconds, and the next install that
+  succeeded cleared it. Without the option, and on the head node with it,
+  the failure stayed fatal, and the head node's containers were untouched.
+- **Offline boot.** With GitHub, the container registries and the package
+  repositories unreachable, a CPU and a GPU node on the custom AMIs booted
+  with `--offline` and `post-install.sh` from S3. The install downloaded
+  nothing, ran no package manager and pulled no image, and both nodes'
+  exporters, dcgm-exporter on the NVIDIA runtime, were up on the head
+  node. Every connection that left the VPC went to an AWS address in the
+  Region. `latest`, another version, and a head node without the bake
+  marker were refused with their messages.
+- **Default behavior.** Without the new options, head nodes, stock compute
+  nodes and custom-AMI compute nodes installed as before: the same images
+  and compute `docker compose` command, every target up, the cost rule
+  loaded, and no alert for a healthy node.
+
 ## v3.2 — 2026-11-27
 
 Uses Slurm's native metrics on ParallelCluster head nodes whose slurmctld
