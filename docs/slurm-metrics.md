@@ -319,7 +319,9 @@ AWS PCS, with `instance_name="HeadNode"`), and only while
 `slurm_snapshot.prom` was written in the last 150 s, by its
 `node_textfile_mtime_seconds`. The node-state rules also need node data,
 which the snapshot lacks when its last `scontrol` failed. No dashboard query
-changed.
+changed. Partitions and the two RPC tables drop the `__name__`, `instance`
+and `job` fields before they merge their queries, so each shows one row per
+partition, message type or user, on every path.
 
 On ParallelCluster head nodes with the Slurm exporter, the exporter feeds
 these panels, as before, and these rules record nothing from the snapshot.

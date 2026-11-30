@@ -215,6 +215,16 @@ Also:
 - **A job name with a backslash or a newline made node_exporter drop the
   whole `slurm_jobs.prom`**, so the Compute Node List lost every job until
   that job ended. Label values are now escaped.
+- **Partitions, Top RPC Message Types (avg time) and Top Users by RPC Count
+  split their rows**, with the Slurm exporter since v2.3, and on AWS PCS and
+  on ParallelCluster with native metrics once this release filled them.
+  CPU Load sat in extra rows below the partitions, and the RPC tables gave
+  each message type and each user one row per value, with a stray
+  `__name__` column, and `instance` and `job` columns with the exporter.
+  Each table merges several queries, and rows that kept the metric name,
+  which differs from query to query, couldn't merge. The tables now drop
+  `__name__`, `instance` and `job` before the merge, so each shows one row
+  per partition, message type or user. The queries are unchanged.
 
 ### Design decisions
 
@@ -507,6 +517,10 @@ Also:
 - **Pending Jobs by Reason and Top Pending Reasons (now) read "No pending
   jobs, or no Slurm snapshot in the last 150 s" when empty**, instead of
   v3.3's text, on every path.
+- **Partitions, Top RPC Message Types (avg time) and Top Users by RPC Count
+  show one row per partition, message type or user**, on every path, and
+  the RPC tables no longer show the `__name__`, `instance` and `job`
+  columns. Their queries are unchanged.
 - **No new IAM permission.**
 
 ### Known issues
