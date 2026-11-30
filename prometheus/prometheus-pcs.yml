@@ -4,11 +4,19 @@
 #
 # Prometheus configuration for AWS PCS clusters.
 # Differences vs ParallelCluster:
-#   - No slurm_exporter container — we scrape Slurm's native OpenMetrics
-#     endpoint on the slurmctld (port 6817) exposed by PCS when
+#   - No Slurm exporter: we scrape Slurm's native OpenMetrics endpoints on
+#     the slurmctld (port 6817), which PCS serves when
 #     MetricsType=metrics/openmetrics + CommunicationParameters=enable_http
 #     are set on the cluster.
 #   - No DCGM port 9400 filter (added later when GPU support lands)
+#
+# The Slurm endpoints are scraped every 60 s, as AWS's guide to the PCS
+# managed collector recommends, because they take slurmctld's locks:
+# /metrics/nodes and /metrics/partitions take the node write lock, and
+# /metrics/jobs and /metrics/jobs-users-accts the job read lock. Only
+# /metrics/scheduler takes none. Every Slurm source then refreshes once a
+# minute, like the Slurm snapshot (slurm-snapshot.timer).
+# /metrics/jobs-users-accts is scraped every 120 s (see its job below).
 #
 global:
   scrape_interval: 15s
@@ -32,28 +40,28 @@ scrape_configs:
   # Slurm native OpenMetrics (requires Slurm 25.11+ on PCS).
   # __SLURMCTLD_IP__ is substituted by the installer.
   - job_name: 'slurm_openmetrics'
-    scrape_interval: 30s
+    scrape_interval: 60s
     metrics_path: /metrics/nodes
     static_configs:
       - targets: ['__SLURMCTLD_IP__:6817']
         labels: {slurm_endpoint: 'nodes'}
 
   - job_name: 'slurm_openmetrics_jobs'
-    scrape_interval: 30s
+    scrape_interval: 60s
     metrics_path: /metrics/jobs
     static_configs:
       - targets: ['__SLURMCTLD_IP__:6817']
         labels: {slurm_endpoint: 'jobs'}
 
   - job_name: 'slurm_openmetrics_partitions'
-    scrape_interval: 30s
+    scrape_interval: 60s
     metrics_path: /metrics/partitions
     static_configs:
       - targets: ['__SLURMCTLD_IP__:6817']
         labels: {slurm_endpoint: 'partitions'}
 
   - job_name: 'slurm_openmetrics_scheduler'
-    scrape_interval: 30s
+    scrape_interval: 60s
     metrics_path: /metrics/scheduler
     static_configs:
       - targets: ['__SLURMCTLD_IP__:6817']

@@ -31,7 +31,7 @@
     {
       "type": "table",
       "title": "Partitions",
-      "description": "The CPU Load column needs the Slurm exporter: it is empty with Slurm's native metrics (AWS PCS, and ParallelCluster with MetricsType set).",
+      "description": "Nodes and CPUs per partition, as sinfo counts them. The CPU Load column is the sum of the nodes' CPU load. From the Slurm exporter on ParallelCluster head nodes without native Slurm metrics; elsewhere from the Slurm snapshot, refreshed once a minute, or from Slurm's native metrics while the snapshot is unavailable, when CPU Load is empty.",
       "gridPos": {
         "h": 10,
         "w": 24,
@@ -191,7 +191,7 @@
     {
       "type": "timeseries",
       "title": "Pending Jobs by Reason",
-      "description": "Needs the Slurm exporter: Slurm's native metrics (AWS PCS, and ParallelCluster with MetricsType set) have no pending reasons, so this panel is empty with them.",
+      "description": "Pending jobs by Slurm's pending reason. Each task of a pending job array counts as one job. From the Slurm exporter on ParallelCluster head nodes without native Slurm metrics, and from the Slurm snapshot, refreshed once a minute, everywhere else.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -213,7 +213,7 @@
               "mode": "normal"
             }
           },
-          "noValue": "No pending jobs, or native Slurm metrics, which have no pending reasons"
+          "noValue": "No pending jobs"
         },
         "overrides": [
           {
@@ -241,7 +241,7 @@
     {
       "type": "bargauge",
       "title": "Top Pending Reasons (now)",
-      "description": "Needs the Slurm exporter: Slurm's native metrics (AWS PCS, and ParallelCluster with MetricsType set) have no pending reasons, so this panel is empty with them.",
+      "description": "Pending jobs by Slurm's pending reason. Each task of a pending job array counts as one job. From the Slurm exporter on ParallelCluster head nodes without native Slurm metrics, and from the Slurm snapshot, refreshed once a minute, everywhere else.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -275,7 +275,7 @@
               }
             ]
           },
-          "noValue": "No pending jobs, or native Slurm metrics, which have no pending reasons"
+          "noValue": "No pending jobs"
         },
         "overrides": [
           {
@@ -505,7 +505,7 @@
     {
       "type": "table",
       "title": "Top Users (by allocated CPUs)",
-      "description": "The Mem Alloc (B) column needs the Slurm exporter: it is empty with Slurm's native metrics (AWS PCS, and ParallelCluster with MetricsType set).",
+      "description": "The Mem Alloc (B) column is the memory of the user's running jobs: from the Slurm snapshot, the memory Slurm allocated, or the memory the jobs requested where Slurm doesn't schedule memory (CR_CPU); from the Slurm exporter, the exporter's figure. The other columns come from Slurm's native metrics, or from the Slurm exporter.",
       "gridPos": {
         "h": 10,
         "w": 12,
@@ -604,7 +604,7 @@
     {
       "type": "table",
       "title": "Top Accounts (by allocated CPUs)",
-      "description": "The Mem Alloc (B) column needs the Slurm exporter: it is empty with Slurm's native metrics (AWS PCS, and ParallelCluster with MetricsType set).",
+      "description": "The Mem Alloc (B) column is the memory of the account's running jobs: from the Slurm snapshot, the memory Slurm allocated, or the memory the jobs requested where Slurm doesn't schedule memory (CR_CPU); from the Slurm exporter, the exporter's figure. The other columns come from Slurm's native metrics, or from the Slurm exporter.",
       "gridPos": {
         "h": 10,
         "w": 12,
@@ -715,7 +715,7 @@
     {
       "type": "table",
       "title": "Account Quota Utilization",
-      "description": "The Mem Used (B) column needs the Slurm exporter: it is empty with Slurm's native metrics (AWS PCS, and ParallelCluster with MetricsType set).",
+      "description": "The Mem Used (B) column is the memory of the account's running jobs: from the Slurm snapshot, the memory Slurm allocated, or the memory the jobs requested where Slurm doesn't schedule memory (CR_CPU); from the Slurm exporter, the exporter's figure.",
       "gridPos": {
         "h": 10,
         "w": 24,
@@ -1089,7 +1089,7 @@
     {
       "type": "table",
       "title": "Top RPC Message Types (avg time)",
-      "description": "Needs the Slurm exporter: Slurm's native metrics (AWS PCS, and ParallelCluster with MetricsType set) have no RPC statistics, so this panel is empty with them.",
+      "description": "RPC statistics by message type, as sdiag shows them since its last reset: average time in microseconds and count. From the Slurm exporter on ParallelCluster head nodes without native Slurm metrics, and from the Slurm snapshot, refreshed once a minute, everywhere else.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -1119,7 +1119,7 @@
               "type": "auto"
             }
           },
-          "noValue": "No data: native Slurm metrics have no RPC statistics"
+          "noValue": "No data: neither the Slurm snapshot nor the Slurm exporter reports RPC statistics"
         },
         "overrides": [
           {
@@ -1173,7 +1173,7 @@
     {
       "type": "table",
       "title": "Top Users by RPC Count",
-      "description": "Needs the Slurm exporter: Slurm's native metrics (AWS PCS, and ParallelCluster with MetricsType set) have no RPC statistics, so this panel is empty with them.",
+      "description": "RPC count and total time in microseconds per user, as sdiag shows them since its last reset. From the Slurm exporter on ParallelCluster head nodes without native Slurm metrics, and from the Slurm snapshot, refreshed once a minute, everywhere else.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -1203,7 +1203,7 @@
               "type": "auto"
             }
           },
-          "noValue": "No data: native Slurm metrics have no RPC statistics"
+          "noValue": "No data: neither the Slurm snapshot nor the Slurm exporter reports RPC statistics"
         },
         "overrides": [
           {

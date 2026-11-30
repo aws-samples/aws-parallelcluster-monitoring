@@ -28,7 +28,7 @@ scrape_configs:
   # or prometheus/scrape-slurm-native.yml (docs/slurm-metrics.md).
   # BEGIN slurm_metrics
   - job_name: 'slurm_exporter'
-    scrape_interval: 30s
+    scrape_interval: 60s
     scrape_timeout: 30s
     static_configs:
       - targets: ['localhost:9092']

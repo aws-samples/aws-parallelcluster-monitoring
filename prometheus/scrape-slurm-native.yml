@@ -9,29 +9,35 @@
 # installer/install.sh copies the jobs below, indented by two spaces,
 # between the "# BEGIN slurm_metrics" and "# END slurm_metrics" lines of
 # prometheus/prometheus.yml. See docs/slurm-metrics.md.
+#
+# As on AWS PCS, the endpoints are scraped every 60 s, as AWS's guide to the
+# PCS managed collector recommends, because they take slurmctld's locks: the
+# node write lock for /metrics/nodes and /metrics/partitions, the job read
+# lock for /metrics/jobs and /metrics/jobs-users-accts.
+# /metrics/jobs-users-accts is scraped every 120 s.
 - job_name: 'slurm_openmetrics'
-  scrape_interval: 30s
+  scrape_interval: 60s
   metrics_path: /metrics/nodes
   static_configs:
     - targets: ['localhost:6820']
       labels: {slurm_endpoint: 'nodes'}
 
 - job_name: 'slurm_openmetrics_jobs'
-  scrape_interval: 30s
+  scrape_interval: 60s
   metrics_path: /metrics/jobs
   static_configs:
     - targets: ['localhost:6820']
       labels: {slurm_endpoint: 'jobs'}
 
 - job_name: 'slurm_openmetrics_partitions'
-  scrape_interval: 30s
+  scrape_interval: 60s
   metrics_path: /metrics/partitions
   static_configs:
     - targets: ['localhost:6820']
       labels: {slurm_endpoint: 'partitions'}
 
 - job_name: 'slurm_openmetrics_scheduler'
-  scrape_interval: 30s
+  scrape_interval: 60s
   metrics_path: /metrics/scheduler
   static_configs:
     - targets: ['localhost:6820']

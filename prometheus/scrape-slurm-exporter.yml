@@ -8,8 +8,14 @@
 # 127.0.0.1:9092. installer/install.sh copies the job below, indented by two
 # spaces, between the "# BEGIN slurm_metrics" and "# END slurm_metrics"
 # lines of prometheus/prometheus.yml. See docs/slurm-metrics.md.
+#
+# Every 60 s: on a scrape, the exporter runs squeue and sinfo when its data
+# is older than 10 s (its -slurm.poll-limit), and sdiag every time. So it
+# runs each once a minute, the limit the AWS PCS team set for Slurm queries,
+# which take slurmctld's locks. No dashboard query on its series uses a
+# range shorter than 5 minutes.
 - job_name: 'slurm_exporter'
-  scrape_interval: 30s
+  scrape_interval: 60s
   scrape_timeout: 30s
   static_configs:
     - targets: ['localhost:9092']

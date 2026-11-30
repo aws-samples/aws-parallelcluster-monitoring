@@ -2,19 +2,29 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 #
-# Recording rules that translate Slurm's native OpenMetrics into the
-# metric names the dashboards (built around rivosinc/prometheus-
-# slurm-exporter) expect. This lets one set of dashboards work with both
-# sources. Prometheus loads them on AWS PCS login nodes and on
-# ParallelCluster head nodes. A ParallelCluster head node scrapes the
-# native endpoints when its slurmctld serves them, and the Slurm exporter
-# otherwise; with the exporter the native series don't exist, so these
-# rules record nothing (docs/slurm-metrics.md).
+# Recording rules that give the dashboards (built around rivosinc/prometheus-
+# slurm-exporter) the exporter's metric names from two other sources, so
+# that one set of dashboards works with all three:
+#   - the Slurm snapshot: slurm-snapshot (cost/slurm_snapshot.py) runs
+#     scontrol, squeue and sdiag once a minute on the monitoring node and
+#     writes slurm_snapshot.prom into node_exporter's textfile directory;
+#   - Slurm's native OpenMetrics.
+# Prometheus loads them on AWS PCS login nodes and on ParallelCluster head
+# nodes. A ParallelCluster head node scrapes the native endpoints when its
+# slurmctld serves them, and the Slurm exporter otherwise. With the
+# exporter, the native series don't exist and the snapshot writes only its
+# health families, so these rules record nothing (docs/slurm-metrics.md).
 #
-# Slurm counts nodes per partition and per state flag, not per node. The
-# node-state rules below place powered-down, draining and drained nodes as
-# sinfo does where those counts allow it; the comment of pcs_slurm_nodes
-# lists the cases that stay approximate.
+# The snapshot's series are read only from the monitoring node's own
+# node_exporter: job ec2_instances (ParallelCluster) or login_node (PCS),
+# with instance_name="HeadNode". Recording-rule outputs have no job label,
+# and every scraped series has one, so {job=""} selects only these rules,
+# as in cost.yml.
+#
+# The node-state rules record each node in the state sinfo shows for it,
+# from the snapshot, while it is fresh and holds node data. Otherwise they
+# fall back to Slurm's per-partition counts, which stay approximate in the
+# cases that the comment of pcs_slurm_nodes lists.
 #
 # The native names come from Slurm's openmetrics plugin (the names used
 # here are the same in Slurm 25.11 and 26.05):
@@ -29,15 +39,37 @@
 #
 groups:
   # ─────────────────────────────────────────────────────────────────────
-  # Node states — used by Cluster Summary and Partition tables.
+  # Node states — used by Cluster Summary, and by Slurm Detail "Partitions"
+  # and Cluster Summary "Top partitions".
   #
-  # Summed over the partitions, because Slurm's cluster-wide slurm_nodes_*
-  # and slurm_node_cpus_* also count the login nodes, which PCS registers
-  # as Slurm nodes without a partition. A node in several partitions counts
-  # once in each.
+  # Two guards come first. slurm_snapshot:fresh is present while
+  # slurm_snapshot.prom is less than 150 s old (the snapshot runs every
+  # 60 s). slurm_snapshot:nodes_fresh is present while the snapshot is
+  # fresh and holds node data, which it lacks when its last scontrol failed
+  # and on the Slurm exporter path.
   #
-  # Each node counts in one state, the one sinfo shows, so the states add
-  # up to the number of nodes:
+  # Each node-state rule then records from one source, chosen against
+  # nodes_fresh in the same expression:
+  #   (<snapshot> and on() nodes_fresh) or (<native> unless on() nodes_fresh)
+  # Rules in a group run in order at the same evaluation time, so at every
+  # evaluation exactly one source records: no double count and no gap when
+  # the snapshot becomes fresh or stale. Each output label set has one rule,
+  # which keeps promtool's duplicate-rules lint quiet.
+  #
+  # From the snapshot, each node counts in its sinfo compact state, and the
+  # CPUs are sinfo's CPUS(A/I/O/T): the free CPUs of drained, draining and
+  # down nodes count as other, not idle. A node in several partitions
+  # counts once in the cluster totals and once in each partition. The seven
+  # states below always have a series; the last two rules record the other
+  # compact states (drain~, down~, drain*, comp, ...), which have no native
+  # counterpart.
+  #
+  # From the native series, while the snapshot is unavailable: summed over
+  # the partitions, because Slurm's cluster-wide slurm_nodes_* and
+  # slurm_node_cpus_* also count the login nodes, which PCS registers as
+  # Slurm nodes without a partition. A node in several partitions counts
+  # once in each. Each node counts in one state, so the states add up to
+  # the number of nodes:
   #   - drain: a drained node (drain flag, no running jobs). Slurm counts it
   #     in its base state, idle or down, as well as in
   #     slurm_partition_nodes_drained. Here it is taken out of idle first
@@ -51,7 +83,7 @@ groups:
   #     taken out of mix first, then out of alloc.
   #
   # Slurm's series don't say which flags each node has, so these cases stay
-  # approximate:
+  # approximate, only while the snapshot is unavailable:
   #   - A drained down node in a partition with idle nodes is taken out of
   #     idle: two idle nodes and a drained down node give idle 1, down 1,
   #     drain 1, where sinfo shows idle 2, drain 1. Taking drained nodes out
@@ -66,91 +98,192 @@ groups:
   #     nodes, which is exact when all its nodes have the same CPU count.
   #   - Slurm counts the free CPUs of drained, draining and down nodes as
   #     idle, where sinfo counts them as other.
+  #
+  # rivosinc's names: slurm_node_count_per_state{state},
+  # slurm_cpus_per_state{state}, slurm_partition_node_count{partition,state},
+  # slurm_partition_alloc_cpus{partition,state} and
+  # slurm_partition_idle_cpus{partition}. Slurm Detail "Partitions" counts
+  # as Nodes Busy the nodes in every state except idle, down, drain and
+  # drng.
   # ─────────────────────────────────────────────────────────────────────
   - name: pcs_slurm_nodes
     interval: 30s
     rules:
+      - record: slurm_snapshot:fresh
+        expr: (time() - max(node_textfile_mtime_seconds{job=~"ec2_instances|login_node",instance_name="HeadNode",file=~".*/slurm_snapshot\\.prom"})) < 150
+      - record: slurm_snapshot:nodes_fresh
+        expr: slurm_snapshot:fresh{job=""} and on() count(slurm_snapshot_partition_nodes{job=~"ec2_instances|login_node",instance_name="HeadNode"})
+
+      # Nodes per state, across the partitions
       - record: slurm_node_count_per_state
-        expr: sum without(partition) (clamp_min(slurm_partition_nodes_idle - slurm_partition_nodes_drained - slurm_partition_nodes_powered_down, 0))
+        expr: |
+          (sum(slurm_snapshot_nodes{job=~"ec2_instances|login_node",instance_name="HeadNode",state="idle"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (sum without(partition) (clamp_min(slurm_partition_nodes_idle - slurm_partition_nodes_drained - slurm_partition_nodes_powered_down, 0)) unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: idle}
       - record: slurm_node_count_per_state
-        expr: sum without(partition) (clamp_min(slurm_partition_nodes_idle - slurm_partition_nodes_drained, 0) - clamp_min(slurm_partition_nodes_idle - slurm_partition_nodes_drained - slurm_partition_nodes_powered_down, 0))
+        expr: |
+          (sum(slurm_snapshot_nodes{job=~"ec2_instances|login_node",instance_name="HeadNode",state="idle~"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (sum without(partition) (clamp_min(slurm_partition_nodes_idle - slurm_partition_nodes_drained, 0) - clamp_min(slurm_partition_nodes_idle - slurm_partition_nodes_drained - slurm_partition_nodes_powered_down, 0)) unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: "idle~"}
       - record: slurm_node_count_per_state
-        expr: sum without(partition) (clamp_min(slurm_partition_nodes_alloc - clamp_min(slurm_partition_nodes_draining - slurm_partition_nodes_mixed, 0), 0))
+        expr: |
+          (sum(slurm_snapshot_nodes{job=~"ec2_instances|login_node",instance_name="HeadNode",state="alloc"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (sum without(partition) (clamp_min(slurm_partition_nodes_alloc - clamp_min(slurm_partition_nodes_draining - slurm_partition_nodes_mixed, 0), 0)) unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: alloc}
       - record: slurm_node_count_per_state
-        expr: sum without(partition) (clamp_min(slurm_partition_nodes_mixed - slurm_partition_nodes_draining, 0))
+        expr: |
+          (sum(slurm_snapshot_nodes{job=~"ec2_instances|login_node",instance_name="HeadNode",state="mix"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (sum without(partition) (clamp_min(slurm_partition_nodes_mixed - slurm_partition_nodes_draining, 0)) unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: mix}
       - record: slurm_node_count_per_state
-        expr: sum without(partition) (slurm_partition_nodes_draining)
+        expr: |
+          (sum(slurm_snapshot_nodes{job=~"ec2_instances|login_node",instance_name="HeadNode",state="drng"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (sum without(partition) (slurm_partition_nodes_draining) unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: "drng"}
       - record: slurm_node_count_per_state
-        expr: sum without(partition) (clamp_min(slurm_partition_nodes_down - clamp_min(slurm_partition_nodes_drained - slurm_partition_nodes_idle, 0), 0))
+        expr: |
+          (sum(slurm_snapshot_nodes{job=~"ec2_instances|login_node",instance_name="HeadNode",state="down"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (sum without(partition) (clamp_min(slurm_partition_nodes_down - clamp_min(slurm_partition_nodes_drained - slurm_partition_nodes_idle, 0), 0)) unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: down}
       - record: slurm_node_count_per_state
-        expr: sum without(partition) (slurm_partition_nodes_drained)
+        expr: |
+          (sum(slurm_snapshot_nodes{job=~"ec2_instances|login_node",instance_name="HeadNode",state="drain"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (sum without(partition) (slurm_partition_nodes_drained) unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: drain}
 
-      # CPU totals across the partitions (rivosinc names)
+      # CPU totals across the partitions
       - record: slurm_cpus_per_state
-        expr: sum without(partition) (slurm_partition_nodes_cpus_idle)
+        expr: |
+          (sum(slurm_snapshot_partition_cpus{job=~"ec2_instances|login_node",instance_name="HeadNode",state="idle"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (sum without(partition) (slurm_partition_nodes_cpus_idle) unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: idle}
       - record: slurm_cpus_per_state
-        expr: sum without(partition) (slurm_partition_nodes_cpus_alloc)
+        expr: |
+          (sum(slurm_snapshot_partition_cpus{job=~"ec2_instances|login_node",instance_name="HeadNode",state="allocated"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (sum without(partition) (slurm_partition_nodes_cpus_alloc) unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: alloc}
       # The CPUs of the idle~ nodes, which Idle CPU-hours (last 24h) leaves
-      # out. A partition without nodes adds nothing.
+      # out. From the native series, a partition without nodes adds nothing.
       - record: slurm_cpus_per_state
-        expr: sum without(partition) ((clamp_min(slurm_partition_nodes_idle - slurm_partition_nodes_drained, 0) - clamp_min(slurm_partition_nodes_idle - slurm_partition_nodes_drained - slurm_partition_nodes_powered_down, 0)) * slurm_partition_cpus / (slurm_partition_nodes > 0))
+        expr: |
+          (sum(slurm_snapshot_partition_node_cpus{job=~"ec2_instances|login_node",instance_name="HeadNode",state="idle~"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (sum without(partition) ((clamp_min(slurm_partition_nodes_idle - slurm_partition_nodes_drained, 0) - clamp_min(slurm_partition_nodes_idle - slurm_partition_nodes_drained - slurm_partition_nodes_powered_down, 0)) * slurm_partition_cpus / (slurm_partition_nodes > 0)) unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: "idle~"}
 
-  # ─────────────────────────────────────────────────────────────────────
-  # Per-partition metrics — used by Slurm Detail "Partitions" and
-  # Cluster Summary "Top partitions".
-  # Slurm exposes per-state node counts and CPU counts, each with a
-  # `partition` label:
-  #   slurm_partition_nodes_{alloc,mixed,idle,down,drained,draining,powered_down}
-  #   slurm_partition_nodes_cpus_{alloc,idle}
-  # rivosinc uses slurm_partition_node_count{partition,state},
-  # slurm_partition_alloc_cpus{partition,state} and
-  # slurm_partition_idle_cpus{partition}.
-  # ─────────────────────────────────────────────────────────────────────
-  - name: pcs_slurm_partitions
-    interval: 30s
-    rules:
-      # Per-state node counts in rivosinc's shape, with the states and the
-      # approximations of pcs_slurm_nodes. Slurm Detail "Partitions" counts
-      # as Nodes Busy the nodes in every state except idle, down, drain and
-      # drng.
+      # Per partition: nodes per state, and CPUs
       - record: slurm_partition_node_count
-        expr: clamp_min(slurm_partition_nodes_alloc - clamp_min(slurm_partition_nodes_draining - slurm_partition_nodes_mixed, 0), 0)
+        expr: |
+          (sum by(partition) (slurm_snapshot_partition_nodes{job=~"ec2_instances|login_node",instance_name="HeadNode",state="alloc"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (clamp_min(slurm_partition_nodes_alloc - clamp_min(slurm_partition_nodes_draining - slurm_partition_nodes_mixed, 0), 0) unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: alloc}
       - record: slurm_partition_node_count
-        expr: clamp_min(slurm_partition_nodes_mixed - slurm_partition_nodes_draining, 0)
+        expr: |
+          (sum by(partition) (slurm_snapshot_partition_nodes{job=~"ec2_instances|login_node",instance_name="HeadNode",state="mix"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (clamp_min(slurm_partition_nodes_mixed - slurm_partition_nodes_draining, 0) unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: mix}
       - record: slurm_partition_node_count
-        expr: slurm_partition_nodes_draining
+        expr: |
+          (sum by(partition) (slurm_snapshot_partition_nodes{job=~"ec2_instances|login_node",instance_name="HeadNode",state="drng"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (slurm_partition_nodes_draining unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: "drng"}
       - record: slurm_partition_node_count
-        expr: clamp_min(slurm_partition_nodes_idle - slurm_partition_nodes_drained - slurm_partition_nodes_powered_down, 0)
+        expr: |
+          (sum by(partition) (slurm_snapshot_partition_nodes{job=~"ec2_instances|login_node",instance_name="HeadNode",state="idle"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (clamp_min(slurm_partition_nodes_idle - slurm_partition_nodes_drained - slurm_partition_nodes_powered_down, 0) unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: idle}
       - record: slurm_partition_node_count
-        expr: clamp_min(slurm_partition_nodes_idle - slurm_partition_nodes_drained, 0) - clamp_min(slurm_partition_nodes_idle - slurm_partition_nodes_drained - slurm_partition_nodes_powered_down, 0)
+        expr: |
+          (sum by(partition) (slurm_snapshot_partition_nodes{job=~"ec2_instances|login_node",instance_name="HeadNode",state="idle~"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (clamp_min(slurm_partition_nodes_idle - slurm_partition_nodes_drained, 0) - clamp_min(slurm_partition_nodes_idle - slurm_partition_nodes_drained - slurm_partition_nodes_powered_down, 0) unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: "idle~"}
       - record: slurm_partition_node_count
-        expr: clamp_min(slurm_partition_nodes_down - clamp_min(slurm_partition_nodes_drained - slurm_partition_nodes_idle, 0), 0)
+        expr: |
+          (sum by(partition) (slurm_snapshot_partition_nodes{job=~"ec2_instances|login_node",instance_name="HeadNode",state="down"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (clamp_min(slurm_partition_nodes_down - clamp_min(slurm_partition_nodes_drained - slurm_partition_nodes_idle, 0), 0) unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: down}
       - record: slurm_partition_node_count
-        expr: slurm_partition_nodes_drained
+        expr: |
+          (sum by(partition) (slurm_snapshot_partition_nodes{job=~"ec2_instances|login_node",instance_name="HeadNode",state="drain"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (slurm_partition_nodes_drained unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: drain}
       - record: slurm_partition_alloc_cpus
-        expr: slurm_partition_nodes_cpus_alloc
+        expr: |
+          (sum by(partition) (slurm_snapshot_partition_cpus{job=~"ec2_instances|login_node",instance_name="HeadNode",state="allocated"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (slurm_partition_nodes_cpus_alloc unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: alloc}
-      # Slurm also counts the free CPUs of drained, draining and down nodes
-      # as idle here, where sinfo counts them as other.
+      # From the native series, Slurm also counts the free CPUs of drained,
+      # draining and down nodes as idle here, where sinfo counts them as other.
       - record: slurm_partition_idle_cpus
-        expr: slurm_partition_nodes_cpus_idle
+        expr: |
+          (sum by(partition) (slurm_snapshot_partition_cpus{job=~"ec2_instances|login_node",instance_name="HeadNode",state="idle"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (slurm_partition_nodes_cpus_idle unless on() slurm_snapshot:nodes_fresh{job=""})
+
+      # The snapshot's other compact states. They have no static labels, so
+      # their label sets never collide with the rules above.
+      - record: slurm_node_count_per_state
+        expr: sum by(state) (slurm_snapshot_nodes{job=~"ec2_instances|login_node",instance_name="HeadNode",state!~"idle|idle~|alloc|mix|drng|down|drain"}) and on() slurm_snapshot:nodes_fresh{job=""}
+      - record: slurm_partition_node_count
+        expr: sum by(partition, state) (slurm_snapshot_partition_nodes{job=~"ec2_instances|login_node",instance_name="HeadNode",state!~"idle|idle~|alloc|mix|drng|down|drain"}) and on() slurm_snapshot:nodes_fresh{job=""}
+
+  # ─────────────────────────────────────────────────────────────────────
+  # The panels that Slurm's native metrics can't feed: pending reasons, RPC
+  # statistics (sdiag), CPU load per partition, and the memory of running
+  # jobs per user and per account. From the snapshot only, while it is
+  # fresh; the CPU load, which comes from scontrol, while it also holds node
+  # data. On ParallelCluster head nodes with the Slurm exporter, the
+  # snapshot writes none of these series, so these rules record nothing and
+  # the exporter's own series feed the panels.
+  #
+  # These names have no native source, so the up to 30 s by which this
+  # group can read the guards of pcs_slurm_nodes late can't double count.
+  #
+  # Memory: for the jobs that squeue shows as RUNNING, the mem of their
+  # allocated TRES, or of their requested TRES where Slurm doesn't schedule
+  # memory (CR_CPU), in bytes (M = 1,048,576). Jobs without an account give
+  # a series without the account label.
+  # ─────────────────────────────────────────────────────────────────────
+  - name: slurm_snapshot
+    interval: 30s
+    rules:
+      - record: slurm_pending_reason_total
+        expr: sum by(reason) (slurm_snapshot_pending_jobs{job=~"ec2_instances|login_node",instance_name="HeadNode"}) and on() slurm_snapshot:fresh{job=""}
+      - record: slurm_rpc_msg_type_count
+        expr: sum by(type) (slurm_snapshot_rpc_type_count{job=~"ec2_instances|login_node",instance_name="HeadNode"}) and on() slurm_snapshot:fresh{job=""}
+      - record: slurm_rpc_msg_type_avg_time
+        expr: sum by(type) (slurm_snapshot_rpc_type_avg_time_microseconds{job=~"ec2_instances|login_node",instance_name="HeadNode"}) and on() slurm_snapshot:fresh{job=""}
+      - record: slurm_rpc_msg_type_total_time
+        expr: sum by(type) (slurm_snapshot_rpc_type_total_time_microseconds{job=~"ec2_instances|login_node",instance_name="HeadNode"}) and on() slurm_snapshot:fresh{job=""}
+      - record: slurm_rpc_user_count
+        expr: sum by(user) (slurm_snapshot_rpc_user_count{job=~"ec2_instances|login_node",instance_name="HeadNode"}) and on() slurm_snapshot:fresh{job=""}
+      - record: slurm_rpc_user_total_time
+        expr: sum by(user) (slurm_snapshot_rpc_user_total_time_microseconds{job=~"ec2_instances|login_node",instance_name="HeadNode"}) and on() slurm_snapshot:fresh{job=""}
+      - record: slurm_partition_cpu_load
+        expr: sum by(partition) (slurm_snapshot_partition_cpu_load{job=~"ec2_instances|login_node",instance_name="HeadNode"}) and on() slurm_snapshot:nodes_fresh{job=""}
+      - record: slurm_user_mem_alloc
+        expr: sum by(username) (slurm_snapshot_user_memory_bytes{job=~"ec2_instances|login_node",instance_name="HeadNode"}) and on() slurm_snapshot:fresh{job=""}
+        labels: {state: RUNNING}
+      - record: slurm_account_job_state_mem_alloc
+        expr: sum by(account) (slurm_snapshot_account_memory_bytes{job=~"ec2_instances|login_node",instance_name="HeadNode"}) and on() slurm_snapshot:fresh{job=""}
+        labels: {state: RUNNING}
 
   # ─────────────────────────────────────────────────────────────────────
   # Scheduler metrics — used by Slurm Detail dashboard.
@@ -188,9 +321,10 @@ groups:
   #   slurm_account_job_state_cpu_alloc{account, state}
   #
   # We synthesize the labelled gauges from the per-state native ones so
-  # the same dashboard expressions work on both platforms. Memory is not
-  # mapped, because the unit of the native *_jobs_memory_alloc series is
-  # unclear, so the dashboards' memory columns stay empty on PCS.
+  # the same dashboard expressions work on both platforms. The native
+  # *_jobs_memory_alloc series are not mapped, because their unit is
+  # unclear; the memory columns come from the Slurm snapshot (group
+  # slurm_snapshot).
   # ─────────────────────────────────────────────────────────────────────
   - name: pcs_slurm_user_account
     interval: 60s
@@ -219,8 +353,8 @@ groups:
   # slurm_job_node — rivosinc-style mapping of job_id → node_name.
   #
   # PCS's openmetrics jobs endpoint gives aggregate counts, not per-job
-  # labels. The slurm-job-nodes.sh textfile collector (installed on
-  # both ParallelCluster head nodes and PCS login nodes) shells out to
-  # `squeue` every 30s and produces this metric directly. See
-  # custom-metrics/slurm-job-nodes.sh.
+  # labels. The Slurm snapshot (slurm-snapshot, installed on both
+  # ParallelCluster head nodes and PCS login nodes) writes this metric
+  # directly into slurm_jobs.prom, from the squeue it runs every 60 s. See
+  # cost/slurm_snapshot.py.
   # ─────────────────────────────────────────────────────────────────────

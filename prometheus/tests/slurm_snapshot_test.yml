@@ -1,0 +1,1253 @@
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# promtool test rules for the Slurm snapshot rules of
+# prometheus/rules/pcs-compat.yml: the source selection of the node-state
+# rules, the slurm_snapshot group, and the dashboard queries that read them.
+# Run from this directory:
+#   promtool test rules slurm_snapshot_test.yml
+# The snapshot's series come from the monitoring node's node_exporter
+# (slurm_snapshot.prom in its textfile directory), as a ParallelCluster head
+# node scrapes it. The native series are Slurm's /metrics/partitions. The
+# snapshot is fresh while node_textfile_mtime_seconds of slurm_snapshot.prom
+# is less than 150 s old; the stale cases keep it 160 s old.
+#
+# The nodes, all in partition cpu, cover the cases where v3.2's rules
+# on the native counts differ from sinfo: mix (1 of 2 CPUs allocated), drng
+# (2 of 2), drain (down and drained, 2 CPUs), idle (4 CPUs), drain~ (4 CPUs)
+# and idle~ (4 CPUs). sinfo shows CPUS(A/I/O/T) 3/9/6/18 for them.
+rule_files:
+  - ../rules/pcs-compat.yml
+evaluation_interval: 30s
+tests:
+  # Case 1: a fresh snapshot next to the native series of the same nodes.
+  # The node-state records are the snapshot's, sinfo's states and CPUs, and
+  # no record has the native series' labels.
+  - interval: 30s
+    input_series:
+      - series: 'node_textfile_mtime_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",file="/textfile/slurm_snapshot.prom"}'
+        values: '0+30x26'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="scontrol"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="squeue"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="sdiag"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_command_duration_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="scontrol"}'
+        values: '0.2x26'
+      - series: 'slurm_snapshot_command_duration_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="squeue"}'
+        values: '0.2x26'
+      - series: 'slurm_snapshot_command_duration_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="sdiag"}'
+        values: '0.2x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle~"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="mix"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drng"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain~"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle~"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="mix"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drng"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drain"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drain~"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle~"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="mix"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drng"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drain"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drain~"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="allocated"}'
+        values: '3x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle"}'
+        values: '9x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="other"}'
+        values: '6x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="total"}'
+        values: '18x26'
+      - series: 'slurm_snapshot_partition_cpu_load{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu"}'
+        values: '2.5x26'
+      - series: 'slurm_snapshot_pending_jobs{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",reason="BeginTime"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_pending_jobs{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",reason="Dependency"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_pending_jobs{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",reason="JobArrayTaskLimit"}'
+        values: '3x26'
+      - series: 'slurm_snapshot_pending_jobs{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",reason="JobHeldUser"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_pending_jobs{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",reason="Resources"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_rpc_type_count{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",type="REQUEST_JOB_INFO"}'
+        values: '80x26'
+      - series: 'slurm_snapshot_rpc_type_avg_time_microseconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",type="REQUEST_JOB_INFO"}'
+        values: '310x26'
+      - series: 'slurm_snapshot_rpc_type_total_time_microseconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",type="REQUEST_JOB_INFO"}'
+        values: '24800x26'
+      - series: 'slurm_snapshot_rpc_type_count{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",type="REQUEST_PARTITION_INFO"}'
+        values: '120x26'
+      - series: 'slurm_snapshot_rpc_type_avg_time_microseconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",type="REQUEST_PARTITION_INFO"}'
+        values: '95x26'
+      - series: 'slurm_snapshot_rpc_type_total_time_microseconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",type="REQUEST_PARTITION_INFO"}'
+        values: '11400x26'
+      - series: 'slurm_snapshot_rpc_user_count{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",user="root"}'
+        values: '300x26'
+      - series: 'slurm_snapshot_rpc_user_total_time_microseconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",user="root"}'
+        values: '61000x26'
+      - series: 'slurm_snapshot_rpc_user_count{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",user="u1"}'
+        values: '40x26'
+      - series: 'slurm_snapshot_rpc_user_total_time_microseconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",user="u1"}'
+        values: '9200x26'
+      - series: 'slurm_snapshot_user_memory_bytes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",username="u1"}'
+        values: '1598029824x26'
+      - series: 'slurm_snapshot_user_memory_bytes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",username="u2"}'
+        values: '268435456x26'
+      - series: 'slurm_snapshot_account_memory_bytes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",account="acct1"}'
+        values: '1598029824x26'
+      - series: 'slurm_snapshot_account_memory_bytes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode"}'
+        values: '268435456x26'
+      - series: 'slurm_partition_nodes{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '6x26'
+      - series: 'slurm_partition_nodes_alloc{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes_mixed{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes_idle{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '3x26'
+      - series: 'slurm_partition_nodes_down{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes_drained{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '2x26'
+      - series: 'slurm_partition_nodes_draining{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes_powered_down{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '2x26'
+      - series: 'slurm_partition_cpus{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '18x26'
+      - series: 'slurm_partition_nodes_cpus_alloc{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '3x26'
+      - series: 'slurm_partition_nodes_cpus_idle{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '15x26'
+    promql_expr_test:
+      - expr: 'slurm_snapshot:fresh'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_snapshot:fresh'
+            value: 0
+      - expr: 'slurm_snapshot:nodes_fresh'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_snapshot:nodes_fresh'
+            value: 0
+      - expr: 'slurm_node_count_per_state'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_node_count_per_state{state="idle"}'
+            value: 1
+          - labels: 'slurm_node_count_per_state{state="idle~"}'
+            value: 1
+          - labels: 'slurm_node_count_per_state{state="alloc"}'
+            value: 0
+          - labels: 'slurm_node_count_per_state{state="mix"}'
+            value: 1
+          - labels: 'slurm_node_count_per_state{state="drng"}'
+            value: 1
+          - labels: 'slurm_node_count_per_state{state="down"}'
+            value: 0
+          - labels: 'slurm_node_count_per_state{state="drain"}'
+            value: 1
+          - labels: 'slurm_node_count_per_state{state="drain~"}'
+            value: 1
+      - expr: 'slurm_cpus_per_state'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_cpus_per_state{state="idle"}'
+            value: 9
+          - labels: 'slurm_cpus_per_state{state="alloc"}'
+            value: 3
+          - labels: 'slurm_cpus_per_state{state="idle~"}'
+            value: 4
+      - expr: 'slurm_partition_node_count'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_partition_node_count{partition="cpu",state="idle"}'
+            value: 1
+          - labels: 'slurm_partition_node_count{partition="cpu",state="idle~"}'
+            value: 1
+          - labels: 'slurm_partition_node_count{partition="cpu",state="alloc"}'
+            value: 0
+          - labels: 'slurm_partition_node_count{partition="cpu",state="mix"}'
+            value: 1
+          - labels: 'slurm_partition_node_count{partition="cpu",state="drng"}'
+            value: 1
+          - labels: 'slurm_partition_node_count{partition="cpu",state="down"}'
+            value: 0
+          - labels: 'slurm_partition_node_count{partition="cpu",state="drain"}'
+            value: 1
+          - labels: 'slurm_partition_node_count{partition="cpu",state="drain~"}'
+            value: 1
+      - expr: 'slurm_partition_alloc_cpus'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_partition_alloc_cpus{partition="cpu",state="alloc"}'
+            value: 3
+      - expr: 'slurm_partition_idle_cpus'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_partition_idle_cpus{partition="cpu"}'
+            value: 9
+      - expr: '{__name__=~"slurm_node_count_per_state|slurm_cpus_per_state|slurm_partition_node_count|slurm_partition_alloc_cpus|slurm_partition_idle_cpus",job!=""}'
+        eval_time: 2m
+        exp_samples: []
+      - expr: 'slurm_partition_cpu_load'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_partition_cpu_load{partition="cpu"}'
+            value: 2.5
+      # Cluster Summary: Nodes Idle, Nodes Down/Drain and CPUs Idle.
+      - expr: 'sum(slurm_node_count_per_state{state=~"idle.*"}) or vector(0)'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+      - expr: 'sum(slurm_node_count_per_state{state=~"(down|drain|drng).*"}) or vector(0)'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 3
+      - expr: 'sum(slurm_partition_idle_cpus) or vector(0)'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 9
+  # Case 2: the same inputs with a stale snapshot, and a fresh cluster_cost.prom,
+  # which the guard ignores. The records are v3.2's, from the native series,
+  # and the slurm_snapshot group records nothing.
+  - interval: 30s
+    input_series:
+      - series: 'node_textfile_mtime_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",file="/textfile/slurm_snapshot.prom"}'
+        values: '-160+30x26'
+      - series: 'node_textfile_mtime_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",file="/textfile/cluster_cost.prom"}'
+        values: '0+30x26'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="scontrol"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="squeue"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="sdiag"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_command_duration_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="scontrol"}'
+        values: '0.2x26'
+      - series: 'slurm_snapshot_command_duration_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="squeue"}'
+        values: '0.2x26'
+      - series: 'slurm_snapshot_command_duration_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="sdiag"}'
+        values: '0.2x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle~"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="mix"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drng"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain~"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle~"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="mix"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drng"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drain"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drain~"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle~"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="mix"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drng"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drain"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drain~"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="allocated"}'
+        values: '3x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle"}'
+        values: '9x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="other"}'
+        values: '6x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="total"}'
+        values: '18x26'
+      - series: 'slurm_snapshot_partition_cpu_load{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu"}'
+        values: '2.5x26'
+      - series: 'slurm_snapshot_pending_jobs{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",reason="BeginTime"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_pending_jobs{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",reason="Dependency"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_pending_jobs{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",reason="JobArrayTaskLimit"}'
+        values: '3x26'
+      - series: 'slurm_snapshot_pending_jobs{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",reason="JobHeldUser"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_pending_jobs{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",reason="Resources"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_rpc_type_count{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",type="REQUEST_JOB_INFO"}'
+        values: '80x26'
+      - series: 'slurm_snapshot_rpc_type_avg_time_microseconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",type="REQUEST_JOB_INFO"}'
+        values: '310x26'
+      - series: 'slurm_snapshot_rpc_type_total_time_microseconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",type="REQUEST_JOB_INFO"}'
+        values: '24800x26'
+      - series: 'slurm_snapshot_rpc_type_count{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",type="REQUEST_PARTITION_INFO"}'
+        values: '120x26'
+      - series: 'slurm_snapshot_rpc_type_avg_time_microseconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",type="REQUEST_PARTITION_INFO"}'
+        values: '95x26'
+      - series: 'slurm_snapshot_rpc_type_total_time_microseconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",type="REQUEST_PARTITION_INFO"}'
+        values: '11400x26'
+      - series: 'slurm_snapshot_rpc_user_count{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",user="root"}'
+        values: '300x26'
+      - series: 'slurm_snapshot_rpc_user_total_time_microseconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",user="root"}'
+        values: '61000x26'
+      - series: 'slurm_snapshot_rpc_user_count{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",user="u1"}'
+        values: '40x26'
+      - series: 'slurm_snapshot_rpc_user_total_time_microseconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",user="u1"}'
+        values: '9200x26'
+      - series: 'slurm_snapshot_user_memory_bytes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",username="u1"}'
+        values: '1598029824x26'
+      - series: 'slurm_snapshot_user_memory_bytes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",username="u2"}'
+        values: '268435456x26'
+      - series: 'slurm_snapshot_account_memory_bytes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",account="acct1"}'
+        values: '1598029824x26'
+      - series: 'slurm_snapshot_account_memory_bytes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode"}'
+        values: '268435456x26'
+      - series: 'slurm_partition_nodes{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '6x26'
+      - series: 'slurm_partition_nodes_alloc{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes_mixed{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes_idle{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '3x26'
+      - series: 'slurm_partition_nodes_down{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes_drained{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '2x26'
+      - series: 'slurm_partition_nodes_draining{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes_powered_down{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '2x26'
+      - series: 'slurm_partition_cpus{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '18x26'
+      - series: 'slurm_partition_nodes_cpus_alloc{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '3x26'
+      - series: 'slurm_partition_nodes_cpus_idle{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '15x26'
+    promql_expr_test:
+      - expr: 'slurm_snapshot:fresh'
+        eval_time: 2m
+        exp_samples: []
+      - expr: 'slurm_snapshot:nodes_fresh'
+        eval_time: 2m
+        exp_samples: []
+      - expr: 'slurm_node_count_per_state'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_node_count_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="idle"}'
+            value: 0
+          - labels: 'slurm_node_count_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="idle~"}'
+            value: 1
+          - labels: 'slurm_node_count_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="alloc"}'
+            value: 1
+          - labels: 'slurm_node_count_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="mix"}'
+            value: 0
+          - labels: 'slurm_node_count_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="drng"}'
+            value: 1
+          - labels: 'slurm_node_count_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="down"}'
+            value: 1
+          - labels: 'slurm_node_count_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="drain"}'
+            value: 2
+      - expr: 'slurm_cpus_per_state'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_cpus_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="idle"}'
+            value: 15
+          - labels: 'slurm_cpus_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="alloc"}'
+            value: 3
+          - labels: 'slurm_cpus_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="idle~"}'
+            value: 3
+      - expr: 'slurm_partition_node_count'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_partition_node_count{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu",state="idle"}'
+            value: 0
+          - labels: 'slurm_partition_node_count{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu",state="idle~"}'
+            value: 1
+          - labels: 'slurm_partition_node_count{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu",state="alloc"}'
+            value: 1
+          - labels: 'slurm_partition_node_count{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu",state="mix"}'
+            value: 0
+          - labels: 'slurm_partition_node_count{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu",state="drng"}'
+            value: 1
+          - labels: 'slurm_partition_node_count{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu",state="down"}'
+            value: 1
+          - labels: 'slurm_partition_node_count{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu",state="drain"}'
+            value: 2
+      - expr: 'slurm_partition_alloc_cpus'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_partition_alloc_cpus{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu",state="alloc"}'
+            value: 3
+      - expr: 'slurm_partition_idle_cpus'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_partition_idle_cpus{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+            value: 15
+      - expr: '{__name__=~"slurm_pending_reason_total|slurm_rpc_msg_type_count|slurm_rpc_msg_type_avg_time|slurm_rpc_msg_type_total_time|slurm_rpc_user_count|slurm_rpc_user_total_time|slurm_partition_cpu_load|slurm_user_mem_alloc|slurm_account_job_state_mem_alloc"}'
+        eval_time: 2m
+        exp_samples: []
+  # Case 3: a fresh snapshot whose scontrol failed, so it has no node
+  # families. The node-state records come from the native series; the
+  # pending, RPC and memory records from the snapshot; CPU load, which
+  # comes from scontrol, is absent.
+  - interval: 30s
+    input_series:
+      - series: 'node_textfile_mtime_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",file="/textfile/slurm_snapshot.prom"}'
+        values: '0+30x26'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="scontrol"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="squeue"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="sdiag"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_command_duration_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="scontrol"}'
+        values: '0.2x26'
+      - series: 'slurm_snapshot_command_duration_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="squeue"}'
+        values: '0.2x26'
+      - series: 'slurm_snapshot_command_duration_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="sdiag"}'
+        values: '0.2x26'
+      - series: 'slurm_snapshot_pending_jobs{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",reason="BeginTime"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_pending_jobs{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",reason="Dependency"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_pending_jobs{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",reason="JobArrayTaskLimit"}'
+        values: '3x26'
+      - series: 'slurm_snapshot_pending_jobs{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",reason="JobHeldUser"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_pending_jobs{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",reason="Resources"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_rpc_type_count{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",type="REQUEST_JOB_INFO"}'
+        values: '80x26'
+      - series: 'slurm_snapshot_rpc_type_avg_time_microseconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",type="REQUEST_JOB_INFO"}'
+        values: '310x26'
+      - series: 'slurm_snapshot_rpc_type_total_time_microseconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",type="REQUEST_JOB_INFO"}'
+        values: '24800x26'
+      - series: 'slurm_snapshot_rpc_type_count{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",type="REQUEST_PARTITION_INFO"}'
+        values: '120x26'
+      - series: 'slurm_snapshot_rpc_type_avg_time_microseconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",type="REQUEST_PARTITION_INFO"}'
+        values: '95x26'
+      - series: 'slurm_snapshot_rpc_type_total_time_microseconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",type="REQUEST_PARTITION_INFO"}'
+        values: '11400x26'
+      - series: 'slurm_snapshot_rpc_user_count{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",user="root"}'
+        values: '300x26'
+      - series: 'slurm_snapshot_rpc_user_total_time_microseconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",user="root"}'
+        values: '61000x26'
+      - series: 'slurm_snapshot_rpc_user_count{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",user="u1"}'
+        values: '40x26'
+      - series: 'slurm_snapshot_rpc_user_total_time_microseconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",user="u1"}'
+        values: '9200x26'
+      - series: 'slurm_snapshot_user_memory_bytes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",username="u1"}'
+        values: '1598029824x26'
+      - series: 'slurm_snapshot_user_memory_bytes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",username="u2"}'
+        values: '268435456x26'
+      - series: 'slurm_snapshot_account_memory_bytes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",account="acct1"}'
+        values: '1598029824x26'
+      - series: 'slurm_snapshot_account_memory_bytes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode"}'
+        values: '268435456x26'
+      - series: 'slurm_partition_nodes{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '6x26'
+      - series: 'slurm_partition_nodes_alloc{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes_mixed{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes_idle{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '3x26'
+      - series: 'slurm_partition_nodes_down{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes_drained{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '2x26'
+      - series: 'slurm_partition_nodes_draining{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes_powered_down{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '2x26'
+      - series: 'slurm_partition_cpus{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '18x26'
+      - series: 'slurm_partition_nodes_cpus_alloc{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '3x26'
+      - series: 'slurm_partition_nodes_cpus_idle{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '15x26'
+    promql_expr_test:
+      - expr: 'slurm_snapshot:fresh'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_snapshot:fresh'
+            value: 0
+      - expr: 'slurm_snapshot:nodes_fresh'
+        eval_time: 2m
+        exp_samples: []
+      - expr: 'slurm_node_count_per_state'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_node_count_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="idle"}'
+            value: 0
+          - labels: 'slurm_node_count_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="idle~"}'
+            value: 1
+          - labels: 'slurm_node_count_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="alloc"}'
+            value: 1
+          - labels: 'slurm_node_count_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="mix"}'
+            value: 0
+          - labels: 'slurm_node_count_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="drng"}'
+            value: 1
+          - labels: 'slurm_node_count_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="down"}'
+            value: 1
+          - labels: 'slurm_node_count_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="drain"}'
+            value: 2
+      - expr: 'slurm_cpus_per_state'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_cpus_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="idle"}'
+            value: 15
+          - labels: 'slurm_cpus_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="alloc"}'
+            value: 3
+          - labels: 'slurm_cpus_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="idle~"}'
+            value: 3
+      - expr: 'slurm_partition_node_count'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_partition_node_count{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu",state="idle"}'
+            value: 0
+          - labels: 'slurm_partition_node_count{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu",state="idle~"}'
+            value: 1
+          - labels: 'slurm_partition_node_count{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu",state="alloc"}'
+            value: 1
+          - labels: 'slurm_partition_node_count{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu",state="mix"}'
+            value: 0
+          - labels: 'slurm_partition_node_count{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu",state="drng"}'
+            value: 1
+          - labels: 'slurm_partition_node_count{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu",state="down"}'
+            value: 1
+          - labels: 'slurm_partition_node_count{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu",state="drain"}'
+            value: 2
+      - expr: 'slurm_partition_alloc_cpus'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_partition_alloc_cpus{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu",state="alloc"}'
+            value: 3
+      - expr: 'slurm_partition_idle_cpus'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_partition_idle_cpus{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+            value: 15
+      - expr: 'slurm_pending_reason_total'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_pending_reason_total{reason="BeginTime"}'
+            value: 1
+          - labels: 'slurm_pending_reason_total{reason="Dependency"}'
+            value: 1
+          - labels: 'slurm_pending_reason_total{reason="JobArrayTaskLimit"}'
+            value: 3
+          - labels: 'slurm_pending_reason_total{reason="JobHeldUser"}'
+            value: 1
+          - labels: 'slurm_pending_reason_total{reason="Resources"}'
+            value: 2
+      - expr: 'slurm_rpc_msg_type_count'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_rpc_msg_type_count{type="REQUEST_JOB_INFO"}'
+            value: 80
+          - labels: 'slurm_rpc_msg_type_count{type="REQUEST_PARTITION_INFO"}'
+            value: 120
+      - expr: 'slurm_rpc_msg_type_avg_time'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_rpc_msg_type_avg_time{type="REQUEST_JOB_INFO"}'
+            value: 310
+          - labels: 'slurm_rpc_msg_type_avg_time{type="REQUEST_PARTITION_INFO"}'
+            value: 95
+      - expr: 'slurm_rpc_msg_type_total_time'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_rpc_msg_type_total_time{type="REQUEST_JOB_INFO"}'
+            value: 24800
+          - labels: 'slurm_rpc_msg_type_total_time{type="REQUEST_PARTITION_INFO"}'
+            value: 11400
+      - expr: 'slurm_rpc_user_count'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_rpc_user_count{user="root"}'
+            value: 300
+          - labels: 'slurm_rpc_user_count{user="u1"}'
+            value: 40
+      - expr: 'slurm_rpc_user_total_time'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_rpc_user_total_time{user="root"}'
+            value: 61000
+          - labels: 'slurm_rpc_user_total_time{user="u1"}'
+            value: 9200
+      - expr: 'slurm_user_mem_alloc{state="RUNNING"}'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_user_mem_alloc{username="u1",state="RUNNING"}'
+            value: 1598029824
+          - labels: 'slurm_user_mem_alloc{username="u2",state="RUNNING"}'
+            value: 268435456
+      # Jobs without an account: a series without the account label.
+      - expr: 'slurm_account_job_state_mem_alloc'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_account_job_state_mem_alloc{account="acct1",state="RUNNING"}'
+            value: 1598029824
+          - labels: 'slurm_account_job_state_mem_alloc{state="RUNNING"}'
+            value: 268435456
+      - expr: 'slurm_partition_cpu_load'
+        eval_time: 2m
+        exp_samples: []
+  # Case 4: a ParallelCluster head node with the Slurm exporter. The snapshot
+  # writes only its health families, without sdiag, and the exporter feeds
+  # the panels. No rule records a node-state or panel series, so the
+  # exporter's series are the only ones.
+  - interval: 30s
+    input_series:
+      - series: 'node_textfile_mtime_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",file="/textfile/slurm_snapshot.prom"}'
+        values: '0+30x26'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="scontrol"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="squeue"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_command_duration_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="scontrol"}'
+        values: '0.2x26'
+      - series: 'slurm_snapshot_command_duration_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="squeue"}'
+        values: '0.2x26'
+      - series: 'slurm_node_count_per_state{job="slurm_exporter",instance="localhost:9092",state="idle"}'
+        values: '2x26'
+      - series: 'slurm_pending_reason_total{job="slurm_exporter",instance="localhost:9092",reason="Resources"}'
+        values: '2x26'
+      - series: 'slurm_rpc_msg_type_count{job="slurm_exporter",instance="localhost:9092",type="REQUEST_JOB_INFO"}'
+        values: '80x26'
+    promql_expr_test:
+      - expr: 'slurm_snapshot:nodes_fresh'
+        eval_time: 2m
+        exp_samples: []
+      - expr: '{__name__=~"slurm_node_count_per_state|slurm_cpus_per_state|slurm_partition_node_count|slurm_partition_alloc_cpus|slurm_partition_idle_cpus|slurm_pending_reason_total|slurm_rpc_msg_type_count|slurm_rpc_msg_type_avg_time|slurm_rpc_msg_type_total_time|slurm_rpc_user_count|slurm_rpc_user_total_time|slurm_partition_cpu_load|slurm_user_mem_alloc|slurm_account_job_state_mem_alloc",job=""}'
+        eval_time: 2m
+        exp_samples: []
+      - expr: 'slurm_node_count_per_state'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_node_count_per_state{job="slurm_exporter",instance="localhost:9092",state="idle"}'
+            value: 2
+      - expr: 'slurm_pending_reason_total'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_pending_reason_total{job="slurm_exporter",instance="localhost:9092",reason="Resources"}'
+            value: 2
+      - expr: 'slurm_rpc_msg_type_count'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_rpc_msg_type_count{job="slurm_exporter",instance="localhost:9092",type="REQUEST_JOB_INFO"}'
+            value: 80
+  # Case 5: the snapshot is stale until 3m30s, fresh from 3m30s to 9m30s
+  # (slurm_snapshot.prom rewritten every 30 s until 7m30s, then no longer),
+  # and stale again from 10m. At every evaluation, the node-state records
+  # come from exactly one source and count the 6 nodes once: the native
+  # series' 7 states, or the snapshot's 8 (drain~ included).
+  - interval: 30s
+    input_series:
+      - series: 'node_textfile_mtime_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",file="/textfile/slurm_snapshot.prom"}'
+        values: '-200x6 210+30x8 450x10'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="scontrol"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="squeue"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="sdiag"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_command_duration_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="scontrol"}'
+        values: '0.2x26'
+      - series: 'slurm_snapshot_command_duration_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="squeue"}'
+        values: '0.2x26'
+      - series: 'slurm_snapshot_command_duration_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="sdiag"}'
+        values: '0.2x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle~"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="mix"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drng"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain~"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle~"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="mix"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drng"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drain"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drain~"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle~"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="mix"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drng"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drain"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drain~"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="allocated"}'
+        values: '3x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle"}'
+        values: '9x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="other"}'
+        values: '6x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="total"}'
+        values: '18x26'
+      - series: 'slurm_snapshot_partition_cpu_load{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu"}'
+        values: '2.5x26'
+      - series: 'slurm_partition_nodes{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '6x26'
+      - series: 'slurm_partition_nodes_alloc{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes_mixed{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes_idle{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '3x26'
+      - series: 'slurm_partition_nodes_down{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes_drained{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '2x26'
+      - series: 'slurm_partition_nodes_draining{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes_powered_down{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '2x26'
+      - series: 'slurm_partition_cpus{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '18x26'
+      - series: 'slurm_partition_nodes_cpus_alloc{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '3x26'
+      - series: 'slurm_partition_nodes_cpus_idle{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '15x26'
+    promql_expr_test:
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{job="slurm_openmetrics_partitions"}'
+            value: 7
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 0m30s
+        exp_samples:
+          - labels: '{job="slurm_openmetrics_partitions"}'
+            value: 7
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 0m30s
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 1m
+        exp_samples:
+          - labels: '{job="slurm_openmetrics_partitions"}'
+            value: 7
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 1m
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{job="slurm_openmetrics_partitions"}'
+            value: 7
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{job="slurm_openmetrics_partitions"}'
+            value: 7
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 2m30s
+        exp_samples:
+          - labels: '{job="slurm_openmetrics_partitions"}'
+            value: 7
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 2m30s
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{job="slurm_openmetrics_partitions"}'
+            value: 7
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 3m30s
+        exp_samples:
+          - labels: '{}'
+            value: 8
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 3m30s
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{}'
+            value: 8
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 4m30s
+        exp_samples:
+          - labels: '{}'
+            value: 8
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 4m30s
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 8
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 5m30s
+        exp_samples:
+          - labels: '{}'
+            value: 8
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 5m30s
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{}'
+            value: 8
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 6m30s
+        exp_samples:
+          - labels: '{}'
+            value: 8
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 6m30s
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{}'
+            value: 8
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 7m30s
+        exp_samples:
+          - labels: '{}'
+            value: 8
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 7m30s
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{}'
+            value: 8
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 8m30s
+        exp_samples:
+          - labels: '{}'
+            value: 8
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 8m30s
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 9m
+        exp_samples:
+          - labels: '{}'
+            value: 8
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 9m
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 9m30s
+        exp_samples:
+          - labels: '{}'
+            value: 8
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 9m30s
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{job="slurm_openmetrics_partitions"}'
+            value: 7
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 10m30s
+        exp_samples:
+          - labels: '{job="slurm_openmetrics_partitions"}'
+            value: 7
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 10m30s
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 11m
+        exp_samples:
+          - labels: '{job="slurm_openmetrics_partitions"}'
+            value: 7
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 11m
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 11m30s
+        exp_samples:
+          - labels: '{job="slurm_openmetrics_partitions"}'
+            value: 7
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 11m30s
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 12m
+        exp_samples:
+          - labels: '{job="slurm_openmetrics_partitions"}'
+            value: 7
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 12m
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 12m30s
+        exp_samples:
+          - labels: '{job="slurm_openmetrics_partitions"}'
+            value: 7
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 12m30s
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'count by(job) (slurm_node_count_per_state)'
+        eval_time: 13m
+        exp_samples:
+          - labels: '{job="slurm_openmetrics_partitions"}'
+            value: 7
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 13m
+        exp_samples:
+          - labels: '{}'
+            value: 6
+  # Case 6: the dashboard queries on a fresh snapshot, without native series.
+  - interval: 30s
+    input_series:
+      - series: 'node_textfile_mtime_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",file="/textfile/slurm_snapshot.prom"}'
+        values: '0+30x26'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="scontrol"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="squeue"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="sdiag"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_command_duration_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="scontrol"}'
+        values: '0.2x26'
+      - series: 'slurm_snapshot_command_duration_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="squeue"}'
+        values: '0.2x26'
+      - series: 'slurm_snapshot_command_duration_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="sdiag"}'
+        values: '0.2x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle~"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="mix"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drng"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain~"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle~"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="mix"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drng"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drain"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drain~"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle~"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="mix"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drng"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drain"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drain~"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="allocated"}'
+        values: '3x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle"}'
+        values: '9x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="other"}'
+        values: '6x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="total"}'
+        values: '18x26'
+      - series: 'slurm_snapshot_partition_cpu_load{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu"}'
+        values: '2.5x26'
+    promql_expr_test:
+      # Cluster Summary: Total Nodes, Nodes Down/Drain and CPUs Idle.
+      - expr: '(sum(slurm_node_count_per_state)) or vector(0)'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'sum(slurm_node_count_per_state{state=~"(down|drain|drng).*"}) or vector(0)'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 3
+      - expr: 'sum(slurm_partition_idle_cpus) or vector(0)'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 9
+      # Idle CPU-hours (last 24h), its inner expression: idle CPUs without those of idle~ nodes.
+      - expr: 'sum(slurm_partition_idle_cpus) - (sum(slurm_cpus_per_state{state=~"idle.*", state=~".*~.*"}) or vector(0)) or vector(0)'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 5
+      # Idle node-hours (last 24h), its inner sum: the idle nodes without idle~.
+      - expr: 'sum(slurm_node_count_per_state{state=~"idle.*", state!~".*~.*"})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      # Node States E: draining and drained nodes, drain~ included.
+      - expr: 'sum(slurm_node_count_per_state{state=~"(drain|drng).*"})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 3
+      # Slurm Detail Partitions: Nodes Busy (A), Nodes Idle (B) and Nodes Down/Drain (C).
+      - expr: 'sum by(partition) (slurm_partition_node_count{state!~"idle.*|down.*|drain.*|drng.*"}) or sum by(partition) (slurm_partition_node_count) * 0'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{partition="cpu"}'
+            value: 1
+      - expr: 'sum by(partition) (slurm_partition_node_count{state=~"idle.*"})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{partition="cpu"}'
+            value: 2
+      - expr: 'sum by(partition) (slurm_partition_node_count{state=~"down.*|drain.*|drng.*"})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{partition="cpu"}'
+            value: 3
+  # Case 7: the memory of running jobs, from a fresh snapshot, and the
+  # Top Accounts Mem Alloc (B) query.
+  - interval: 30s
+    input_series:
+      - series: 'node_textfile_mtime_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",file="/textfile/slurm_snapshot.prom"}'
+        values: '0+30x26'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="scontrol"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="squeue"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="sdiag"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_command_duration_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="scontrol"}'
+        values: '0.2x26'
+      - series: 'slurm_snapshot_command_duration_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="squeue"}'
+        values: '0.2x26'
+      - series: 'slurm_snapshot_command_duration_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="sdiag"}'
+        values: '0.2x26'
+      - series: 'slurm_snapshot_user_memory_bytes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",username="u1"}'
+        values: '1598029824x26'
+      - series: 'slurm_snapshot_user_memory_bytes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",username="u2"}'
+        values: '268435456x26'
+      - series: 'slurm_snapshot_account_memory_bytes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",account="acct1"}'
+        values: '1598029824x26'
+      - series: 'slurm_snapshot_account_memory_bytes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode"}'
+        values: '268435456x26'
+    promql_expr_test:
+      - expr: 'slurm_user_mem_alloc{state="RUNNING"}'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_user_mem_alloc{username="u1",state="RUNNING"}'
+            value: 1598029824
+          - labels: 'slurm_user_mem_alloc{username="u2",state="RUNNING"}'
+            value: 268435456
+      # Jobs without an account: a series without the account label.
+      - expr: 'slurm_account_job_state_mem_alloc'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_account_job_state_mem_alloc{account="acct1",state="RUNNING"}'
+            value: 1598029824
+          - labels: 'slurm_account_job_state_mem_alloc{state="RUNNING"}'
+            value: 268435456
+      - expr: 'sum by(account) (slurm_account_job_state_mem_alloc{state="RUNNING"})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{account="acct1"}'
+            value: 1598029824
+          - labels: '{}'
+            value: 268435456

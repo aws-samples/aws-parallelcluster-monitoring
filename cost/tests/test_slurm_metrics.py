@@ -8,6 +8,7 @@ set_slurm_scrape_jobs, run with bash on copies of prometheus.yml.
 """
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -26,17 +27,27 @@ EXPORTER_JOBS = ["slurm_exporter"]
 NATIVE_JOBS = ["slurm_openmetrics", "slurm_openmetrics_jobs", "slurm_openmetrics_partitions",
                "slurm_openmetrics_scheduler", "slurm_openmetrics_jobs_users_accts"]
 
+PCS_COMPAT = os.path.join(q.PROMETHEUS, "rules", "pcs-compat.yml")
+NATIVE_60S_JOBS = NATIVE_JOBS[:4]
+GUARDS = ["slurm_snapshot:fresh", "slurm_snapshot:nodes_fresh"]
+GROUP_RE = re.compile(r"^  - name: (\S+)$")
+RECORD_RE = re.compile(r"^      - record: (\S+)$")
+INTERVAL_RE = re.compile(r"^\s*scrape_interval:\s*(\S+)\s*$", re.M)
+TIMEOUT_RE = re.compile(r"^\s*scrape_timeout:\s*(\S+)\s*$", re.M)
+
 DASHBOARDS = os.path.join(q.REPO, "grafana", "dashboards")
-# The Slurm Detail panels that native metrics can't feed at all, and what
-# their note names.
-EMPTY_ON_NATIVE = {
-    "Pending Jobs by Reason": "pending reasons",
-    "Top Pending Reasons (now)": "pending reasons",
-    "Top RPC Message Types (avg time)": "RPC statistics",
-    "Top Users by RPC Count": "RPC statistics",
+NO_RPC = "No data: neither the Slurm snapshot nor the Slurm exporter reports RPC statistics"
+# The Slurm Detail panels that only the Slurm snapshot or the Slurm exporter
+# feed, and the note each shows when it is empty.
+SNAPSHOT_PANELS = {
+    "Pending Jobs by Reason": "No pending jobs",
+    "Top Pending Reasons (now)": "No pending jobs",
+    "Top RPC Message Types (avg time)": NO_RPC,
+    "Top Users by RPC Count": NO_RPC,
 }
-# The Slurm Detail tables that lose one column on native metrics.
-COLUMN_ON_EXPORTER = {
+# The Slurm Detail tables with one column that only the Slurm snapshot or the
+# Slurm exporter feeds.
+SNAPSHOT_COLUMNS = {
     "Partitions": "CPU Load",
     "Top Users (by allocated CPUs)": "Mem Alloc (B)",
     "Top Accounts (by allocated CPUs)": "Mem Alloc (B)",
@@ -46,6 +57,45 @@ COLUMN_ON_EXPORTER = {
 JOB_PANELS = {
     "ParallelCluster.json": ["Jobs Running", "Jobs Pending", "Jobs Completed", "Jobs Failed", "Jobs Over Time"],
     "slurm-detail.json": ["Total Pending Now", "Total Running Now", "Failed (recent)", "Suspended"],
+}
+# The queries of those eight panels at v3.3 (b469c81): v3.4 changes only their
+# notes and descriptions.
+V33_TARGETS = {
+    "Partitions": [
+        ("A", 'sum by(partition) (slurm_partition_node_count{state!~"idle.*|down.*|drain.*|drng.*"})'
+              ' or sum by(partition) (slurm_partition_node_count) * 0'),
+        ("B", 'sum by(partition) (slurm_partition_node_count{state=~"idle.*"})'),
+        ("C", 'sum by(partition) (slurm_partition_node_count{state=~"down.*|drain.*|drng.*"})'),
+        ("D", "sum by(partition) (slurm_partition_alloc_cpus)"),
+        ("E", "slurm_partition_idle_cpus"),
+        ("F", "slurm_partition_cpu_load"),
+    ],
+    "Pending Jobs by Reason": [("A", "sum by(reason) (slurm_pending_reason_total)")],
+    "Top Pending Reasons (now)": [("A", "topk(10, sum by(reason) (slurm_pending_reason_total))")],
+    "Top Users (by allocated CPUs)": [
+        ("A", 'sum by(username) (slurm_user_cpu_alloc{state="RUNNING"})'),
+        ("B", 'sum by(username) (slurm_user_mem_alloc{state="RUNNING"})'),
+        ("C", 'sum by(username) (slurm_user_state_total{state="RUNNING"})'),
+        ("D", 'sum by(username) (slurm_user_state_total{state="PENDING"})'),
+    ],
+    "Top Accounts (by allocated CPUs)": [
+        ("A", 'sum by(account) (slurm_account_job_state_cpu_alloc{state="RUNNING"})'),
+        ("B", 'sum by(account) (slurm_account_job_state_mem_alloc{state="RUNNING"})'),
+        ("C", 'sum by(account) (slurm_account_job_state_total{state="RUNNING"})'),
+        ("D", 'sum by(account) (slurm_account_job_state_total{state="PENDING"})'),
+    ],
+    "Account Quota Utilization": [
+        ("A", "slurm_account_cpu_limit"),
+        ("B", 'sum by(account) (slurm_account_job_state_cpu_alloc{state="RUNNING"})'),
+        ("C", "slurm_account_mem_limit"),
+        ("D", 'sum by(account) (slurm_account_job_state_mem_alloc{state="RUNNING"})'),
+        ("E", "slurm_account_job_limit"),
+        ("F", 'sum by(account) (slurm_account_job_state_total{state=~"RUNNING|PENDING"})'),
+    ],
+    "Top RPC Message Types (avg time)": [("A", "topk(15, slurm_rpc_msg_type_avg_time)"),
+                                         ("B", "topk(15, slurm_rpc_msg_type_count)")],
+    "Top Users by RPC Count": [("A", "topk(15, slurm_rpc_user_count)"),
+                               ("B", "topk(15, slurm_rpc_user_total_time)")],
 }
 # With data, a table's empty cells would show defaults.noValue too: this
 # override keeps them empty, so the note shows only on an empty panel.
@@ -83,6 +133,27 @@ def panels_by_title(name):
             assert panel.get("title") not in found, panel.get("title")
             found[panel.get("title")] = panel
         return found
+
+
+def rule_groups(text):
+    """{group name: [record names in order]} of a rules file."""
+    groups, name = {}, None
+    for line in text.split("\n"):
+        m = GROUP_RE.match(line)
+        if m:
+            name = m.group(1)
+            groups[name] = []
+            continue
+        m = RECORD_RE.match(line)
+        if m:
+            groups[name].append(m.group(1))
+    return groups
+
+
+def scrape_settings(block):
+    """(scrape_interval, scrape_timeout) of a scrape job's text, None when unset."""
+    found = [r.search(block) for r in (INTERVAL_RE, TIMEOUT_RE)]
+    return tuple(m.group(1) if m else None for m in found)
 
 
 def set_slurm_scrape_jobs(config, snippet):
@@ -125,6 +196,60 @@ class ScrapeBlockTest(unittest.TestCase):
         text = q.without_comments(self.config)
         self.assertRegex(text, r"\nrule_files:\n(?:  - \S+\n)*  - /etc/prometheus/rules/pcs-compat\.yml\n"
                                r"(?:  - \S+\n)*\s*\nscrape_configs:\n")
+
+
+class ScrapeIntervalTest(unittest.TestCase):
+    """Every Slurm source refreshes once a minute (design D8, D10)."""
+
+    def test_native_jobs(self):
+        for name, text in (("prometheus-pcs.yml", q.read(PCS_CONFIG)),
+                           ("scrape-slurm-native.yml", "\n".join(snippet_lines(q.read(NATIVE))) + "\n")):
+            found = q.jobs(text)
+            for job in NATIVE_60S_JOBS:
+                with self.subTest(config=name, job=job):
+                    self.assertEqual(scrape_settings(found[job]), ("60s", None))
+            with self.subTest(config=name, job="slurm_openmetrics_jobs_users_accts"):
+                self.assertEqual(scrape_settings(found["slurm_openmetrics_jobs_users_accts"]), ("120s", "60s"))
+
+    def test_exporter_job(self):
+        for name, text in (("prometheus.yml", q.read(CONFIG)), ("scrape-slurm-exporter.yml", q.read(EXPORTER))):
+            with self.subTest(config=name):
+                self.assertEqual(scrape_settings(q.jobs(text)["slurm_exporter"]), ("60s", "30s"))
+
+
+class SnapshotRulesTest(unittest.TestCase):
+    """The Slurm snapshot's rules in pcs-compat.yml (design "Reference:
+    recording rules")."""
+
+    def setUp(self):
+        self.text = q.read(PCS_COMPAT)
+        self.exprs = q.rule_expressions(self.text)
+
+    def test_snapshot_series_are_read_from_the_monitoring_node(self):
+        count = 0
+        for expr in self.exprs:
+            for name, block in q.selectors(expr):
+                if name.startswith("slurm_snapshot_") or name.startswith("node_textfile_"):
+                    count += 1
+                    with self.subTest(selector=name + (block or "")):
+                        self.assertIsNotNone(block)
+                        self.assertIn(q.S, block)
+        self.assertGreater(count, 0)
+
+    def test_guards_are_read_as_rule_outputs(self):
+        count = 0
+        for expr in self.exprs:
+            for name, block in q.selectors(expr):
+                if name in GUARDS:
+                    count += 1
+                    with self.subTest(expr=expr):
+                        self.assertEqual(block, q.RULE_SELECTOR)
+        self.assertGreater(count, 0)
+
+    def test_guards_come_first(self):
+        groups = rule_groups(self.text)
+        self.assertEqual(groups["pcs_slurm_nodes"][:2], GUARDS)
+        self.assertNotIn("pcs_slurm_partitions", groups)
 
 
 class SetSlurmScrapeJobsTest(unittest.TestCase):
@@ -174,7 +299,7 @@ class SetSlurmScrapeJobsTest(unittest.TestCase):
 
 
 class DashboardNotesTest(unittest.TestCase):
-    """The Slurm panels say in place what each metrics source can't feed."""
+    """The Slurm panels say in place which source feeds them."""
 
     def setUp(self):
         self.detail = panels_by_title("slurm-detail.json")
@@ -184,23 +309,31 @@ class DashboardNotesTest(unittest.TestCase):
         self.assertIn("MinJobAge", self.detail["Failed (recent)"]["description"])
 
     def test_empty_panels_say_why(self):
-        for title, what in sorted(EMPTY_ON_NATIVE.items()):
+        for title, note in sorted(SNAPSHOT_PANELS.items()):
             with self.subTest(panel=title):
                 panel = self.detail[title]
-                note = panel["fieldConfig"]["defaults"]["noValue"]
-                self.assertIn("native Slurm metrics", note)
-                self.assertIn(what, note)
-                self.assertIn("Needs the Slurm exporter", panel["description"])
+                self.assertEqual(panel["fieldConfig"]["defaults"]["noValue"], note)
+                self.assertIn("Slurm snapshot", panel["description"])
+                self.assertNotIn("Needs the Slurm exporter", panel["description"])
                 self.assertEqual(panel["fieldConfig"]["overrides"], [KEEP_EMPTY_CELLS])
 
     def test_column_descriptions_name_their_column(self):
-        for title, column in sorted(COLUMN_ON_EXPORTER.items()):
+        for title, column in sorted(SNAPSHOT_COLUMNS.items()):
             with self.subTest(panel=title):
                 panel = self.detail[title]
-                self.assertIn("The %s column needs the Slurm exporter" % column, panel["description"])
+                self.assertIn("The %s column" % column, panel["description"])
+                self.assertIn("Slurm snapshot", panel["description"])
+                self.assertNotIn("column needs the Slurm exporter", panel["description"])
                 self.assertNotIn("noValue", panel["fieldConfig"]["defaults"])
                 organize = [t for t in panel["transformations"] if t["id"] == "organize"]
                 self.assertIn(column, organize[0]["options"]["renameByName"].values())
+
+    def test_queries_are_those_of_v3_3(self):
+        self.assertEqual(sorted(V33_TARGETS), sorted(set(SNAPSHOT_PANELS) | set(SNAPSHOT_COLUMNS)))
+        for title, targets in sorted(V33_TARGETS.items()):
+            with self.subTest(panel=title):
+                found = [(t["refId"], t["expr"]) for t in self.detail[title]["targets"]]
+                self.assertEqual(found, targets)
 
     def test_job_panels_need_native_metrics(self):
         for name, titles in sorted(JOB_PANELS.items()):
