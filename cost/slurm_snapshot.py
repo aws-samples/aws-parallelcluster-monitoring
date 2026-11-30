@@ -24,8 +24,8 @@ It then writes:
         the jobs document reduced to the jobs that hold resources. The cost
         collector reads it.
     /var/lib/prometheus/node-exporter/slurm_jobs.prom
-        the job-to-node mapping (slurm_job_node), as v3.3's
-        slurm-job-nodes.sh wrote it. Left as it is when squeue failed.
+        the job-to-node mapping (slurm_job_node), as v3.3's job-to-node
+        collector wrote it. Left as it is when squeue failed.
     /var/lib/prometheus/node-exporter/slurm_snapshot.prom
         each command's health and, with SLURM_METRICS_SOURCE=native, for the
         commands that succeeded: the node states, CPUs and CPU load per
@@ -113,7 +113,7 @@ CPU_STATES = ("allocated", "idle", "other", "total")     # sinfo's CPUS(A/I/O/T)
 
 # --- Series (design D5 and D7) -------------------------------------------------
 LABEL_MAX = 128
-JOBNAME_MAX = 50                          # v3.3's slurm-job-nodes.sh cut job names to 50 characters
+JOBNAME_MAX = 50                          # v3.3's job-to-node collector cut job names to 50 characters
 RPC_USER_CAP = 100
 USER_CAP = 500
 ACCOUNT_CAP = 500
@@ -1128,10 +1128,10 @@ def node_addresses(records):
 
 
 def render_job_nodes(jobs, addresses):
-    """slurm_jobs.prom as v3.3's slurm-job-nodes.sh wrote it: its HELP and TYPE
-    lines, and one slurm_job_node series per job and node, with the labels
-    jobid, nodename, node_addr, user, jobname and state in that order. Jobs
-    without nodes are left out. Unlike v3.3, label values are escaped."""
+    """slurm_jobs.prom as v3.3's job-to-node collector wrote it: its HELP and
+    TYPE lines, and one slurm_job_node series per job and node, with the
+    labels jobid, nodename, node_addr, user, jobname and state in that order.
+    Jobs without nodes are left out. Unlike v3.3, label values are escaped."""
     out = [JOBS_HEADER]
     for job in jobs:
         if not isinstance(job, dict):

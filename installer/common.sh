@@ -661,21 +661,21 @@ install_slurm_snapshot() {
 
 # ---------------------------------------------------------------------------
 # Remove v3.3's job-to-node collector, which the Slurm snapshot replaces:
-# stop slurm-job-nodes.timer and its service, and delete the two units and
-# /usr/local/bin/slurm-job-nodes.sh. slurm_jobs.prom stays, and the snapshot
-# overwrites it. Does nothing when none of them is there.
+# stop its timer and service, and delete the two units and its script in
+# /usr/local/bin. slurm_jobs.prom stays, and the snapshot overwrites it.
+# Does nothing when none of them is there.
 # ---------------------------------------------------------------------------
 remove_legacy_job_node_collector() {
-    local path removed=()
-    for path in /etc/systemd/system/slurm-job-nodes.timer /etc/systemd/system/slurm-job-nodes.service \
-        /usr/local/bin/slurm-job-nodes.sh; do
+    local name=slurm-job-nodes path removed=()
+    for path in "/etc/systemd/system/${name}.timer" "/etc/systemd/system/${name}.service" \
+        "/usr/local/bin/${name}.sh"; do
         if [[ -e "${path}" ]]; then
             removed+=("${path}")
         fi
     done
     [[ ${#removed[@]} -gt 0 ]] || return 0
-    systemctl disable --now slurm-job-nodes.timer || true
-    systemctl stop slurm-job-nodes.service || true
+    systemctl disable --now "${name}.timer" || true
+    systemctl stop "${name}.service" || true
     rm -f "${removed[@]}"
     systemctl daemon-reload
     log "Removed v3.3's job-to-node collector, which the Slurm snapshot replaces: ${removed[*]}"

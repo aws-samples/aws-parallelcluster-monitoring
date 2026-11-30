@@ -1,6 +1,6 @@
 """The Slurm snapshot, part 2: the series of slurm_snapshot.prom (design D5,
 D6, D7 and "Reference: slurm_snapshot.prom") and slurm_jobs.prom, the
-job-to-node mapping that v3.3's slurm-job-nodes.sh wrote."""
+job-to-node mapping that v3.3's job-to-node collector wrote."""
 import copy
 import json
 import random
@@ -438,7 +438,7 @@ class JobNodesTest(unittest.TestCase):
         return ss.render_job_nodes(jobs, addresses)
 
     def test_v3_3_output(self):
-        """The text that v3.3's custom-metrics/slurm-job-nodes.sh wrote for
+        """The text that v3.3's job-to-node collector (a bash script) wrote for
         jobs-v0.0.44.json on nodes-v0.0.44.json: squeue's %A, %N (expanded),
         sinfo's %o, %u, %j without double quotes and cut to 50, and %T."""
         text = self.render(stub_slurm.load("jobs-v0.0.44.json")["jobs"])
