@@ -1,7 +1,7 @@
-# Slurm metrics on ParallelCluster
+# Slurm metrics on ParallelCluster and AWS PCS
 
-On an AWS ParallelCluster head node, the Slurm dashboards get their data from
-one of two sources:
+On an AWS ParallelCluster head node or an AWS PCS login node, the Slurm
+dashboards get their data from these sources:
 
 - **Slurm's native metrics.** slurmctld serves them itself, over HTTP, when
   `MetricsType=metrics/openmetrics` is set (Slurm 25.11 and later). On
@@ -11,18 +11,27 @@ one of two sources:
   slurmctld.
 - **The Slurm exporter**,
   [rivosinc/prometheus-slurm-exporter](https://github.com/rivosinc/prometheus-slurm-exporter)
-  1.8.0. It runs on the head node as `slurm_exporter.service`, on
-  127.0.0.1:9092, and reads `sinfo`, `squeue` and `sdiag`. On 2026-04-30 a
-  maintainer wrote that it's probably time to sunset the project, and that
-  slurmctld's native metrics should be the preferred method
+  1.8.0, on ParallelCluster only. It runs on the head node as
+  `slurm_exporter.service`, on 127.0.0.1:9092, and reads `sinfo`, `squeue`
+  and `sdiag`. On 2026-04-30 a maintainer wrote that it's probably time to
+  sunset the project, and that slurmctld's native metrics should be the
+  preferred method
   ([rivosinc/prometheus-slurm-exporter#132](https://github.com/rivosinc/prometheus-slurm-exporter/issues/132)).
+- **The Slurm snapshot**, on every head and login node. Once a minute,
+  `slurm-snapshot` runs `scontrol show nodes`, `squeue` and `sdiag`, and
+  writes what native metrics lack: pending jobs per reason, RPC statistics,
+  CPU load per partition, memory per user and per account, and each node's
+  state as `sinfo` shows it. It also writes the job-to-node mapping and the
+  Slurm data of the cost collector. See [The Slurm snapshot](#the-slurm-snapshot).
 
-The installer uses native metrics when slurmctld serves them, and the Slurm
-exporter otherwise. A head node uses one source at a time: on the native path
-the exporter isn't installed.
+On ParallelCluster, the installer uses native metrics when slurmctld serves
+them, and the Slurm exporter otherwise. A head node uses one of the two at a
+time: on the native path the exporter isn't installed. AWS PCS always uses
+native metrics.
 
-Native metrics fix the job panels, which read 0 with the exporter, but have
-no data for some panels that the exporter feeds. See
+Native metrics fix the job panels, which read 0 with the exporter. The
+panels they can't feed get their data from the Slurm snapshot, on AWS PCS
+and on ParallelCluster with native metrics. See
 [What changes on the native path](#what-changes-on-the-native-path).
 
 - [Requirements](#requirements)
@@ -30,6 +39,7 @@ no data for some panels that the exporter feeds. See
 - [How the installer chooses](#how-the-installer-chooses)
 - [Check which source a head node uses](#check-which-source-a-head-node-uses)
 - [Switch back to the Slurm exporter](#switch-back-to-the-slurm-exporter)
+- [The Slurm snapshot](#the-slurm-snapshot)
 - [What changes on the native path](#what-changes-on-the-native-path)
 - [Security](#security)
 - [Cost](#cost)
@@ -94,8 +104,8 @@ On a running cluster:
 
    For 5 minutes after the switch, Prometheus still returns the last samples
    of the `slurm_exporter` scrape job: Total Nodes and the other node and
-   CPU counts read double, and the panels that native metrics can't feed
-   show the exporter's last values.
+   CPU counts read double, and the pending-reason, RPC, CPU Load and memory
+   panels can show the exporter's last values next to the snapshot's.
 
 ## How the installer chooses
 
@@ -120,6 +130,11 @@ slurm.conf.
 - **Slurm exporter:** the installer writes the `slurm_exporter` scrape job
   and installs the exporter, as in earlier releases, with the SHA-256 check
   of its release tarball.
+
+The installer also writes the source into
+`/etc/aws-parallelcluster-monitoring/slurm-snapshot.env`
+(`SLURM_METRICS_SOURCE=native` or `exporter`), and the Slurm snapshot
+applies it at its next run, within a minute.
 
 The Slurm scrape jobs sit between the lines `  # BEGIN slurm_metrics` and
 `  # END slurm_metrics` of
@@ -176,12 +191,242 @@ The installer installs the Slurm exporter again.
 Until the re-run, the head node keeps its native scrape jobs, and they get no
 data. Without `MetricsType`, slurmctld still answers every endpoint with HTTP
 200 and an empty body, so Prometheus marks the targets up, stores no samples,
-and the Slurm panels read 0 or show no data.
+and the Slurm panels that native metrics feed read 0 or show no data.
 `scrape_samples_scraped{job=~"slurm_openmetrics.*", job!="slurm_openmetrics_jobs_users_accts"} == 0`
 shows this state. It leaves out the job `slurm_openmetrics_jobs_users_accts`,
-whose endpoint is also empty when the cluster has no jobs.
+whose endpoint is also empty when the cluster has no jobs. The Slurm
+snapshot keeps feeding its panels until the re-run.
 
 To keep the Slurm exporter on a cluster, don't set `MetricsType`.
+
+## The Slurm snapshot
+
+### What runs, and where
+
+`slurm-snapshot.timer` runs `/usr/local/bin/slurm-snapshot` (the source is
+`cost/slurm_snapshot.py`) as root, as a oneshot service, every 60 s and
+30 s after boot. It runs on every ParallelCluster head node and every AWS
+PCS login node that runs the monitoring stack, and it is the only part of
+the stack that runs Slurm commands.
+
+Each run finds the Slurm client: `/opt/slurm/bin` on ParallelCluster. On AWS
+PCS, it tries the symlink `/etc/aws/pcs/scheduler/slurm`, then the tree of
+the cluster's Slurm version, which the cost collector caches, then the only
+tree under `/opt/aws/pcs/scheduler`. On both platforms, `PATH` comes last.
+The directory needs executable `squeue` and `scontrol`. To use another
+directory, set `SLURM_SNAPSHOT_BIN_DIR` in a drop-in of
+`slurm-snapshot.service`.
+
+Then it runs each of these once, in this order, with a 30 s timeout:
+
+1. `scontrol show nodes --json`, the node query. `sinfo` never runs;
+2. `squeue --json`, with `SLURM_BITSTR_LEN=0`, so that a pending job array
+   lists every task;
+3. `sdiag --json`, only on AWS PCS and on ParallelCluster with native
+   metrics. On a head node with the Slurm exporter, the exporter runs its
+   own `sdiag`, and the snapshot skips it.
+
+A failed command fails only its own data. The other commands still run.
+
+The installer writes the configuration to
+`/etc/aws-parallelcluster-monitoring/slurm-snapshot.env` (0644):
+`PLATFORM` (`parallelcluster` or `pcs`) and `SLURM_METRICS_SOURCE`, which is
+`native` on AWS PCS and the source that the installer chose on
+ParallelCluster.
+
+### Files
+
+| File | Owner and mode | What it holds |
+|---|---|---|
+| `/var/lib/aws-parallelcluster-monitoring/slurm-snapshot/` | root:root 0700 | The directory of `snapshot.json` and of the run lock, `.lock`. |
+| `/var/lib/aws-parallelcluster-monitoring/slurm-snapshot/snapshot.json` | root:root 0600 | When the run started, the Slurm client it used, each command's result code, message and duration, the document that `scontrol show nodes --json` printed, and the document that `squeue --json` printed, reduced to the jobs that hold resources (RUNNING, CONFIGURING or COMPLETING). The cost collector reads it. `sdiag`'s output isn't stored. |
+| `/var/lib/prometheus/node-exporter/slurm_jobs.prom` | root:root 0644 | The job-to-node mapping, `slurm_job_node{jobid,nodename,node_addr,user,jobname,state} 1`, with the series and labels of v3.3. The Compute Node List's Job ID and Job Name columns read it. Left as it is when `squeue` fails. |
+| `/var/lib/prometheus/node-exporter/slurm_snapshot.prom` | root:root 0644 | The `slurm_snapshot_*` series below. |
+
+Each file is written under a temporary name in the same directory, which
+doesn't end in `.prom`, then fsynced and renamed, so a reader sees one whole
+run or the previous one. The textfile directory stays root:root 0755, and the
+program refuses to write, with exit status 2, when either directory isn't
+owned by root or is writable by group or others.
+
+### Series
+
+Every family is a gauge. A family without a series is left out, with its
+HELP and TYPE lines, and the families of a command that failed are absent
+rather than 0.
+
+| Family | Labels | From | Written |
+|---|---|---|---|
+| `slurm_snapshot_command_ok` | `command` | each command | always: 1 when the command succeeded, 0 when it failed |
+| `slurm_snapshot_command_duration_seconds` | `command` | each command | always, for the commands that ran: their wall time |
+| `slurm_snapshot_nodes` | `state` | `scontrol` | native: the nodes in at least one partition, each once, by `sinfo` state |
+| `slurm_snapshot_partition_nodes` | `partition`, `state` | `scontrol` | native: the nodes of each partition by state |
+| `slurm_snapshot_partition_node_cpus` | `partition`, `state` | `scontrol` | native: the CPUs of those nodes |
+| `slurm_snapshot_partition_cpus` | `partition`, `state` (`allocated`, `idle`, `other`, `total`) | `scontrol` | native: `sinfo`'s CPUS(A/I/O/T) per partition |
+| `slurm_snapshot_partition_cpu_load` | `partition` | `scontrol` | native: the sum of the nodes' CPU load |
+| `slurm_snapshot_pending_jobs` | `reason` | `squeue` | native: pending jobs per pending reason; each task of a pending job array counts |
+| `slurm_snapshot_user_memory_bytes` | `username` | `squeue` | native: the memory of the user's RUNNING jobs |
+| `slurm_snapshot_account_memory_bytes` | `account` (none for jobs without an account) | `squeue` | native: the same per account |
+| `slurm_snapshot_rpc_type_count`, `slurm_snapshot_rpc_type_avg_time_microseconds`, `slurm_snapshot_rpc_type_total_time_microseconds` | `type` | `sdiag` | native: `sdiag`'s RPC statistics by message type |
+| `slurm_snapshot_rpc_user_count`, `slurm_snapshot_rpc_user_total_time_microseconds` | `user` | `sdiag` | native: `sdiag`'s RPC statistics by user |
+
+"Native" means `SLURM_METRICS_SOURCE=native`: AWS PCS, and ParallelCluster
+with native metrics. On a head node with the Slurm exporter, the snapshot
+writes only the two `slurm_snapshot_command_*` families.
+
+A job's memory is the `mem` of its allocated TRES, or of its requested TRES
+when the allocated TRES have none, as under `CR_CPU`, where Slurm doesn't
+schedule memory. K, M, G, T and P are powers of 1024, and a bare number is
+megabytes.
+
+The series stay bounded on large clusters:
+- no series per node or per job: nodes are summed by partition and state;
+- one series per pending reason that has pending jobs. The reason is
+  Slurm's fixed set, so node lists never become labels;
+- per user with RPCs, at most 100 label values: the 99 users with the most
+  RPCs, and the rest summed into `user="(other)"`;
+- per user and per account with running jobs, at most 500 label values
+  each: the 499 largest, and the rest summed into `(other)`;
+- label values are cut to 128 characters and escaped.
+
+With 20 partitions and 500 users, that is about 1,500 series. For comparison,
+`/metrics/jobs-users-accts` serves 29 series per user and per account.
+
+### Which panels it feeds
+
+On AWS PCS and on ParallelCluster with native metrics, the recording rules
+in [`prometheus/rules/pcs-compat.yml`](../prometheus/rules/pcs-compat.yml)
+record the names that the dashboards query from the snapshot's series:
+
+| Panels | Recorded series |
+|---|---|
+| Slurm Detail **Pending Jobs by Reason** and **Top Pending Reasons (now)** | `slurm_pending_reason_total` |
+| Slurm Detail **Top RPC Message Types (avg time)** | `slurm_rpc_msg_type_avg_time`, `slurm_rpc_msg_type_count`, `slurm_rpc_msg_type_total_time` |
+| Slurm Detail **Top Users by RPC Count** | `slurm_rpc_user_count`, `slurm_rpc_user_total_time` |
+| The **CPU Load** column of Slurm Detail **Partitions** | `slurm_partition_cpu_load` |
+| The memory columns of Slurm Detail **Top Users** and **Top Accounts** (Mem Alloc (B)) and **Account Quota Utilization** (Mem Used (B)) | `slurm_user_mem_alloc`, `slurm_account_job_state_mem_alloc`, with `state="RUNNING"` |
+| Total Nodes, Nodes Allocated, Nodes Idle, Nodes Down/Drain, Node States, CPUs Allocated, CPUs Idle, CPU Allocation, Idle node-hours and Idle CPU-hours (last 24h), and the node and CPU columns of Partitions and Top partitions | `slurm_node_count_per_state`, `slurm_partition_node_count`, `slurm_cpus_per_state`, `slurm_partition_alloc_cpus`, `slurm_partition_idle_cpus` |
+
+The rules read the `slurm_snapshot_*` series only from the monitoring node's
+own node_exporter (job `ec2_instances` on ParallelCluster, `login_node` on
+AWS PCS, with `instance_name="HeadNode"`), and only while
+`slurm_snapshot.prom` was written in the last 150 s, by its
+`node_textfile_mtime_seconds`. The node-state rules also need node data,
+which the snapshot lacks when its last `scontrol` failed. No dashboard query
+changed.
+
+On ParallelCluster head nodes with the Slurm exporter, the exporter feeds
+these panels, as before, and these rules record nothing from the snapshot.
+
+On both paths, the snapshot writes the job-to-node mapping
+(`slurm_jobs.prom`) and the cost collector's `snapshot.json`.
+
+### Node states
+
+The snapshot gives each node the state that `sinfo` prints for it (`%t`,
+Slurm's compact state, such as `idle`, `mix`, `drng`, `idle~` or `drain*`),
+computed from the node's state flags in the JSON. The CPUs are `sinfo`'s
+CPUS(A/I/O/T): allocated is the node's allocated CPUs, and its free CPUs
+count as other when the node is drained, draining or down, and as idle
+otherwise. The `idle~` CPUs are the CPUs of the `idle~` nodes.
+
+- The seven states of v3.2's rules, `idle`, `idle~`, `alloc`, `mix`, `drng`,
+  `down` and `drain`, are always present, with 0 when no node has them.
+  Other compact states, such as `down~`, `drain~`, `drain*` or `comp`, have
+  a series when a node has them. The dashboards' regexes already classify
+  them, as they do with the Slurm exporter.
+- Total Nodes and the other cluster-wide counts count each node once, also
+  when it belongs to several partitions. Each partition counts it too.
+- Nodes without a partition, such as AWS PCS login nodes, and nodes in the
+  FUTURE state are left out, as `sinfo` leaves them out by default.
+- The series have no `job`, `instance` or `slurm_endpoint` label.
+
+While the snapshot is unavailable, the rules fall back to v3.2's rules on
+Slurm's per-partition counts, and the approximations under
+[Panels](#panels) apply. The snapshot is unavailable when no
+`slurm_snapshot.prom` was written in the last 150 s, or when its last
+`scontrol` failed. The panels keep data rather than going empty. At every
+rule evaluation exactly one of the two sources records, so a switch between
+them neither double counts nor leaves a gap.
+
+### How often the stack queries Slurm
+
+Calls per minute on one monitoring node:
+
+| Path | Release | `squeue` | Node query (`sinfo`, or `scontrol show nodes`) | `sdiag` | Native endpoints |
+|---|---|---|---|---|---|
+| AWS PCS, and ParallelCluster with native metrics | v3.3 | 3: job-to-node 2, cost 1 | 3: job-to-node `sinfo` 2, cost `scontrol` 1 | 0 | nodes 2, partitions 2, jobs 2, scheduler 2, users-accts 0.5 |
+| same | v3.4 | 1: snapshot | 1: snapshot `scontrol`; `sinfo` 0 | 1: snapshot | nodes 1, partitions 1, jobs 1, scheduler 1, users-accts 0.5 |
+| ParallelCluster with the Slurm exporter | v3.3 | 5: job-to-node 2, cost 1, exporter 2 | 5: job-to-node `sinfo` 2, exporter `sinfo` 2, cost `scontrol` 1 | 2: exporter | none |
+| same | v3.4 | 2: snapshot 1, exporter 1 | 2: snapshot `scontrol` 1, exporter `sinfo` 1 | 1: exporter | none |
+
+v3.3's job-to-node collector also ran one client-side
+`scontrol show hostnames` per job with nodes, every 30 s. That call doesn't
+contact slurmctld, and v3.4 doesn't run it.
+
+What the calls cost slurmctld, from the Slurm 25.11.8 source:
+- `squeue` sends REQUEST_JOB_INFO and packs every job under the job read
+  lock.
+- `sinfo` and `scontrol show nodes` send REQUEST_NODE_INFO, which takes the
+  node write lock and recomputes node allocation, then packs every node.
+  `sinfo` also sends REQUEST_PARTITION_INFO.
+- `sdiag` sends REQUEST_STATS_INFO, which takes no lock.
+- `/metrics/nodes` takes the node write lock with the same recompute, and
+  `/metrics/partitions` the job read, node write and partition read locks
+  together. `/metrics/jobs` and `/metrics/jobs-users-accts` take the job
+  read lock, and `/metrics/scheduler` none. The endpoints don't pack the
+  tables, so a scrape costs less than a `squeue` or `sinfo`.
+
+On a head node with the Slurm exporter, `squeue` and the node query run
+twice a minute: once for the snapshot and once for the exporter. The
+exporter fetches fresh data on a scrape when its cache is older than 10 s,
+and runs `sdiag` on every scrape, so with Prometheus's 60 s scrapes it runs
+each once a minute. Native metrics remove the exporter and its calls.
+
+### Troubleshooting
+
+```bash
+systemctl status slurm-snapshot.timer slurm-snapshot.service
+sudo journalctl -u slurm-snapshot --since "-15min"
+sudo jq .commands /var/lib/aws-parallelcluster-monitoring/slurm-snapshot/snapshot.json
+```
+
+Each run logs one line such as
+`run done: scontrol ok in 0.214 s, squeue ok in 0.402 s, sdiag ok in 0.031 s; 7 nodes, 8 jobs`,
+and one WARNING per failed command, such as
+`squeue failed: SlurmCommandFailed: …`.
+
+In Prometheus, `slurm_snapshot_command_ok == 0` shows the commands that
+failed in the last run, and
+`time() - node_textfile_mtime_seconds{file=~".*/slurm_snapshot\\.prom"}`
+the age of the file.
+
+`.commands` in `snapshot.json` holds each command's `argv`, `code`, `message`
+and `seconds`. `code` is `null` when the command succeeded, or one of:
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `SlurmNotFound` | No directory with executable `squeue` and `scontrol`, or the command can't be run. | On ParallelCluster, check `/opt/slurm/bin`. On AWS PCS, check the `/etc/aws/pcs/scheduler/slurm` symlink. |
+| `Timeout` | The command didn't finish in 30 s and was killed. | Check slurmctld's load and responsiveness. |
+| `SlurmCommandFailed` | A non-zero exit, or errors in the JSON. | Run the command in `argv` as root and check that slurmctld answers. |
+| `SlurmJsonInvalid` | The output wasn't the JSON object that the snapshot expects. | Report it with your Slurm version. |
+
+The program exits with 0 when it wrote its files, failed commands included,
+or when another run holds the lock; with 1 when a file couldn't be written;
+and with 2 when the configuration or a directory is invalid, with an ERROR
+line that says why. Re-running the installer restores the env file and the
+directories' owners and modes.
+
+A dry run runs the commands and prints both textfiles. It takes no lock and
+writes nothing:
+
+```bash
+sudo bash -c 'set -a; . /etc/aws-parallelcluster-monitoring/slurm-snapshot.env;
+  exec /usr/local/bin/slurm-snapshot --dry-run'
+```
+
+For DEBUG logging, add `Environment=SLURM_SNAPSHOT_DEBUG=1` in a drop-in of
+`slurm-snapshot.service`.
 
 ## What changes on the native path
 
@@ -193,7 +438,7 @@ To keep the Slurm exporter on a cluster, don't set `MetricsType`.
   `localhost:6820`, each with the label `slurm_endpoint`:
   `slurm_openmetrics` (`/metrics/nodes`), `slurm_openmetrics_jobs`,
   `slurm_openmetrics_partitions` and `slurm_openmetrics_scheduler`, every
-  30 s, and `slurm_openmetrics_jobs_users_accts`, every 120 s. Series of the
+  60 s, and `slurm_openmetrics_jobs_users_accts`, every 120 s. Series of the
   job `slurm_exporter` stop.
 - The `partition` label holds the partition's name, such as `cpu`. In its
   node and CPU series, the Slurm exporter marks the default partition with
@@ -208,16 +453,21 @@ To keep the Slurm exporter on a cluster, don't set `MetricsType`.
 The recording rules in
 [`prometheus/rules/pcs-compat.yml`](../prometheus/rules/pcs-compat.yml),
 which AWS PCS uses too, record the Slurm exporter's names that the dashboards
-query. Custom dashboards and alerts on other exporter names must move to the
-native names. The table lists every name the Slurm exporter exported in the
-validation, and the native series that replaces it. The equivalences were
-checked on the same cluster, at the same moment, with both sources.
+query, from the native series and from the Slurm snapshot. Custom dashboards
+and alerts on other exporter names must move to the native names. The table
+lists every name the Slurm exporter exported in the validation, and the
+series that replaces it. The equivalences were checked on the same cluster,
+at the same moment, with both sources.
 
 | Slurm exporter | Native path |
 |---|---|
-| `slurm_node_count_per_state`, `slurm_partition_node_count` | Recorded by the rules, with the states `idle`, `idle~`, `alloc`, `mix`, `drng`, `down` and `drain` |
-| `slurm_cpus_per_state` | Recorded by the rules, with the states `idle`, `alloc` and `idle~`. `idle` and `alloc` are the free and allocated CPUs of all nodes; the Slurm exporter files each node's CPUs under the node's state |
-| `slurm_partition_alloc_cpus`, `slurm_partition_idle_cpus` | Recorded by the rules |
+| `slurm_node_count_per_state`, `slurm_partition_node_count` | Recorded by the rules: from the Slurm snapshot, with each node's `sinfo` state, while it is available; otherwise from Slurm's per-partition counts, with the states `idle`, `idle~`, `alloc`, `mix`, `drng`, `down` and `drain` |
+| `slurm_cpus_per_state` | Recorded by the rules, with the states `idle`, `alloc` and `idle~`: from the Slurm snapshot while it is available, otherwise from Slurm's per-partition counts. `idle` and `alloc` are the free and allocated CPUs of all nodes; the Slurm exporter files each node's CPUs under the node's state |
+| `slurm_partition_alloc_cpus`, `slurm_partition_idle_cpus` | Recorded by the rules: from the Slurm snapshot while it is available, otherwise from Slurm's per-partition counts |
+| `slurm_pending_reason_total` | Recorded by the rules from the Slurm snapshot |
+| `slurm_rpc_msg_type_avg_time`, `slurm_rpc_msg_type_count`, `slurm_rpc_msg_type_total_time`, `slurm_rpc_user_count`, `slurm_rpc_user_total_time` | Recorded by the rules from the Slurm snapshot, with times in microseconds, as `sdiag` shows them |
+| `slurm_partition_cpu_load` | Recorded by the rules from the Slurm snapshot |
+| `slurm_user_mem_alloc`, `slurm_account_job_state_mem_alloc` | Recorded by the rules from the Slurm snapshot, with `state="RUNNING"`, in bytes (powers of 1024). The Slurm exporter multiplies megabytes by 10^6 |
 | `slurm_backfill_cycle_counter`, `slurm_backfill_last_depth`, `slurm_daemon_thread_count`, `slurm_dbd_agent_queue_size` | Recorded by the rules, from `slurm_bf_cycle_cnt`, `slurm_bf_last_depth`, `slurm_server_thread_cnt` and `slurm_slurmdbd_queue_size` |
 | `slurm_user_state_total`, `slurm_user_cpu_alloc`, `slurm_account_job_state_total`, `slurm_account_job_state_cpu_alloc` | Recorded by the rules, with the job states `RUNNING` and `PENDING`, and `RUNNING` only for the CPUs |
 | `slurm_partition_total_cpus` | `slurm_partition_cpus` |
@@ -226,7 +476,7 @@ checked on the same cluster, at the same moment, with both sources.
 | `slurm_mem_real`, `slurm_mem_free`, `slurm_mem_alloc` | `sum(slurm_node_memory_bytes)`, `sum(slurm_node_memory_free_bytes)`, `sum(slurm_node_memory_alloc_bytes)`. Slurm 25.11 reports megabytes in these series, despite the `_bytes` suffix |
 | `slurm_backfill_cycle_count` (the total time of the backfill cycles, in µs), `slurm_backfill_last_depth_try_sched` | `slurm_bf_cycle_tot`, `slurm_bf_last_depth_try` |
 | `slurm_partition_job_state_total{partition, state}` | One series per state, such as `slurm_partition_jobs_running{partition}` and `slurm_partition_jobs_pending{partition}` |
-| `slurm_pending_reason_total`, `slurm_rpc_msg_type_avg_time`, `slurm_rpc_msg_type_count`, `slurm_rpc_msg_type_total_time`, `slurm_rpc_user_count`, `slurm_rpc_user_total_time`, `slurm_cpu_load`, `slurm_partition_cpu_load`, `slurm_user_mem_alloc`, `slurm_account_job_state_mem_alloc`, `slurm_backfill_job_count`, `slurm_partition_weight`, `slurm_feature_cpu_alloc`, `slurm_feature_mem_alloc`, `slurm_feature_total` | No equivalent |
+| `slurm_cpu_load`, `slurm_backfill_job_count`, `slurm_partition_weight`, `slurm_feature_cpu_alloc`, `slurm_feature_mem_alloc`, `slurm_feature_total` | No equivalent |
 | `slurm_diag_scrape_duration`, `slurm_job_scrape_duration`, `slurm_node_scrape_duration`, `slurm_diag_scrape_error`, `slurm_node_scrape_error` | `scrape_duration_seconds` and `up` of the jobs `slurm_openmetrics.*` |
 
 The native endpoints serve 252 metric names in Slurm 25.11.8, all gauges. See
@@ -241,19 +491,24 @@ These panels read 0 with the Slurm exporter and show data on the native path:
 - Slurm Detail: **Total Pending Now**, **Total Running Now**,
   **Failed (recent)** and **Suspended**.
 
-These have no data on the native path, as on AWS PCS:
+Native metrics have no data for these, and the Slurm snapshot fills them
+on the native path and on AWS PCS (see
+[Which panels it feeds](#which-panels-it-feeds)):
 
-- Slurm Detail **Pending Jobs by Reason** and **Top Pending Reasons (now)**:
-  native metrics have no pending reasons;
+- Slurm Detail **Pending Jobs by Reason** and **Top Pending Reasons (now)**,
+  which count each task of a pending job array, as `squeue -r` does. They
+  read "No pending jobs" when nothing is pending;
 - Slurm Detail **Top RPC Message Types (avg time)** and **Top Users by RPC
-  Count**: native metrics have no RPC statistics;
-- the **CPU Load** column of the Slurm Detail **Partitions** table;
+  Count**, with `sdiag`'s statistics since its last reset;
+- the **CPU Load** column of the Slurm Detail **Partitions** table, the sum
+  of the CPU load of the partition's nodes;
 - the memory columns of the Slurm Detail **Top Users** and **Top Accounts**
-  tables (Mem Alloc (B)) and of **Account Quota Utilization** (Mem Used (B)).
+  tables (Mem Alloc (B)) and of **Account Quota Utilization** (Mem Used
+  (B)): the memory of the jobs that `squeue` shows as RUNNING.
 
-When the four panels are empty, they say why. The descriptions of the four
-tables name their empty column. The Job ID and Job Name columns of Compute
-Node List come from the `slurm-job-nodes` collector, on both paths.
+The descriptions of these panels say where their data comes from. The Job ID
+and Job Name columns of Compute Node List come from the Slurm snapshot's
+`slurm_jobs.prom`, on both paths.
 
 Other differences:
 
@@ -264,16 +519,21 @@ Other differences:
 - **Jobs waiting for their nodes.** A job whose nodes are still starting,
   such as a job on a ParallelCluster dynamic node that is powering up,
   counts as running in Jobs Running, Total Running Now, Jobs Over Time, Top
-  Users and Top Accounts. `squeue` shows it as CONFIGURING.
+  Users and Top Accounts. `squeue` shows it as CONFIGURING. The memory
+  columns of Top Users and Top Accounts count only RUNNING jobs, so such a
+  job shows in Jobs Running before its memory shows.
 - **Suspended jobs.** Their CPUs count as allocated in Top users (CPUs
   allocated) on Cluster Summary, and in Top Users, Top Accounts and Account
   Quota Utilization on Slurm Detail.
 - **Controller Threads** reads 0 on an idle controller. With the Slurm
   exporter it reads 1, because the exporter's own sdiag request counts as a
   thread.
-- **Node states.** Slurm counts nodes per partition and per state flag, not
-  per node, so the rules derive the states that `sinfo` shows. These cases
-  stay approximate:
+- **Node states.** While the Slurm snapshot is available, each node counts
+  in the state that `sinfo` shows for it, and the CPUs are `sinfo`'s (see
+  [Node states](#node-states)). While it is unavailable, Slurm's native
+  series count nodes per partition and per state flag, not per node, so the
+  rules derive the states that `sinfo` shows, and these cases stay
+  approximate:
   - a drained node that is also down, in a partition with idle nodes,
     makes Nodes Idle read one low and Nodes Down/Drain one high;
   - a powered-down node that is also down or drained (`down~`, `drain~`), in
@@ -285,9 +545,12 @@ Other differences:
     out, are estimated from each partition's CPUs per node, which is exact
     when all nodes of a partition have the same CPU count;
   - CPUs Idle also counts the free CPUs of drained, draining and down nodes,
-    which `sinfo` counts as other.
+    which `sinfo` counts as other;
+  - a node in several partitions counts once per partition in Total Nodes.
 
 ## Security
+
+### Native metrics
 
 - **No authentication.** Any local user on the head node, and any process
   on any node of the cluster, can read the metrics: in tests, root, the
@@ -302,6 +565,50 @@ Other differences:
 - `PrivateData` closes the endpoints to every user (HTTP 401). The installer
   then uses the Slurm exporter.
 
+### The Slurm snapshot
+
+The snapshot adds no listener. Its series reach the same audiences as the
+per-user cost figures and the job-to-node mapping:
+
+- **Who can read them:**
+  - every host that can reach the monitoring node's port 9100, where
+    node_exporter serves `slurm_snapshot.prom` and `slurm_jobs.prom` on all
+    interfaces without authentication. On ParallelCluster, the head node's
+    security group admits all traffic from the compute nodes, so any Slurm
+    job can read the series with `curl http://<head node>:9100/metrics`. On
+    AWS PCS, the login node's security groups decide;
+  - every local user of the monitoring node, through Prometheus on
+    loopback, which has no authentication;
+  - anyone with an SSM port-forwarding session to the node, through nginx's
+    `/prometheus/`;
+  - in Grafana, every user who can open Slurm Detail or use Explore.
+- **What they show:** pending jobs per reason; the memory of running jobs
+  per user and per account; RPC counts and times per user and per message
+  type; node states, CPUs and CPU load per partition. `slurm_jobs.prom` has
+  each job's ID, user, name, state and nodes, as in v3.3. Cluster users
+  already see this through `squeue`, `sinfo` and `sdiag`, unless
+  `PrivateData` restricts them.
+- **`PrivateData` doesn't apply to these series**, because the snapshot runs
+  as root. This matches the cost figures and the job-to-node mapping. Slurm
+  doesn't restrict `sdiag` to administrators.
+- **The raw documents stay root-only.** `snapshot.json` holds each running
+  job's command, working directory and output paths, which `PrivateData`
+  can hide from other users. It is 0600, in a 0700 directory, and only the
+  cost collector, as root, reads it.
+- **Only root can change the series:** it alone can write to the textfile
+  directory (root:root 0755). The rules read the snapshot's series only from
+  the monitoring node's own node_exporter, so an exporter run by a Slurm job
+  can't change a panel through them. The Pushgateway drop rule is unchanged.
+- **No new IAM permission, credential or secret.** The snapshot uses the
+  Slurm client on the node and the cluster's own Slurm authentication.
+
+To keep these series off the network, node_exporter would have to listen on
+127.0.0.1 only: on AWS PCS login nodes, where Prometheus scrapes it at
+`localhost:9100`; on ParallelCluster, with a static localhost scrape of the
+head node in place of its `ec2_instances` target. That changes how
+Prometheus scrapes the head node, so it isn't part of this release, and it
+is a possible follow-up.
+
 ## Cost
 
 Measured on a 5-node cluster with ParallelCluster 3.16.3:
@@ -310,12 +617,24 @@ Measured on a 5-node cluster with ParallelCluster 3.16.3:
 - after 25 minutes of scrapes, slurmctld had used 1.0 % CPU on average since
   its start 35 minutes earlier, with 14.7 MB of resident memory.
 
+Prometheus scrapes `/metrics/nodes`, `/metrics/jobs`, `/metrics/partitions`
+and `/metrics/scheduler` every 60 s, as AWS's guide to the AWS PCS managed
+collector recommends, because they take slurmctld's locks (see
+[How often the stack queries Slurm](#how-often-the-stack-queries-slurm)).
+The Slurm exporter is scraped every 60 s too. No dashboard query on these
+series uses a range shorter than 5 minutes.
+
 `/metrics/jobs-users-accts` has 29 series per user and 29 per account, one per
 job state, and Slurm's documentation warns that it grows without bound with
-the number of users and accounts. Prometheus scrapes it every 120 s. On a
-cluster with many users, check Prometheus's memory. To stop scraping it,
-remove the job `slurm_openmetrics_jobs_users_accts` from
+the number of users and accounts. Prometheus scrapes it every 120 s, with a
+60 s timeout. On a cluster with many users, check Prometheus's memory. To
+stop scraping it, remove the job `slurm_openmetrics_jobs_users_accts` from
 `/opt/aws-parallelcluster-monitoring/prometheus/scrape-slurm-native.yml` and
 re-run the installer with `install.sh`, as above. Top users (CPUs allocated)
-on Cluster Summary, and Top Users, Top Accounts and Account Quota Utilization
-on Slurm Detail, are then empty. An upgrade restores the job.
+on Cluster Summary, and the CPU and job columns of Top Users, Top Accounts
+and Account Quota Utilization on Slurm Detail, are then empty. An upgrade
+restores the job.
+
+The Slurm snapshot runs each of its commands once a minute. In a unit test
+with 1,000 nodes, 2,000 running and 5,000 pending jobs, one run took about
+1 s on a development host, and `snapshot.json` was 13 MB.

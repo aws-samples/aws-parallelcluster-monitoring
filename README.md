@@ -14,6 +14,7 @@ cluster for rightsizing.
 - **Dual-platform**: works on both ParallelCluster and AWS PCS
 - **Zero-setup**: add a few lines to your config, create the cluster, done
 - **Slurm 25.11 native metrics**: scrapes OpenMetrics directly from slurmctld — no extra exporter — on AWS PCS, and on ParallelCluster 3.15 and later when `MetricsType` is set ([details](docs/slurm-metrics.md))
+- **Per-minute Slurm snapshot**: one `scontrol show nodes`, `squeue` and `sdiag` call a minute fills what native metrics lack (pending reasons, RPC statistics, partition CPU load, memory per user and per account, and each node's `sinfo` state), and feeds the job mapping and the cost estimates, so the stack queries Slurm at most once a minute per command ([details](docs/slurm-metrics.md#the-slurm-snapshot))
 - **Per-user / per-account / per-partition visibility**: see who's using what, queue health, scheduler RPC stats
 - **GPU profiling**: SM activity, tensor-core utilization, FP64/32/16 pipe activity (Volta+)
 - **GPU health monitoring**: XID errors, throttle reasons, ECC counters, NVLink errors, retired pages
@@ -202,11 +203,13 @@ Scheduling:
   Completed**, **Jobs Failed** and **Jobs Over Time**, and Slurm Detail
   **Total Pending Now**, **Total Running Now**, **Failed (recent)** and
   **Suspended**.
-- **What you lose:** native metrics have no data, as on AWS PCS, for Slurm
-  Detail **Pending Jobs by Reason**, **Top Pending Reasons (now)**, **Top RPC
-  Message Types (avg time)** and **Top Users by RPC Count**, for the CPU Load
-  column of **Partitions**, and for the memory columns of **Top Users**, **Top
-  Accounts** and **Account Quota Utilization**.
+- **Nothing lost:** native metrics have no data for Slurm Detail **Pending
+  Jobs by Reason**, **Top Pending Reasons (now)**, **Top RPC Message Types
+  (avg time)** and **Top Users by RPC Count**, for the CPU Load column of
+  **Partitions**, or for the memory columns of **Top Users**, **Top
+  Accounts** and **Account Quota Utilization**. The Slurm snapshot fills
+  them, as on AWS PCS, and makes the node states exact
+  ([details](docs/slurm-metrics.md#the-slurm-snapshot)).
 - **Never on ParallelCluster 3.14.** Its Slurm 24.11 rejects `MetricsType`,
   and slurmctld doesn't start.
 
@@ -913,7 +916,7 @@ ParallelCluster HeadNode / PCS Login Node
 │   (PC without native metrics)         │
 │ cloudwatch-exporter :9106 (127.0.0.1) │
 │ cluster-cost collector (timer)        │       Slurm Controller
-│ slurm-job-nodes (timer)               │       │ :6817/metrics/*       │
+│ slurm-snapshot (timer)                │       │ :6817/metrics/*       │
 │   (head + PCS login)                  │◄──────│   (PCS)               │
 │ Prometheus recording rules            │       │ :6820/metrics/*       │
 │   (native → compat names)             │       │   (PC, native)        │
@@ -946,6 +949,7 @@ Images are pinned in `compose/*.yml` and never use `latest`: NGINX tracks the 1.
 - **Network**: on the head/login node, Grafana, Prometheus, the Pushgateway, the Slurm exporter (when used) and cloudwatch-exporter listen on 127.0.0.1, and only nginx (80/443) and node_exporter (9100) listen on the network. nginx serves `/prometheus/` and `/pushgateway/` only to local clients (the node itself and SSM port forwarding). Compute nodes run node_exporter (9100) and, on GPU nodes, dcgm-exporter (9400), which Prometheus scrapes over the network
 - **Docker network**: on the head/login node, cloudwatch-exporter runs on a Docker bridge network, `monitoring-head_default`. Docker gives it a subnet from its default address pools, usually 172.18.0.0/16, and the node routes that subnet to the bridge. If the node must reach hosts in that range, move the network: run `sudo docker compose -f /opt/aws-parallelcluster-monitoring/compose/head.yml -p monitoring-head down`, set `default-address-pools` in `/etc/docker/daemon.json` to an unused range, restart Docker (`sudo systemctl restart docker`) and re-run the installer (`sudo bash /opt/aws-parallelcluster-monitoring/installer/install.sh`)
 - **Native Slurm metrics**: on ParallelCluster with `MetricsType` set, slurmctld serves them on ports 6820-6829 without authentication, to every user and node of the cluster. They show what `sinfo` and `squeue` show. The default head node security group admits only the cluster's compute nodes and SSH; don't open these ports wider — see [docs/slurm-metrics.md](docs/slurm-metrics.md#security)
+- **Slurm snapshot**: node_exporter (9100) serves its series without authentication: pending jobs per reason, the memory of running jobs per user and per account, RPC counts and times per user, node states per partition, and the job-to-node mapping. Every host that can reach the head or login node's port 9100 can read them: on ParallelCluster every compute node, so any Slurm job; on PCS, what the login node's security groups admit. Slurm's `PrivateData` doesn't apply to them. The raw `squeue` and `scontrol` output stays root-only (0600) — see [docs/slurm-metrics.md](docs/slurm-metrics.md#security)
 - **No secrets in code**: passwords, tokens, and keys are in SSM or tmpfs only
 
 ## Documentation
@@ -955,7 +959,7 @@ Images are pinned in `compose/*.yml` and never use `latest`: NGINX tracks the 1.
 - [IMDS credential sidecar design](docs/imds-secured-design.md)
 - [Least-privilege IAM policy](iam/README.md)
 - [How the Cluster Costs estimates are made](docs/cost-estimates.md)
-- [Slurm metrics on ParallelCluster: native metrics or the Slurm exporter](docs/slurm-metrics.md)
+- [Slurm metrics on ParallelCluster and AWS PCS: native metrics, the Slurm exporter and the Slurm snapshot](docs/slurm-metrics.md)
 - [Cognito SSO setup](cognito/README.md)
 
 ## Roadmap

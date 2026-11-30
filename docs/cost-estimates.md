@@ -35,8 +35,13 @@ runs the monitoring stack) from `cluster-cost.timer`, every 60 seconds and
 
 1. finds the cluster's running instances (`ec2:DescribeInstances`) and the
    EBS volumes attached to them (`ec2:DescribeVolumes`);
-2. reads Slurm's nodes and running jobs (`scontrol show nodes --json` and
-   `squeue --json`);
+2. reads Slurm's nodes and running jobs from the Slurm snapshot,
+   `/var/lib/aws-parallelcluster-monitoring/slurm-snapshot/snapshot.json`,
+   which `slurm-snapshot.timer` writes every minute from
+   `scontrol show nodes --json` and `squeue --json`
+   ([docs/slurm-metrics.md](slurm-metrics.md#the-slurm-snapshot)). The
+   collector runs no Slurm command itself, so its Slurm data is up to about
+   a minute older than its EC2 data;
 3. refreshes the cached prices that are due: On-Demand, EBS and AWS PCS list
    prices (`pricing:GetProducts`), Spot prices
    (`ec2:DescribeSpotPriceHistory`) and, on PCS, the cluster's size and
@@ -330,7 +335,7 @@ The **Status** stat reads:
 |---|---|---|
 | `discovery` | Lists the running cluster instances: on ParallelCluster by the `parallelcluster:cluster-name` tag, on PCS by `aws:pcs:cluster-id` and `pcs-cluster-id`. When it fails, the run exports no rates, only the accumulated totals and the health. | `NoInstancesFound` |
 | `ebs` | Lists the attached volumes (every run) and refreshes the EBS prices (daily). | |
-| `slurm` | Finds the Slurm client, reads nodes and jobs, and maps nodes to instances. When it fails, there are no idle, unallocated or per-user rates. | `SlurmNotFound`, `SlurmCommandFailed`, `Timeout`, `SlurmJsonInvalid`, `NodeMappingIncomplete` (no AWS codes) |
+| `slurm` | Reads Slurm's nodes and jobs from the Slurm snapshot, and maps nodes to instances. When it fails, there are no idle, unallocated or per-user rates. | `SlurmSnapshotUnavailable`, and the snapshot's `SlurmNotFound`, `SlurmCommandFailed`, `Timeout` and `SlurmJsonInvalid`; `NodeMappingIncomplete` (no AWS codes) |
 | `on_demand_prices` | Refreshes the On-Demand prices of the running instance types. | |
 | `spot_prices` | Refreshes the Spot prices. | |
 | `pcs` (PCS only) | Refreshes the cluster details, the node group names and the PCS fee prices. | |
@@ -349,7 +354,7 @@ Spot prices and 10 minutes for the PCS API. Cached prices stay in use.
 | Code | Meaning | What to do |
 |---|---|---|
 | `AwsCliNotFound` | The `aws` command can't be run. | Install the AWS CLI v2 in `/usr/local/bin` or `/usr/bin`. |
-| `Timeout` | A call didn't finish in time, or there was no time left in the run. | See [EndpointUnreachable or Timeout](#endpointunreachable-or-timeout). |
+| `Timeout` | A call didn't finish in time, or there was no time left in the run. In the `slurm` stage, the snapshot's `scontrol` or `squeue` was killed after 30 s. | See [EndpointUnreachable or Timeout](#endpointunreachable-or-timeout). In the `slurm` stage, check slurmctld's load. |
 | `EndpointUnreachable` | The node couldn't connect to the AWS endpoint or the proxy. | See [EndpointUnreachable or Timeout](#endpointunreachable-or-timeout). |
 | `CredentialsError` | No valid credentials. | Check the node's instance profile and IMDS access. The collector uses only the instance profile. |
 | `AccessDenied` | The instance profile lacks a permission. | Add the permission for that stage (see [IAM](#iam)). |
@@ -358,9 +363,10 @@ Spot prices and 10 minutes for the PCS API. Cached prices stay in use.
 | `InvalidResponse` | The call succeeded but its output wasn't what the collector expects. | Report it with the journal lines. |
 | `AwsCliError` | The AWS CLI failed in another way. | Read the WARNING in the journal. |
 | `NoInstancesFound` | No running instance carries the cluster's tag. | Check `CLUSTER_ID` and `REGION` in `/etc/aws-parallelcluster-monitoring/cluster-cost.env`. |
-| `SlurmNotFound` | No directory with executable `squeue` and `scontrol`. | On ParallelCluster, check `/opt/slurm/bin`. On PCS, check the `/etc/aws/pcs/scheduler/slurm` symlink. |
-| `SlurmCommandFailed` | `scontrol` or `squeue` failed or returned errors. | Run `scontrol show nodes --json` as root and check that slurmctld answers. |
-| `SlurmJsonInvalid` | Slurm's JSON couldn't be parsed. | Report it with your Slurm version. |
+| `SlurmSnapshotUnavailable` | The Slurm snapshot is missing, can't be read, isn't a root-owned regular file, doesn't parse, is older than 150 s, or is dated more than 60 s in the future. The collector's WARNING, such as `slurm failed: SlurmSnapshotUnavailable: … is missing`, says which. | Check `systemctl status slurm-snapshot.timer` and `journalctl -u slurm-snapshot`. Right after an install or a reboot it clears with the first snapshot. |
+| `SlurmNotFound` | The snapshot found no directory with executable `squeue` and `scontrol`. | On ParallelCluster, check `/opt/slurm/bin`. On PCS, check the `/etc/aws/pcs/scheduler/slurm` symlink. |
+| `SlurmCommandFailed` | The snapshot's `scontrol` or `squeue` failed or returned errors. | Run `scontrol show nodes --json` as root and check that slurmctld answers. `sudo jq .commands /var/lib/aws-parallelcluster-monitoring/slurm-snapshot/snapshot.json` shows each command's message. |
+| `SlurmJsonInvalid` | The snapshot's Slurm JSON couldn't be parsed. | Report it with your Slurm version. |
 | `NodeMappingIncomplete` | A Slurm node that runs a job maps to no running instance. | Check `slurm.busy_unmapped_nodes` in `last-run.json`. Right after a Spot interruption it clears by itself. |
 | `StateWriteFailed` | `state.json` couldn't be saved. | Check free space and that `/var` is writable. The run exits with 1. |
 | `StateUnreadable` | `state.json` and its backup were unreadable, so tracking started again. | Nothing for the next runs. The unreadable file is `state.json.corrupt`. |
@@ -399,7 +405,20 @@ Each run logs one line such as `run done: 0.215433000 USD/h, 3 instances,
 3 volumes, 1 users, 2.4 s, failed stages: none`, plus one WARNING per failed
 call. `last-run.json` (root only) records each stage's result, every
 instance with its role, queue, purchase option and price, every volume and
-fee, the Slurm node mapping and the shares per node.
+fee, the Slurm node mapping and the shares per node. Its `slurm` section
+names the snapshot's `snapshot_taken_at` and `snapshot_age_seconds`, and its
+calls list one `slurm snapshot` call with its code and age.
+
+When the `slurm` stage fails, check the Slurm snapshot, which runs the Slurm
+commands for the collector:
+
+```bash
+systemctl status slurm-snapshot.timer slurm-snapshot.service
+sudo journalctl -u slurm-snapshot --since "-15min"
+```
+
+[docs/slurm-metrics.md](slurm-metrics.md#troubleshooting) describes its
+codes and logs.
 
 A dry run runs every stage and prints what it would write. It takes no lock
 and writes nothing:
@@ -593,12 +612,18 @@ Prometheus or reach node_exporter can read them:
   `cluster_cost.prom`. On ParallelCluster, the head node's security group
   admits all traffic from the compute nodes, so any Slurm job can read the
   figures with `curl http://<head node>:9100/metrics`. On PCS, the login
-  node's security groups decide. The same port already serves
-  `slurm_jobs.prom`, with usernames and job names.
+  node's security groups decide. The same port serves the two files that
+  `slurm-snapshot` writes there: `slurm_jobs.prom`, the job-to-node mapping,
+  with job IDs, usernames, job names and nodes; and `slurm_snapshot.prom`,
+  with pending jobs per reason, the memory of running jobs per user and per
+  account, RPC counts and times per user, and node states per partition
+  ([docs/slurm-metrics.md](slurm-metrics.md#security)).
 
 The Slurm Detail dashboard already shows usernames, accounts and CPU
 allocation to the same audience. Like those panels, the per-user figures
-don't apply Slurm's `PrivateData` setting.
+don't apply Slurm's `PrivateData` setting. The Slurm snapshot's
+`snapshot.json`, with each running job's command and paths, stays readable
+by root only (0600, in a 0700 directory).
 
 Only these can change the figures:
 - root on the monitoring node. Only root can write to
@@ -678,6 +703,13 @@ Upgrading from an earlier release, in place or with a new cluster:
   [proxy drop-in](#endpointunreachable-or-timeout).
 - Head and login nodes need `python3` 3.7 or later. The installer installs it
   from the OS repositories when it's missing.
+- Since v3.4, the collector reads Slurm from the Slurm snapshot instead of
+  running `scontrol` and `squeue`. Its Slurm data is up to about a minute
+  older than its EC2 data, a missing snapshot or one older than 150 s fails
+  the `slurm` stage with `SlurmSnapshotUnavailable`, and `last-run.json`
+  lists one `slurm snapshot` call instead of the two Slurm calls.
+  `CLUSTER_COST_SLURM_BIN_DIR` has no effect any more; the snapshot's
+  `SLURM_SNAPSHOT_BIN_DIR` replaces it.
 - A `cluster-cost.env` written by v3.0 has no `LOGIN_NODE_GROUP_ID`. The
   collector then keeps v3.0's classification (the first two rules of
   [PCS login node groups](#pcs-login-node-groups)) until the installer runs
@@ -701,7 +733,10 @@ two accounts. The validation also injected failures (each permission of the
 stopped collector) and checked that the dashboard showed Degraded or Not
 reporting with the failed stage, never zeros. The Slurm JSON it captured on
 each platform, and the AWS CLI error samples of its nodes, are unit-test
-fixtures in `cost/tests/fixtures/`.
+fixtures in `cost/tests/fixtures/`. That validation predates v3.4, when the
+collector ran `scontrol` and `squeue` itself. Since v3.4 it parses the same
+documents from the Slurm snapshot, and the end-to-end unit tests run it on a
+snapshot that `slurm-snapshot` writes from those fixtures.
 
 Validated live:
 - ParallelCluster 3.16.3 with Slurm 25.11.8 on Amazon Linux 2023
