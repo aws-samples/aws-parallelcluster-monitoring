@@ -378,9 +378,9 @@ contact slurmctld, and v3.4 doesn't run it.
 What the calls cost slurmctld, from the Slurm 25.11.8 source:
 - `squeue` sends REQUEST_JOB_INFO and packs every job under the job read
   lock.
-- `sinfo` and `scontrol show nodes` send REQUEST_NODE_INFO, which takes the
-  node write lock and recomputes node allocation, then packs every node.
-  `sinfo` also sends REQUEST_PARTITION_INFO.
+- `sinfo` and `scontrol show nodes` each send REQUEST_NODE_INFO, which takes
+  the node write lock and recomputes node allocation, then packs every node.
+  Both also send REQUEST_PARTITION_INFO.
 - `sdiag` sends REQUEST_STATS_INFO, which takes no lock.
 - `/metrics/nodes` takes the node write lock with the same recompute, and
   `/metrics/partitions` the job read, node write and partition read locks

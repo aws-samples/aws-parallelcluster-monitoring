@@ -234,12 +234,11 @@ Also:
   on every head and login node. Reasons:
   - one process with one timer makes "each command at most once a minute"
     true by construction;
-  - `scontrol show nodes` sends the RPC that `sinfo` sends for nodes,
+  - `scontrol show nodes` sends the same two RPCs as `sinfo -N`:
     REQUEST_NODE_INFO, with the node write lock and the allocation
-    recompute that the PCS team named, and skips `sinfo`'s extra
-    REQUEST_PARTITION_INFO. Its JSON has every per-node field the
-    consumers need, the cost collector already parses it, and it counts
-    against the `sinfo` limit;
+    recompute that the PCS team named, and REQUEST_PARTITION_INFO. Its
+    JSON has every per-node field the consumers need, the cost collector
+    already parses it, and it counts against the `sinfo` limit;
   - JSON, as v3.0 chose for the cost collector: the cost collector needs
     `job_resources`, which only `--json` prints, one `squeue` call can feed
     every consumer only in that format, and v3.3's job-to-node collector
@@ -517,7 +516,7 @@ Also:
   the `job`, `instance` and `slurm_endpoint` labels, then stay visible next
   to the snapshot's until they age out. A switch back to the Slurm exporter
   does the same with the snapshot's series. Not observed: the live
-  validation runs are fresh installs.
+  validation's native and AWS PCS clusters were fresh installs.
 - **Series pushed to the Pushgateway under a `slurm_snapshot_*` name are
   dropped**, as `cluster_cost_*` and `node_textfile_*` pushes are since
   v3.0. The stack pushes no such series. If you maintain your own
@@ -588,7 +587,92 @@ Also:
 
 ### Validation
 
-To be written by the live validation.
+This release was validated live on 2026-11-30 in us-east-1, on:
+- ParallelCluster 3.16.3 with Slurm 25.11.8 and Amazon Linux 2023, with a
+  c6i.large head node and static and dynamic nodes in two queues:
+  - a new cluster on native metrics (`MetricsType=metrics/openmetrics`,
+    `CR_CPU`), with c6i.large and c6i.xlarge compute nodes;
+  - a cluster on the Slurm exporter, created with v3.3 and upgraded in
+    place with its jobs running;
+- AWS PCS, size SMALL, with Slurm 26.05.5: a login node and two node groups
+  of c6i.xlarge and c6i.2xlarge nodes on the Amazon Linux 2023 sample AMI.
+  One node group was in two queues, so its nodes were in two partitions.
+
+The workload had running, suspended, held, begin-time, dependent and
+resource-blocked jobs, a job array that ran one task at a time, and dynamic
+nodes powering up. One node was draining on every cluster. With native
+metrics and on AWS PCS, other nodes were drained, one of them also down and
+one also powered down. These checks passed:
+- **Panels.** With native metrics and on AWS PCS, the Slurm CLI, run within
+  0.2 s of a snapshot, gave the same values as `snapshot.json`, Prometheus
+  and the panels:
+  - the pending reasons: BeginTime 1, Dependency 1, JobArrayTaskLimit 3,
+    JobHeldUser 1 and Resources 1;
+  - the RPC statistics, which lay between the `sdiag` calls taken just
+    before and just after the snapshot;
+  - the CPU load per partition, as summed from `sinfo -N -o %O`;
+  - the memory per user and per account, as `scontrol show job` gives it.
+
+  No v3.2 note was left on any dashboard.
+- **Node states.** The node and CPU panels equalled `sinfo`, also in the
+  cases of the v3.2 known issue. On ParallelCluster, Nodes Idle read
+  3, Nodes Down/Drain 3 and CPUs Idle 11, where v3.3's rules on the same
+  series give 2, 4 and 17. On AWS PCS, Total Nodes read 10 and CPUs Idle 22,
+  where v3.3's rules give 17 and 30. With the snapshot timer stopped on
+  ParallelCluster, the node panels showed v3.3's values when the snapshot
+  was 170 s old, the cost collector reported `SlurmSnapshotUnavailable`,
+  and Total Nodes stayed 8. Every panel was back on the snapshot within
+  45 s of the timer's restart.
+- **Polling.** A trace of every program that the head or login node started
+  counted, in 10 minutes:
+  - with native metrics, `squeue`, `scontrol show nodes` and `sdiag` 10
+    times each, all from `slurm-snapshot`, 61 s apart, and no `sinfo`;
+  - on AWS PCS, 9 times each, because the 10th run's commands fell just
+    after the window, and no `sinfo`;
+  - on the exporter path, `squeue` and `scontrol show nodes` 10 times each
+    from the snapshot, and `squeue`, `sinfo` and `sdiag` 10 times each from
+    the exporter. v3.3's stack ran `squeue` 48 times, `sinfo` 38, `sdiag`
+    20 and `scontrol` 100, 90 of them the client-side
+    `scontrol show hostnames`.
+
+  The cost collector ran no Slurm command. `scontrol show nodes --json`
+  sent REQUEST_NODE_INFO and REQUEST_PARTITION_INFO, as `sinfo -N` does.
+  With native metrics and on AWS PCS, Prometheus scraped the four native
+  endpoints every 60 s and `/metrics/jobs-users-accts` every 120 s.
+- **No regressions.** On the three clusters, `slurm_jobs.prom` held the
+  lines that v3.3's commands give, and the Compute Node List showed every
+  job. The cost collector read the snapshot, ran no Slurm command, and
+  found the expected users, accounts and idle nodes. On the exporter path,
+  before and after the upgrade, every panel that the exporter feeds matched
+  the CLI, and each panel query of the four dashboards returned data, or
+  none, as on v3.3. A re-run of the installer left the env file, the units
+  and `prometheus.yml` unchanged, and didn't restart the snapshot timer.
+- **Security.** Prometheus and the Pushgateway listened on 127.0.0.1 only,
+  and the upgrade opened no port. `snapshot.json` was 0600 root in a 0700
+  directory, and the textfile directory stayed 0755 root. With native
+  metrics and on AWS PCS, series pushed to the Pushgateway under
+  `slurm_snapshot_*` names were dropped, and the recorded series kept
+  their values.
+- **Dashboards.** Cluster Summary, Slurm Detail, Compute Node List and
+  Cluster Costs rendered in Grafana 13.3.2 on the three clusters without
+  an error, and every panel query ran through Grafana without an error.
+  With native metrics and on AWS PCS, 33 of Slurm Detail's 40 queries
+  returned data, against 23 on AWS PCS in v3.2. The other 7 need Slurm
+  accounting limits or licenses, which these clusters don't have.
+
+The split rows of three Slurm Detail tables, in Fixed, and the copies of
+v3.3's job-to-node collector that an in-place upgrade leaves in the install
+tree, in D12, were found in this validation.
+
+Not validated live: ParallelCluster 3.14 and 3.15, Ubuntu and RHEL head
+nodes, arm64, AWS PCS with Slurm 25.11 (its data_parser v0.0.44 ran on
+ParallelCluster), Slurm accounting, memory-based scheduling (the AllocTRES
+path of the memory columns is unit tested), large clusters (a unit test
+covers 1,000 nodes and 7,000 jobs), switches between native metrics and the
+exporter with the snapshot (the installer's choice is v3.2's, validated
+then, and the env-file handling is unit tested), the stale-snapshot
+fallback on AWS PCS, the 5-minute double count after an upgrade in the
+Upgrade notes, and slurmrestd, which this release doesn't use (D2).
 
 ## v3.3 — 2026-11-29
 
