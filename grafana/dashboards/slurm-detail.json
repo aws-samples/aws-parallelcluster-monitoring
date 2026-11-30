@@ -1118,7 +1118,7 @@
         },
         {
           "refId": "B",
-          "expr": "topk(15, slurm_rpc_msg_type_count)",
+          "expr": "slurm_rpc_msg_type_count and on(type) topk(15, slurm_rpc_msg_type_avg_time)",
           "format": "table",
           "instant": true
         }
@@ -1214,7 +1214,7 @@
         },
         {
           "refId": "B",
-          "expr": "topk(15, slurm_rpc_user_total_time)",
+          "expr": "slurm_rpc_user_total_time and on(user) topk(15, slurm_rpc_user_count)",
           "format": "table",
           "instant": true
         }

@@ -21,8 +21,9 @@ data, and the node-state panels and CPUs Idle count each node as `sinfo`
 shows it. The snapshot also writes the job-to-node mapping, in place of
 v3.3's `slurm-job-nodes` collector, and the Slurm data that the cost
 collector reads. Prometheus scrapes the native Slurm endpoints and the Slurm
-exporter every 60 s instead of 30 s. No metric is removed or renamed, and no
-dashboard query changed.
+exporter every 60 s instead of 30 s. No metric is removed or renamed. Two
+dashboard queries changed: the second column of each RPC table now reads
+the same 15 message types or users as the first.
 [docs/slurm-metrics.md](docs/slurm-metrics.md#the-slurm-snapshot)
 describes the snapshot.
 
@@ -169,7 +170,8 @@ describes the snapshot.
   and Top Users by RPC Count read "No data: neither the Slurm snapshot nor
   the Slurm exporter reports RPC statistics". The descriptions of these four
   panels, and of Partitions, Top Users, Top Accounts and Account Quota
-  Utilization, say where their data comes from. No query changed.
+  Utilization, say where their data comes from. Of their queries, only the
+  second query of each RPC table changed (see Fixed).
 
 ### Fixed
 
@@ -224,7 +226,19 @@ Also:
   Each table merges several queries, and rows that kept the metric name,
   which differs from query to query, couldn't merge. The tables now drop
   `__name__`, `instance` and `job` before the merge, so each shows one row
-  per partition, message type or user. The queries are unchanged.
+  per partition, message type or user.
+- **Top RPC Message Types (avg time) and Top Users by RPC Count showed rows
+  with an empty cell** when Slurm reported more than 15 message types or
+  users, with the Slurm exporter since v2.3, and on AWS PCS and on
+  ParallelCluster with native metrics once this release filled them. Each
+  table merged two separate top-15 lists, so a message type or user in only
+  one of them showed one value and an empty cell, in up to 30 rows. The
+  small clusters of the live validation reported 16 to 18 message types.
+  The second query now reads the same 15 keys as the first:
+  `slurm_rpc_msg_type_count and on(type) topk(15, slurm_rpc_msg_type_avg_time)`
+  and
+  `slurm_rpc_user_total_time and on(user) topk(15, slurm_rpc_user_count)`.
+  Each table shows at most 15 rows, each with both values.
 
 ### Design decisions
 
@@ -528,7 +542,14 @@ Also:
 - **Partitions, Top RPC Message Types (avg time) and Top Users by RPC Count
   show one row per partition, message type or user**, on every path, and
   the RPC tables no longer show the `__name__`, `instance` and `job`
-  columns. Their queries are unchanged.
+  columns.
+- **Top RPC Message Types (avg time) and Top Users by RPC Count show at most
+  15 rows, each with both values**, on every path: the 15 message types
+  with the highest average time, with their counts, and the 15 users with
+  the most RPCs, with their total times. A message type that was only among
+  the 15 with the most RPCs, or a user only among the 15 with the most RPC
+  time, no longer shows. The second query of each table changed (see
+  Fixed).
 - **No new IAM permission.**
 
 ### Known issues
@@ -620,15 +641,14 @@ one also powered down. These checks passed:
   series give 2, 4 and 17. On AWS PCS, Total Nodes read 10 and CPUs Idle 22,
   where v3.3's rules give 17 and 30. With the snapshot timer stopped on
   ParallelCluster, the node panels showed v3.3's values when the snapshot
-  was 170 s old, the cost collector reported `SlurmSnapshotUnavailable`,
+  was 180 s old, the cost collector reported `SlurmSnapshotUnavailable`,
   and Total Nodes stayed 8. Every panel was back on the snapshot within
-  45 s of the timer's restart.
+  46 s of the timer's restart.
 - **Polling.** A trace of every program that the head or login node started
   counted, in 10 minutes:
-  - with native metrics, `squeue`, `scontrol show nodes` and `sdiag` 10
-    times each, all from `slurm-snapshot`, 61 s apart, and no `sinfo`;
-  - on AWS PCS, 9 times each, because the 10th run's commands fell just
-    after the window, and no `sinfo`;
+  - with native metrics and on AWS PCS, `squeue`, `scontrol show nodes` and
+    `sdiag` 10 times each, all from `slurm-snapshot`, 60 to 61 s apart, and
+    no `sinfo`;
   - on the exporter path, `squeue` and `scontrol show nodes` 10 times each
     from the snapshot, and `squeue`, `sinfo` and `sdiag` 10 times each from
     the exporter. v3.3's stack ran `squeue` 48 times, `sinfo` 38, `sdiag`
@@ -660,9 +680,10 @@ one also powered down. These checks passed:
   returned data, against 23 on AWS PCS in v3.2. The other 7 need Slurm
   accounting limits or licenses, which these clusters don't have.
 
-The split rows of three Slurm Detail tables, in Fixed, and the copies of
-v3.3's job-to-node collector that an in-place upgrade leaves in the install
-tree, in D12, were found in this validation.
+The split rows of three Slurm Detail tables and the empty cells of the two
+RPC tables, in Fixed, and the copies of v3.3's job-to-node collector that
+an in-place upgrade leaves in the install tree, in D12, were found in this
+validation.
 
 Not validated live: ParallelCluster 3.14 and 3.15, Ubuntu and RHEL head
 nodes, arm64, AWS PCS with Slurm 25.11 (its data_parser v0.0.44 ran on

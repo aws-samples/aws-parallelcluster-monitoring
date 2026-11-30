@@ -318,10 +318,14 @@ own node_exporter (job `ec2_instances` on ParallelCluster, `login_node` on
 AWS PCS, with `instance_name="HeadNode"`), and only while
 `slurm_snapshot.prom` was written in the last 150 s, by its
 `node_textfile_mtime_seconds`. The node-state rules also need node data,
-which the snapshot lacks when its last `scontrol` failed. No dashboard query
-changed. Partitions and the two RPC tables drop the `__name__`, `instance`
-and `job` fields before they merge their queries, so each shows one row per
-partition, message type or user, on every path.
+which the snapshot lacks when its last `scontrol` failed. Of the dashboard
+queries, v3.4 changes only the second query of each RPC table: Top RPC
+Message Types (avg time) shows the counts of the 15 message types with the
+highest average time, and Top Users by RPC Count the total times of the 15
+users with the most RPCs, so every row has both values. Partitions and the
+two RPC tables drop the `__name__`, `instance` and `job` fields before they
+merge their queries, so each shows one row per partition, message type or
+user, on every path.
 
 On ParallelCluster head nodes with the Slurm exporter, the exporter feeds
 these panels, as before, and these rules record nothing from the snapshot.

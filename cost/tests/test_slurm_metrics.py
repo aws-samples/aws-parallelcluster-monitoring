@@ -59,9 +59,10 @@ JOB_PANELS = {
     "ParallelCluster.json": ["Jobs Running", "Jobs Pending", "Jobs Completed", "Jobs Failed", "Jobs Over Time"],
     "slurm-detail.json": ["Total Pending Now", "Total Running Now", "Failed (recent)", "Suspended"],
 }
-# The queries of those eight panels at v3.3 (b469c81): v3.4 changes only their
-# notes and descriptions.
-V33_TARGETS = {
+# The queries of the panels of SNAPSHOT_PANELS and SNAPSHOT_COLUMNS: v3.3's
+# (b469c81), except the second query of each RPC table, which v3.4 limits to
+# the first query's 15 keys, so that each row has both values.
+SNAPSHOT_TARGETS = {
     "Partitions": [
         ("A", 'sum by(partition) (slurm_partition_node_count{state!~"idle.*|down.*|drain.*|drng.*"})'
               ' or sum by(partition) (slurm_partition_node_count) * 0'),
@@ -93,10 +94,14 @@ V33_TARGETS = {
         ("E", "slurm_account_job_limit"),
         ("F", 'sum by(account) (slurm_account_job_state_total{state=~"RUNNING|PENDING"})'),
     ],
-    "Top RPC Message Types (avg time)": [("A", "topk(15, slurm_rpc_msg_type_avg_time)"),
-                                         ("B", "topk(15, slurm_rpc_msg_type_count)")],
-    "Top Users by RPC Count": [("A", "topk(15, slurm_rpc_user_count)"),
-                               ("B", "topk(15, slurm_rpc_user_total_time)")],
+    "Top RPC Message Types (avg time)": [
+        ("A", "topk(15, slurm_rpc_msg_type_avg_time)"),
+        ("B", "slurm_rpc_msg_type_count and on(type) topk(15, slurm_rpc_msg_type_avg_time)"),
+    ],
+    "Top Users by RPC Count": [
+        ("A", "topk(15, slurm_rpc_user_count)"),
+        ("B", "slurm_rpc_user_total_time and on(user) topk(15, slurm_rpc_user_count)"),
+    ],
 }
 # With data, a table's empty cells would show defaults.noValue too: this
 # override keeps them empty, so the note shows only on an empty panel.
@@ -329,9 +334,9 @@ class DashboardNotesTest(unittest.TestCase):
                 organize = [t for t in panel["transformations"] if t["id"] == "organize"]
                 self.assertIn(column, organize[0]["options"]["renameByName"].values())
 
-    def test_queries_are_those_of_v3_3(self):
-        self.assertEqual(sorted(V33_TARGETS), sorted(set(SNAPSHOT_PANELS) | set(SNAPSHOT_COLUMNS)))
-        for title, targets in sorted(V33_TARGETS.items()):
+    def test_queries(self):
+        self.assertEqual(sorted(SNAPSHOT_TARGETS), sorted(set(SNAPSHOT_PANELS) | set(SNAPSHOT_COLUMNS)))
+        for title, targets in sorted(SNAPSHOT_TARGETS.items()):
             with self.subTest(panel=title):
                 found = [(t["refId"], t["expr"]) for t in self.detail[title]["targets"]]
                 self.assertEqual(found, targets)
