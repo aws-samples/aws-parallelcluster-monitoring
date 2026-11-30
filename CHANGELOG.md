@@ -438,10 +438,13 @@ Also:
   `installer/install.sh` ran, after the stack starts and before the cost
   collector is installed. On every run on a head or login node it creates
   the snapshot directory (0700), writes `slurm-snapshot.env`, installs the
-  program and the units, disables and deletes `slurm-job-nodes.timer`,
-  `slurm-job-nodes.service` and `/usr/local/bin/slurm-job-nodes.sh` when
-  they exist, runs `systemctl enable --now slurm-snapshot.timer`, and waits
-  up to 60 s for a snapshot. Reasons:
+  program and the units, and removes v3.3's job-to-node collector. That
+  is, it disables and stops `slurm-job-nodes.timer` and
+  `slurm-job-nodes.service` if their unit files exist, and deletes the two
+  units, `/usr/local/bin/slurm-job-nodes.sh`, and the copies of all three
+  that an in-place upgrade leaves in `/opt/aws-parallelcluster-monitoring`.
+  Then it runs `systemctl enable --now slurm-snapshot.timer`, and waits up
+  to 60 s for a snapshot. Reasons:
   - on a first install, a timer whose `OnBootSec` is past elapses at once,
     which gives the first run without a manual one; on a re-run, the timer
     is already active and nothing extra runs;
@@ -450,7 +453,12 @@ Also:
   - a missing first snapshot only delays the cost collector's Slurm data,
     so the installer warns and continues;
   - after a switch between native metrics and the exporter, the env file
-    changes, and the snapshot applies it at its next run, within a minute.
+    changes, and the snapshot applies it at its next run, within a minute;
+  - `post-install.sh` extracts a new release over the install tree, and
+    `installer/install.sh` copies `custom-metrics/` to `/usr/local/bin` on
+    every run. Without deleting the copies in the tree, as v3.0 does for
+    `cost-metrics.sh`, every later run would copy the script back and
+    remove it again.
 
 ### Upgrade notes
 
@@ -458,7 +466,8 @@ Also:
   the Compute Node List's Job ID and Job Name columns, and
   `slurm_job_node`. `slurm-snapshot.service` writes it now, with the same
   series and labels. The installer removes `slurm-job-nodes.timer`,
-  `slurm-job-nodes.service` and `/usr/local/bin/slurm-job-nodes.sh`.
+  `slurm-job-nodes.service` and `/usr/local/bin/slurm-job-nodes.sh`, and
+  their copies in `/opt/aws-parallelcluster-monitoring`.
 - **Native Slurm metrics are scraped every 60 s instead of 30 s**, on AWS PCS
   and on ParallelCluster with native metrics. `/metrics/jobs-users-accts`
   stays at 120 s. Custom queries with a range shorter than 2 minutes on

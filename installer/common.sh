@@ -662,21 +662,29 @@ install_slurm_snapshot() {
 
 # ---------------------------------------------------------------------------
 # Remove v3.3's job-to-node collector, which the Slurm snapshot replaces:
-# stop its timer and service, and delete the two units and its script in
-# /usr/local/bin. slurm_jobs.prom stays, and the snapshot overwrites it.
-# Does nothing when none of them is there.
+# stop its timer and service, and delete the two units, its script in
+# /usr/local/bin, and the copies of all three that an in-place upgrade leaves
+# in the install tree. install.sh copies custom-metrics/ to /usr/local/bin on
+# every run, so a copy left in the tree would come back at the next run.
+# slurm_jobs.prom stays, and the snapshot overwrites it. Does nothing when
+# none of them is there.
 # ---------------------------------------------------------------------------
 remove_legacy_job_node_collector() {
     local name=slurm-job-nodes path removed=()
     for path in "/etc/systemd/system/${name}.timer" "/etc/systemd/system/${name}.service" \
-        "/usr/local/bin/${name}.sh"; do
+        "/usr/local/bin/${name}.sh" "${MONITORING_HOME}/custom-metrics/${name}.sh" \
+        "${MONITORING_HOME}/systemd/${name}.timer" "${MONITORING_HOME}/systemd/${name}.service"; do
         if [[ -e "${path}" ]]; then
             removed+=("${path}")
         fi
     done
     [[ ${#removed[@]} -gt 0 ]] || return 0
-    systemctl disable --now "${name}.timer" || true
-    systemctl stop "${name}.service" || true
+    if [[ -e "/etc/systemd/system/${name}.timer" ]]; then
+        systemctl disable --now "${name}.timer" || true
+    fi
+    if [[ -e "/etc/systemd/system/${name}.service" ]]; then
+        systemctl stop "${name}.service" || true
+    fi
     rm -f "${removed[@]}"
     systemctl daemon-reload
     log "Removed v3.3's job-to-node collector, which the Slurm snapshot replaces: ${removed[*]}"
