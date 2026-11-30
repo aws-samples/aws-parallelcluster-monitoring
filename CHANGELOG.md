@@ -1,6 +1,6 @@
 # Changelog
 
-## vNEXT — YYYY-MM-DD
+## v3.4 — 2026-11-30
 
 Adds one shared Slurm snapshot per minute on every ParallelCluster head node
 and AWS PCS login node. It fills the Slurm panels that native metrics leave
