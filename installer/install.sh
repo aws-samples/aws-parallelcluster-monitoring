@@ -357,17 +357,14 @@ except Exception:
         wait_for_nginx
         wait_for_prometheus
 
-        # Slurm job-to-node textfile collector (Phase 3c).
-        # Runs every 30s, writes /var/lib/prometheus/node-exporter/slurm_jobs.prom
-        # which node_exporter scrapes via --collector.textfile.
-        mkdir -p /var/lib/prometheus/node-exporter
-        install -m 0755 "${MONITORING_HOME}/custom-metrics/slurm-job-nodes.sh" /usr/local/bin/
-        install -m 0644 "${MONITORING_HOME}/systemd/slurm-job-nodes.service" /etc/systemd/system/
-        install -m 0644 "${MONITORING_HOME}/systemd/slurm-job-nodes.timer" /etc/systemd/system/
-        systemctl daemon-reload
-        /usr/local/bin/slurm-job-nodes.sh || true  # first run (may fail if slurmctld not ready)
-        systemctl enable --now slurm-job-nodes.timer
-        log "Slurm job-node textfile collector active"
+        # The Slurm snapshot (slurm-snapshot.timer, every 60 s) is the only
+        # part of the stack that runs Slurm commands. It feeds the
+        # job-to-node mapping (slurm_jobs.prom), the cost collector
+        # (snapshot.json, so it is installed before the cost collector) and
+        # the Slurm panels (slurm_snapshot.prom). Where the Slurm exporter
+        # feeds the panels, the snapshot exports only its own health.
+        if [[ "${PLATFORM}" == pcs ]]; then snapshot_source=native; else snapshot_source="${SLURM_METRICS_SOURCE:-exporter}"; fi
+        install_slurm_snapshot "${snapshot_source}"
 
         # EFA hw_counters collector (head/login may itself be EFA-capable,
         # and this keeps the collector list consistent across node types).

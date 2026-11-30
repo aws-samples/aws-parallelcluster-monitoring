@@ -625,6 +625,82 @@ install_cost_collector() {
 }
 
 # ---------------------------------------------------------------------------
+# Install the Slurm snapshot, its environment file and its systemd timer:
+#   install_slurm_snapshot <native|exporter>
+# slurm-snapshot.timer runs /usr/local/bin/slurm-snapshot every 60 s. It is
+# the only part of the stack that runs Slurm commands, and it writes
+# snapshot.json (root-only, for the cost collector), slurm_jobs.prom (the
+# job-to-node mapping) and slurm_snapshot.prom. With "exporter", the Slurm
+# exporter feeds the Slurm panels, so the snapshot doesn't run sdiag and
+# exports only its own health. Replaces v3.3's job-to-node collector.
+# ---------------------------------------------------------------------------
+install_slurm_snapshot() {
+    local source="$1" envdir=/etc/aws-parallelcluster-monitoring
+    install -d -m 0755 "${envdir}" /var/lib/aws-parallelcluster-monitoring
+    # squeue's JSON holds each job's command, working directory and output
+    # paths, which Slurm's PrivateData can hide from other users.
+    install -d -m 0700 -o root -g root /var/lib/aws-parallelcluster-monitoring/slurm-snapshot
+    # The snapshot refuses a textfile directory that isn't root-owned or that
+    # group or others can write. node_exporter runs as nobody, so it needs 0755.
+    install -d -m 0755 -o root -g root /var/lib/prometheus/node-exporter
+    printf 'PLATFORM=%s\nSLURM_METRICS_SOURCE=%s\n' "${PLATFORM}" "${source}" > "${envdir}/slurm-snapshot.env.new"
+    chmod 0644 "${envdir}/slurm-snapshot.env.new"
+    mv -f "${envdir}/slurm-snapshot.env.new" "${envdir}/slurm-snapshot.env"
+    install -m 0755 -o root -g root "${MONITORING_HOME}/cost/slurm_snapshot.py" /usr/local/bin/slurm-snapshot
+    install -m 0644 "${MONITORING_HOME}/systemd/slurm-snapshot.service" /etc/systemd/system/
+    install -m 0644 "${MONITORING_HOME}/systemd/slurm-snapshot.timer" /etc/systemd/system/
+    remove_legacy_job_node_collector
+    systemctl daemon-reload
+    # On a first install the timer's OnBootSec is past, so it runs the
+    # snapshot at once.
+    systemctl enable --now slurm-snapshot.timer
+    wait_for_slurm_snapshot \
+        || warn "No Slurm snapshot yet: the cost collector reports SlurmSnapshotUnavailable until the first one; see 'journalctl -u slurm-snapshot'"
+    log "Slurm snapshot timer active"
+}
+
+# ---------------------------------------------------------------------------
+# Remove v3.3's job-to-node collector, which the Slurm snapshot replaces:
+# stop slurm-job-nodes.timer and its service, and delete the two units and
+# /usr/local/bin/slurm-job-nodes.sh. slurm_jobs.prom stays, and the snapshot
+# overwrites it. Does nothing when none of them is there.
+# ---------------------------------------------------------------------------
+remove_legacy_job_node_collector() {
+    local path removed=()
+    for path in /etc/systemd/system/slurm-job-nodes.timer /etc/systemd/system/slurm-job-nodes.service \
+        /usr/local/bin/slurm-job-nodes.sh; do
+        if [[ -e "${path}" ]]; then
+            removed+=("${path}")
+        fi
+    done
+    [[ ${#removed[@]} -gt 0 ]] || return 0
+    systemctl disable --now slurm-job-nodes.timer || true
+    systemctl stop slurm-job-nodes.service || true
+    rm -f "${removed[@]}"
+    systemctl daemon-reload
+    log "Removed v3.3's job-to-node collector, which the Slurm snapshot replaces: ${removed[*]}"
+}
+
+# ---------------------------------------------------------------------------
+# Wait up to 60 s for a snapshot.json written in the last 150 s, the age that
+# the cost collector accepts. Returns 1 when there is none.
+# ---------------------------------------------------------------------------
+wait_for_slurm_snapshot() {
+    local file=/var/lib/aws-parallelcluster-monitoring/slurm-snapshot/snapshot.json mtime
+    local deadline=$((SECONDS + 60))
+    while :; do
+        mtime="$(stat -c %Y "${file}" 2>/dev/null)" || mtime=0
+        if (( $(date +%s) - mtime <= 150 )); then
+            return 0
+        fi
+        if (( SECONDS >= deadline )); then
+            return 1
+        fi
+        sleep 2
+    done
+}
+
+# ---------------------------------------------------------------------------
 # Verify that "docker" and "docker compose" (v2) both work.
 # ---------------------------------------------------------------------------
 verify_docker() {

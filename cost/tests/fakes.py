@@ -1,6 +1,6 @@
 """Shared test helpers: a scripted command runner, a fake clock, scratch
-directories, stub executables, an exposition parser and a harness that runs
-cluster_cost.main() against them."""
+directories, stub executables, an exposition parser and harnesses that run
+cluster_cost.main() and slurm_snapshot.main() against them."""
 import io
 import json
 import os
@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 import cluster_cost as cc
+import slurm_snapshot as ss
 
 from . import stub_aws, stub_slurm
 
@@ -103,9 +104,9 @@ class FakeRunner:
     all be present, or a callable. The answer is a CommandResult, or a
     callable(Call) returning one. A rule can advance the fake clock, to
     simulate a slow call. Without a matching rule, the call is answered from
-    the fixture files: scontrol and squeue by stub_slurm.route with the
-    (nodes, jobs) of self.slurm, everything else by stub_aws.route. Every
-    call's argv, timeout and env are recorded.
+    the fixture files: scontrol, squeue and sdiag by stub_slurm.route with
+    the (nodes, jobs) or (nodes, jobs, sdiag) of self.slurm, everything else
+    by stub_aws.route. Every call's argv, timeout and env are recorded.
     """
 
     def __init__(self, clock=None, slurm=None):
@@ -129,9 +130,8 @@ class FakeRunner:
                     self.clock.advance(rule.seconds)
                 answer = rule.answer(call) if callable(rule.answer) else rule.answer
                 return answer
-        if os.path.basename(argv[0]) in ("scontrol", "squeue"):
-            nodes, jobs = self.slurm or (None, None)
-            rc, out, err = stub_slurm.route(argv, nodes, jobs)
+        if os.path.basename(argv[0]) in ("scontrol", "squeue", "sdiag"):
+            rc, out, err = stub_slurm.route(argv, *(self.slurm or (None,)))
         else:
             rc, out, err = stub_aws.route(argv)
         return cc.CommandResult(rc=rc, stdout=out, stderr=err)
@@ -204,21 +204,22 @@ def write_shell_stub(directory, body, name="aws"):
     return write_executable(os.path.join(directory, name), "#!/bin/sh\n" + body)
 
 
-def write_slurm_stubs(directory, nodes, jobs=None):
-    """Stub scontrol and squeue executables that answer with stub_slurm.route.
-    nodes and jobs are fixture names or documents (written next to the stubs)."""
+def write_slurm_stubs(directory, nodes, jobs=None, sdiag=None):
+    """Stub scontrol, squeue and sdiag executables that answer with
+    stub_slurm.route. nodes, jobs and sdiag are fixture names or documents
+    (written next to the stubs)."""
     args = []
-    for kind, doc in (("nodes", nodes), ("jobs", jobs)):
+    for kind, doc in (("nodes", nodes), ("jobs", jobs), ("sdiag", sdiag)):
         if doc is not None and not isinstance(doc, str):
             path = os.path.join(directory, "%s.json" % kind)
             with open(path, "w") as f:
                 json.dump(doc, f)
             doc = path
         args.append(doc)
-    for name in ("scontrol", "squeue"):
+    for name in ("scontrol", "squeue", "sdiag"):
         write_executable(os.path.join(directory, name), (
-            "#!%s -B\nimport sys\nsys.path.insert(0, %r)\nimport stub_slurm\nsys.exit(stub_slurm.main(%r, %r))\n"
-            % (sys.executable, HERE, args[0], args[1])))
+            "#!%s -B\nimport sys\nsys.path.insert(0, %r)\nimport stub_slurm\n"
+            "sys.exit(stub_slurm.main(%r, %r, %r))\n" % (sys.executable, HERE, args[0], args[1], args[2])))
 
 
 def read_stub_log(path):
@@ -380,6 +381,79 @@ class Harness:
     def write_prices(self, data):
         with open(os.path.join(self.scratch.state, cc.PRICES_FILE), "w") as f:
             json.dump(data, f)
+
+    def log(self):
+        return self.stderr.getvalue()
+
+    def close(self):
+        self.scratch.cleanup()
+
+
+class SnapshotHarness:
+    """Runs slurm_snapshot.main() with a FakeRunner, a FakeClock and scratch
+    directories: the snapshot directory (<root>/state, 0700), node_exporter's
+    textfile directory (<root>/textfile) and <root>/slurm-bin, which holds
+    stub scontrol, squeue and sdiag executables and is SLURM_SNAPSHOT_BIN_DIR.
+    By default Slurm answers with the platform's node and job fixtures and
+    sdiag-v0.0.44.json. Call close() when done."""
+
+    def __init__(self, platform="parallelcluster", source="native", runner=None, clock=None):
+        self.scratch = Scratch()
+        os.chmod(self.scratch.state, 0o700)
+        self.clock = clock or FakeClock()
+        self.runner = runner if runner is not None else FakeRunner(self.clock)
+        if getattr(self.runner, "clock", None) is None:
+            self.runner.clock = self.clock
+        self.slurm_bin = self.scratch.path("slurm-bin")
+        os.mkdir(self.slurm_bin, 0o755)
+        self.environ = {
+            "PLATFORM": platform,
+            "SLURM_METRICS_SOURCE": source,
+            "SLURM_SNAPSHOT_DIR": self.scratch.state,
+            "SLURM_SNAPSHOT_TEXTFILE_DIR": self.scratch.textfile,
+            "SLURM_SNAPSHOT_BIN_DIR": self.slurm_bin,
+            "PATH": "/usr/local/bin:/usr/bin:/bin",
+        }
+        self.use_slurm(SLURM_NODES[platform], SLURM_JOBS[platform])
+        self.owner_uid = os.getuid()
+        self.stdout = io.StringIO()
+        self.stderr = io.StringIO()
+
+    def use_slurm(self, nodes, jobs=None, sdiag=None):
+        """Answer scontrol, squeue and sdiag with these fixtures or documents,
+        through the FakeRunner and through the stub executables of slurm-bin."""
+        self.runner.slurm = (nodes, jobs, sdiag)
+        write_slurm_stubs(self.slurm_bin, nodes, jobs, sdiag)
+
+    def deps(self, runner=None):
+        return ss.Deps(runner=runner or self.runner, clock=self.clock, owner_uid=self.owner_uid,
+                       root=self.scratch.root, environ=dict(self.environ), stdout=self.stdout,
+                       stderr=self.stderr)
+
+    def run(self, *argv):
+        return ss.main(list(argv), dict(self.environ), self.deps())
+
+    def path(self, name):
+        """A written file, by name: snapshot.json, slurm_jobs.prom or slurm_snapshot.prom."""
+        directory = self.scratch.state if name == ss.SNAPSHOT_FILE else self.scratch.textfile
+        return os.path.join(directory, name)
+
+    def text(self, name):
+        with open(self.path(name), encoding="utf-8") as f:
+            return f.read()
+
+    def metrics(self):
+        return Exposition(self.text(ss.SNAPSHOT_TEXTFILE))
+
+    def jobs(self):
+        return Exposition(self.text(ss.JOBS_TEXTFILE))
+
+    def snapshot(self):
+        with open(self.path(ss.SNAPSHOT_FILE)) as f:
+            return json.load(f)
+
+    def slurm_calls(self):
+        return [c for c in self.runner.calls if os.path.basename(c.argv[0]) in ss.COMMANDS]
 
     def log(self):
         return self.stderr.getvalue()

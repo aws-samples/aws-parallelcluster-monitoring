@@ -1,0 +1,16 @@
+[Unit]
+Description=Take the Slurm snapshot for the monitoring stack
+After=network-online.target slurmctld.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=/etc/aws-parallelcluster-monitoring/slurm-snapshot.env
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/local/bin/slurm-snapshot
+TimeoutStartSec=150
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
