@@ -1,8 +1,8 @@
-"""NFR-4: 2,000 running jobs on 500 nodes parse and allocate in under 5 s."""
+"""NFR-4: 2,000 running jobs on 500 nodes are read from the Slurm snapshot,
+parsed and allocated in under 5 s."""
 import json
 import os
 import random
-import tempfile
 import time
 import unittest
 
@@ -15,7 +15,7 @@ JOBS = 2000
 
 
 def fleet():
-    """500 compute instances and the scontrol and squeue output of their
+    """500 compute instances and the scontrol and squeue documents of their
     Slurm nodes and 2,000 running jobs, with socket and core lists."""
     rng = random.Random(4)
     instances, nodes, jobs = [], [], []
@@ -50,25 +50,23 @@ def fleet():
                                        "nodes": {"count": width, "whole": False, "allocation": entries}},
                      "name": "job-%d" % j, "partition": "q"})
     meta = {"plugin": {"data_parser": "data_parser/v0.0.45"}}
-    return (instances, json.dumps({"nodes": nodes, "meta": meta, "errors": [], "warnings": []}),
-            json.dumps({"jobs": jobs, "meta": meta, "errors": [], "warnings": []}))
+    return (instances, {"nodes": nodes, "meta": meta, "errors": [], "warnings": []},
+            {"jobs": jobs, "meta": meta, "errors": [], "warnings": []})
 
 
 class PerformanceTest(unittest.TestCase):
     def test_2000_jobs_on_500_nodes(self):
-        instances, nodes_text, jobs_text = fleet()
-        self.assertGreater(len(jobs_text), 2000000)                   # the JSON of a large cluster
-        bin_dir = tempfile.mkdtemp(prefix="cost-perf-")
+        instances, nodes_doc, jobs_doc = fleet()
+        scratch = fakes.Scratch()
         try:
-            for name in ("scontrol", "squeue"):
-                fakes.write_executable(os.path.join(bin_dir, name), "#!/bin/sh\nexit 0\n")
             config = cc.Config(platform="pcs", cluster_id=fakes.PCS_CLUSTER, region=fakes.REGION,
-                               state_dir="/nonexistent", textfile_dir="/nonexistent", slurm_bin_dir=bin_dir)
+                               state_dir="/nonexistent", textfile_dir="/nonexistent")
             clock = fakes.FakeClock()
             runner = fakes.FakeRunner(clock)
-            runner.on(fakes.is_command("scontrol"), fakes.ok(nodes_text))
-            runner.on(fakes.is_command("squeue"), fakes.ok(jobs_text))
-            run = cc.Run(config, cc.Deps(runner=runner, clock=clock, environ={}))
+            run = cc.Run(config, cc.Deps(runner=runner, clock=clock, owner_uid=os.getuid(), root=scratch.root,
+                                         environ={}))
+            path = fakes.write_snapshot_file(scratch.root, fakes.snapshot_document(run.now, nodes_doc, jobs_doc))
+            self.assertGreater(os.path.getsize(path), 2000000)        # the JSON of a large cluster
             cost = cc.CostResult()
             cost.node_cost = {inst.instance_id: 32.77 if inst.queue == "gpu" else 4.08 for inst in instances}
             started = time.monotonic()
@@ -77,15 +75,14 @@ class PerformanceTest(unittest.TestCase):
             alloc = cc.allocate(run, stage, slurm, cc.Discovery(instances, 0), cost)
             elapsed = time.monotonic() - started
         finally:
-            for name in ("scontrol", "squeue"):
-                os.unlink(os.path.join(bin_dir, name))
-            os.rmdir(bin_dir)
+            scratch.cleanup()
         self.assertTrue(stage.ok, stage.describe())
+        self.assertEqual(runner.calls, [])
         self.assertEqual((len(slurm.nodes), slurm.jobs), (NODES, JOBS))
         self.assertEqual(len(slurm.mapping), NODES)
         self.assertAlmostEqual(sum(alloc.users.values()) + sum(alloc.unallocated.values()),
                                sum(cost.node_cost.values()), delta=1e-6)
-        self.assertLess(elapsed, 5.0, "parse and allocate took %.2f s" % elapsed)
+        self.assertLess(elapsed, 5.0, "read, parse and allocate took %.2f s" % elapsed)
 
 
 if __name__ == "__main__":

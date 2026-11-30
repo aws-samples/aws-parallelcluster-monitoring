@@ -294,6 +294,161 @@ class SlurmClientTest(unittest.TestCase):
         self.check_no_client()                                            # no fallback to the lookup
 
 
+class SlurmBinariesTest(unittest.TestCase):
+    """The Slurm client lookup (v3.0's design "Slurm binaries", moved from
+    the cost collector), through the injected file-system root."""
+
+    def setUp(self):
+        self.scratch = fakes.Scratch()
+        self.root = self.scratch.path("root")
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def client(self, path, names=("squeue", "scontrol")):
+        directory = self.root + path if path.startswith("/opt") else path
+        os.makedirs(directory, exist_ok=True)
+        for name in names:
+            fakes.write_executable(os.path.join(directory, name), "#!/bin/sh\nexit 0\n")
+        return directory
+
+    def tree(self, version):
+        return self.client("/opt/aws/pcs/scheduler/slurm-%s/bin" % version)
+
+    def link(self, target):
+        os.makedirs(self.root + "/etc/aws/pcs/scheduler", exist_ok=True)
+        os.symlink(target, self.root + "/etc/aws/pcs/scheduler/slurm")
+
+    def cache(self, version):
+        """The cost collector's prices.json with a cached get-cluster result."""
+        path = self.root + ss.COST_PRICES_FILE
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump({"schema": 1, "entries": {"pcs|cluster": {
+                "value": {"size": "SMALL", "status": "ACTIVE", "accounting_mode": "NONE",
+                          "scheduler_version": version},
+                "unit": "", "fetched_at": fakes.START, "last_attempt_at": fakes.START, "last_error": None}}}, f)
+
+    def make_run(self, platform="pcs", override=None, path=""):
+        return ss.Run(ss.Config(platform, "native", bin_dir=override),
+                      ss.Deps(runner=fakes.FakeRunner(), clock=fakes.FakeClock(), root=self.root,
+                              environ={"PATH": path}))
+
+    def find(self, platform="pcs", version=None, override=None, path=""):
+        if version is not None:
+            self.cache(version)
+        return ss.find_slurm_bin(self.make_run(platform, override, path))
+
+    def test_parallelcluster(self):
+        self.assertEqual(self.find("parallelcluster"), (None, None))
+        d = self.client("/opt/slurm/bin")
+        self.assertEqual(self.find("parallelcluster"), (d, "/opt/slurm/bin"))
+
+    def test_symlink_target_wins(self):
+        for v in ("25.05", "25.11", "26.05"):
+            self.tree(v)
+        self.link("/opt/aws/pcs/scheduler/slurm-26.05")
+        self.assertEqual(self.find(version="25.11"),
+                         (self.root + "/opt/aws/pcs/scheduler/slurm-26.05/bin", "symlink /etc/aws/pcs/scheduler/slurm"))
+
+    def test_relative_symlink(self):
+        self.tree("25.11")
+        self.tree("26.05")
+        self.link("slurm-25.11/")
+        self.assertEqual(self.find()[0], self.root + "/opt/aws/pcs/scheduler/slurm-25.11/bin")
+
+    def test_scheduler_version_from_the_cache(self):
+        for v in ("25.05", "25.11", "26.05"):
+            self.tree(v)
+        self.assertEqual(self.find(version="25.11"),
+                         (self.root + "/opt/aws/pcs/scheduler/slurm-25.11/bin", "pcs scheduler.version"))
+        self.assertEqual(self.find(version="26.05"),
+                         (self.root + "/opt/aws/pcs/scheduler/slurm-26.05/bin", "pcs scheduler.version"))
+
+    def test_unreadable_cache_skips_the_candidate(self):
+        self.tree("25.11")
+        self.tree("26.05")
+        with self.assertLogs(ss.LOG, "DEBUG") as logs:
+            self.assertEqual(self.find(), (None, None))                     # no prices.json
+        self.assertTrue(any("no cached PCS scheduler version" in line for line in logs.output))
+        os.makedirs(os.path.dirname(self.root + ss.COST_PRICES_FILE))
+        with open(self.root + ss.COST_PRICES_FILE, "w") as f:
+            f.write("{")
+        with self.assertLogs(ss.LOG, "DEBUG") as logs:
+            self.assertEqual(self.find(), (None, None))
+        self.assertTrue(any("doesn't parse: no cached PCS scheduler version" in line for line in logs.output))
+
+    def test_single_tree(self):
+        self.tree("26.05")
+        self.assertEqual(self.find(), (self.root + "/opt/aws/pcs/scheduler/slurm-26.05/bin",
+                                       "only tree under /opt/aws/pcs/scheduler"))
+
+    def test_several_trees_are_not_guessed(self):
+        self.tree("25.11")
+        self.tree("26.05")
+        self.assertEqual(self.find(), (None, None))
+        run = self.make_run("pcs")
+        with self.assertLogs(ss.LOG, "DEBUG") as logs:
+            bin_dir, found_by, outcomes = ss.run_commands(run)
+        self.assertEqual((bin_dir, found_by), (None, None))
+        self.assertEqual([(o.name, o.code) for o in outcomes], [(n, "SlurmNotFound") for n in NATIVE])
+        self.assertEqual(run.deps.runner.calls, [])
+        self.assertTrue(any("2 Slurm trees" in line for line in logs.output))
+        self.assertTrue(any(line.startswith("WARNING:slurm_snapshot:Slurm client not found: SlurmNotFound")
+                            for line in logs.output))
+
+    def test_values_that_fail_the_checks_are_skipped(self):
+        self.tree("25.11")
+        self.tree("26.05")
+        self.client("/opt/aws/pcs/scheduler/slurm-latest/bin")
+        self.link("/opt/aws/pcs/scheduler/slurm-latest")              # basename doesn't match
+        with self.assertLogs(ss.LOG, "DEBUG") as logs:
+            self.assertEqual(self.find(version="25.11.1"), (None, None))     # nor does the version
+        self.assertTrue(any("points to 'slurm-latest': skipped" in line for line in logs.output))
+        self.assertTrue(any("scheduler version '25.11.1': skipped" in line for line in logs.output))
+
+    def test_missing_tree_falls_through(self):
+        self.tree("25.11")
+        self.link("/opt/aws/pcs/scheduler/slurm-26.05")               # the node's version isn't installed
+        self.assertEqual(self.find()[0], self.root + "/opt/aws/pcs/scheduler/slurm-25.11/bin")
+
+    def test_path(self):
+        a = self.client(self.scratch.path("a"), names=("squeue",))     # half a client
+        b = self.client(self.scratch.path("b"))
+        self.assertEqual(self.find(path="relative/bin:%s:%s" % (a, b)), (b, "PATH"))
+        self.tree("25.11")
+        self.tree("26.05")
+        self.assertEqual(self.find(path=b), (b, "PATH"))                # after the PCS candidates
+        os.chmod(os.path.join(b, "scontrol"), 0o644)                    # no execute bit: not a client
+        self.assertEqual(self.find(path=b), (None, None))
+
+    def test_override(self):
+        d = self.client(self.scratch.path("override"))
+        self.client("/opt/slurm/bin")
+        self.assertEqual(self.find("parallelcluster", override=d), (d, "SLURM_SNAPSHOT_BIN_DIR"))
+        empty = self.scratch.path("empty")
+        os.mkdir(empty)
+        self.assertEqual(self.find("parallelcluster", override=empty), (None, None))   # no fallback
+        self.assertEqual(self.find("parallelcluster", override="relative/dir"), (None, None))
+
+    def test_harness_override_end_to_end(self):
+        h = fakes.SnapshotHarness("parallelcluster")
+        try:
+            del h.environ["SLURM_SNAPSHOT_BIN_DIR"]
+            h.environ["PATH"] = h.scratch.path("empty")
+            self.assertEqual(h.run(), 0)
+            self.assertEqual(command_ok(h.metrics()), {n: 0 for n in NATIVE})
+            self.assertEqual(h.snapshot()["commands"]["squeue"]["code"], "SlurmNotFound")
+            os.makedirs(h.scratch.path("opt", "slurm", "bin"))
+            fakes.write_slurm_stubs(h.scratch.path("opt", "slurm", "bin"), fakes.SLURM_NODES["parallelcluster"])
+            h.clock.advance(60)
+            self.assertEqual(h.run(), 0)
+            self.assertEqual(command_ok(h.metrics()), {n: 1 for n in NATIVE})
+            self.assertEqual(h.snapshot()["found_by"], "/opt/slurm/bin")
+        finally:
+            h.close()
+
+
 class SnapshotDocumentTest(unittest.TestCase):
     """design "Reference: snapshot.json"."""
 

@@ -8,12 +8,19 @@
 Runs as root from cluster-cost.timer every 60 seconds on the monitoring node
 (the ParallelCluster head node or a PCS login node). Each run finds the
 cluster's running instances, lists their EBS volumes, reads Slurm's nodes
-and jobs, refreshes the cached prices that are due, prices every instance,
-volume and PCS fee, splits the compute node cost among Slurm users and
-accounts, adds the run to the accumulated totals, and writes the rates, the
-totals and the health of the run to node_exporter's textfile directory:
+and jobs from the snapshot that slurm-snapshot writes every minute,
+refreshes the cached prices that are due, prices every instance, volume and
+PCS fee, splits the compute node cost among Slurm users and accounts, adds
+the run to the accumulated totals, and writes the rates, the totals and the
+health of the run to node_exporter's textfile directory:
 
     /var/lib/prometheus/node-exporter/cluster_cost.prom
+
+The collector runs no Slurm command. It reads the root-only
+/var/lib/aws-parallelcluster-monitoring/slurm-snapshot/snapshot.json, the
+output of `scontrol show nodes --json` and `squeue --json` (reduced to the
+jobs that hold resources), when it is at most 150 s old; otherwise the slurm
+stage fails with SlurmSnapshotUnavailable.
 
 Configuration comes from the environment (the unit's EnvironmentFile,
 /etc/aws-parallelcluster-monitoring/cluster-cost.env): PLATFORM, CLUSTER_ID
@@ -34,6 +41,7 @@ configuration is invalid. Standard library only, Python 3.7 or later.
 import argparse
 import calendar
 import datetime
+import errno
 import fcntl
 import json
 import logging
@@ -80,7 +88,8 @@ SOURCE_CODES = frozenset([
 ])
 STAGE_CODES = {
     "discovery": ("NoInstancesFound",),
-    "slurm": ("SlurmNotFound", "SlurmCommandFailed", "Timeout", "SlurmJsonInvalid", "NodeMappingIncomplete"),
+    "slurm": ("SlurmNotFound", "SlurmCommandFailed", "Timeout", "SlurmJsonInvalid", "NodeMappingIncomplete",
+              "SlurmSnapshotUnavailable"),
     "state": ("StateWriteFailed", "StateUnreadable"),
 }
 INTERNAL_ERROR = "InternalError"
@@ -163,12 +172,14 @@ VOLUME_RECORD_MAX_AGE = HOUR
 VOLUME_CHUNK = 100
 
 # --- Slurm (design "Allocation (users, accounts, idle)") -------------------------
-PC_SLURM_BIN = "/opt/slurm/bin"
-PCS_SLURM_LINK = "/etc/aws/pcs/scheduler/slurm"
-PCS_SCHEDULER_DIR = "/opt/aws/pcs/scheduler"
-SLURM_COMMANDS = ("squeue", "scontrol")
-SCONTROL_ARGS = ("show", "nodes", "--json")
-SQUEUE_ARGS = ("--json", "--states=RUNNING,CONFIGURING,COMPLETING")
+# slurm-snapshot (slurm_snapshot.py) runs scontrol and squeue once a minute
+# and writes their documents here, root-only; the slurm stage reads them.
+SNAPSHOT_FILE = "/var/lib/aws-parallelcluster-monitoring/slurm-snapshot/snapshot.json"
+SNAPSHOT_SCHEMA = 1
+SNAPSHOT_MAX_AGE = 150.0    # one missed run of the 60 s timer
+SNAPSHOT_MAX_AHEAD = 60.0   # clock steps between the two timers
+# The codes of a failed command in the snapshot, as slurm_snapshot assigns them.
+SNAPSHOT_COMMAND_CODES = frozenset(["SlurmNotFound", "Timeout", "SlurmCommandFailed", "SlurmJsonInvalid"])
 # Jobs in these states hold resources. For the mapping check (step 8), a node
 # is busy when it holds a RUNNING job that is neither CONFIGURING nor
 # COMPLETING, and isn't in one of the node states of booting or lost nodes.
@@ -198,7 +209,6 @@ NODE_GROUP_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 SCHEDULER_VERSION_RE = re.compile(r"^[0-9]{2}\.[0-9]{2}$")
 ADVANCED_TIER_RE = re.compile(r"^(p|trn)[0-9]")
 AWS_ERROR_RE = re.compile(r"An error occurred \(([A-Za-z0-9._-]+)\)")
-SLURM_TREE_RE = re.compile(r"^slurm-[0-9]{2}\.[0-9]{2}$")
 COUNT_RE = re.compile(r"^[0-9]+$")
 MONTH_RE = re.compile(r"^[0-9]{4}-[0-9]{2}$")
 LABEL_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
@@ -234,7 +244,6 @@ class Config:
     login_node_group_id: Optional[str] = None
     state_dir: str = STATE_DIR_DEFAULT
     textfile_dir: str = TEXTFILE_DIR_DEFAULT
-    slurm_bin_dir: Optional[str] = None
     debug: bool = False
 
 
@@ -254,7 +263,6 @@ def load_config(environ):
     login_node_group_id = environ.get("LOGIN_NODE_GROUP_ID") or None
     if login_node_group_id is not None and not NODE_GROUP_ID_RE.match(login_node_group_id):
         raise ConfigError("LOGIN_NODE_GROUP_ID %r is not a valid compute node group ID" % login_node_group_id[:140])
-    slurm_bin_dir = environ.get("CLUSTER_COST_SLURM_BIN_DIR") or None
     return Config(
         platform=platform,
         cluster_id=cluster_id,
@@ -262,7 +270,6 @@ def load_config(environ):
         login_node_group_id=login_node_group_id,
         state_dir=environ.get("CLUSTER_COST_STATE_DIR") or STATE_DIR_DEFAULT,
         textfile_dir=environ.get("CLUSTER_COST_TEXTFILE_DIR") or TEXTFILE_DIR_DEFAULT,
-        slurm_bin_dir=slurm_bin_dir,
         debug=environ.get("CLUSTER_COST_DEBUG") == "1",
     )
 
@@ -909,9 +916,9 @@ class PriceCache:
 # =============================================================================
 class Deps:
     """Everything that tests replace: the command runner, the clock, the
-    expected owner of the output directories, the file-system root (for the
-    Slurm lookups), the caller's environment, stdout (for --dry-run) and
-    the log stream."""
+    expected owner of the output directories and of the snapshot, the
+    file-system root (for the snapshot's path), the caller's environment,
+    stdout (for --dry-run) and the log stream."""
 
     def __init__(self, runner=None, clock=None, owner_uid=0, root="/", environ=None, stdout=None,
                  stderr=None):
@@ -1378,12 +1385,15 @@ class SlurmShare:
 
 
 class SlurmData:
-    """What the slurm stage read: the client, the nodes, the job allocations
-    and the mapping of nodes to instances."""
+    """What the slurm stage read from the snapshot: the client that
+    slurm-snapshot used, the nodes, the job allocations and the mapping of
+    nodes to instances."""
 
     def __init__(self, bin_dir=None, found_by=None):
         self.bin_dir = bin_dir
         self.found_by = found_by
+        self.snapshot_taken_at = None   # the snapshot's taken_at, when it has a numeric one
+        self.snapshot_age = None        # seconds since then
         self.data_parser = {}
         self.nodes = {}             # name -> SlurmNode
         self.shares = []            # SlurmShare
@@ -1399,109 +1409,74 @@ def _rooted(run, path):
     return (run.deps.root or "/").rstrip("/") + path
 
 
-def _has_slurm_client(directory):
-    for name in SLURM_COMMANDS:
-        path = os.path.join(directory, name)
-        if not (os.path.isfile(path) and os.access(path, os.X_OK)):
-            return False
-    return True
-
-
-def _pcs_slurm_candidates(run):
-    """PCS, in order: the node's configured version (the symlink), the
-    cluster's scheduler.version from the cached get-cluster result, and the
-    only Slurm tree. Values that fail their checks are skipped (DEBUG)."""
-    out = []
-    link = _rooted(run, PCS_SLURM_LINK)
-    if os.path.islink(link):
-        try:
-            name = os.path.basename(os.readlink(link).rstrip("/"))
-        except OSError:
-            name = ""
-        if SLURM_TREE_RE.match(name):
-            out.append(("symlink " + PCS_SLURM_LINK, _rooted(run, "%s/%s/bin" % (PCS_SCHEDULER_DIR, name))))
-        else:
-            LOG.debug("%s points to %r: skipped", PCS_SLURM_LINK, name[:64])
-    value = run.cache.value("pcs|cluster")
-    version = value.get("scheduler_version") if isinstance(value, dict) else None
-    if isinstance(version, str) and SCHEDULER_VERSION_RE.match(version):
-        out.append(("pcs scheduler.version", _rooted(run, "%s/slurm-%s/bin" % (PCS_SCHEDULER_DIR, version))))
-    elif version is not None:
-        LOG.debug("cached PCS scheduler version %r: skipped", str(version)[:32])
-    base = _rooted(run, PCS_SCHEDULER_DIR)
+def load_snapshot(run):
+    """design D4: snapshot.json, as (document, taken_at, None) when it can be
+    used, or (None, taken_at or None, why it can't be). The file must be a regular file owned by deps.owner_uid (root in production),
+    parse with schema 1, and have started at most 150 s before this run, or
+    at most 60 s after it."""
+    path = _rooted(run, SNAPSHOT_FILE)
     try:
-        trees = sorted(n for n in os.listdir(base) if SLURM_TREE_RE.match(n) and os.path.isdir(os.path.join(base, n)))
-    except OSError:
-        trees = []
-    if len(trees) == 1:
-        out.append(("only tree under " + PCS_SCHEDULER_DIR, os.path.join(base, trees[0], "bin")))
-    elif trees:
-        LOG.debug("%d Slurm trees under %s (%s): none picked", len(trees), PCS_SCHEDULER_DIR, ", ".join(trees))
-    return out
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as e:
+        if e.errno == errno.ENOENT:
+            return None, None, "%s is missing" % SNAPSHOT_FILE
+        if e.errno == errno.ELOOP:
+            return None, None, "%s is not a regular file: a symlink" % SNAPSHOT_FILE
+        return None, None, "%s can't be opened: %s" % (SNAPSHOT_FILE, e.strerror)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, None, "%s is not a regular file" % SNAPSHOT_FILE
+        if st.st_uid != run.deps.owner_uid:
+            return None, None, "%s is owned by uid %d, not %d" % (SNAPSHOT_FILE, st.st_uid, run.deps.owner_uid)
+        with os.fdopen(fd, "rb") as f:
+            fd = None
+            data = f.read()
+    except OSError as e:
+        return None, None, "%s can't be read: %s" % (SNAPSHOT_FILE, e.strerror)
+    finally:
+        if fd is not None:
+            os.close(fd)
+    try:
+        doc = json.loads(data.decode("utf-8"))
+    except ValueError:
+        doc = None
+    if not isinstance(doc, dict):
+        return None, None, "%s is not a JSON object" % SNAPSHOT_FILE
+    schema = doc.get("schema")
+    if not _int_ge(schema, SNAPSHOT_SCHEMA) or schema != SNAPSHOT_SCHEMA:
+        return None, None, "%s has schema %s, not %d" % (SNAPSHOT_FILE, json.dumps(schema)[:32], SNAPSHOT_SCHEMA)
+    taken_at = doc.get("taken_at")
+    if not _finite(taken_at):
+        return None, None, "%s has no numeric taken_at" % SNAPSHOT_FILE
+    age = run.now - taken_at
+    if age > SNAPSHOT_MAX_AGE:
+        return None, taken_at, "%s is %.1f s old, more than %.0f s" % (SNAPSHOT_FILE, age, SNAPSHOT_MAX_AGE)
+    if age < -SNAPSHOT_MAX_AHEAD:
+        return None, taken_at, "%s is dated %.1f s in the future, more than %.0f s" % (
+            SNAPSHOT_FILE, -age, SNAPSHOT_MAX_AHEAD)
+    return doc, taken_at, None
 
 
-def find_slurm_bin(run):
-    """(directory, how it was found) of the Slurm client, or (None, None): the
-    first candidate of design "Slurm binaries" that holds executable squeue
-    and scontrol. No shell is run, and of several PCS trees none is guessed."""
-    override = run.config.slurm_bin_dir
-    if override is not None:
-        if os.path.isabs(override) and _has_slurm_client(override):
-            return override, "CLUSTER_COST_SLURM_BIN_DIR"
-        LOG.debug("CLUSTER_COST_SLURM_BIN_DIR %s holds no executable squeue and scontrol", override[:200])
-        return None, None
-    if run.config.platform == "parallelcluster":
-        candidates = [(PC_SLURM_BIN, _rooted(run, PC_SLURM_BIN))]
-    else:
-        candidates = _pcs_slurm_candidates(run)
-    environ = run.deps.environ if run.deps.environ is not None else os.environ
-    candidates += [("PATH", d) for d in (environ.get("PATH") or "").split(os.pathsep) if os.path.isabs(d)]
-    for how, directory in candidates:
-        if _has_slurm_client(directory):
-            return directory, how
-        LOG.debug("no executable squeue and scontrol in %s (%s)", directory, how)
-    return None, None
-
-
-def slurm_command(run, stage, directory, name, args, list_key):
-    """Run one Slurm command with the timeout of a required call. The parsed
-    JSON object, or None after failing the stage with its code."""
-    timeout = run.deadline.required_timeout()
-    if timeout is None:
-        LOG.warning("%s skipped: run deadline", name)
-        run.calls.append({"call": name, "code": "Timeout", "skipped": True})
-        stage.fail("Timeout", "%s skipped: run deadline" % name)
-        return None
-    result = run.deps.runner([os.path.join(directory, name)] + list(args), timeout, run.env)
-    stderr = " ".join((result.stderr or "").split())[:200]
-    data, code, message = None, None, ""
-    if result.not_found:
-        code, message = "SlurmNotFound", "%s couldn't be executed: %s" % (name, stderr)
-    elif result.timed_out:
-        code, message = "Timeout", "%s killed after %.0f s" % (name, timeout)
-    elif result.rc != 0:
-        code, message = "SlurmCommandFailed", "%s exited with %d: %s" % (name, result.rc, stderr)
-    else:
-        data = _parse_json(result.stdout)
-        if not isinstance(data, dict):
-            code, message = "SlurmJsonInvalid", "%s printed no JSON object" % name
-        else:
-            warnings = data.get("warnings")
-            for w in warnings if isinstance(warnings, list) else []:
-                LOG.debug("%s warning: %s", name, _slurm_message(w))
-            errors = data.get("errors")
-            if errors is not None and not isinstance(errors, list):
-                code, message = "SlurmJsonInvalid", "%s printed an errors field that isn't a list" % name
-            elif errors:
-                code, message = "SlurmCommandFailed", "%s reported an error: %s" % (name, _slurm_message(errors[0]))
-            elif not isinstance(data.get(list_key), list):
-                code, message = "SlurmJsonInvalid", "%s printed no %s list" % (name, list_key)
-    run.calls.append({"call": name, "code": code, "seconds": round(result.duration, 3)})
+def snapshot_document(doc, name, list_key):
+    """The document of one command (scontrol or squeue) in the snapshot, as
+    (document, None), or (None, (code, message)) when the command failed or
+    its document has no list_key list. Its warnings are logged at DEBUG."""
+    entry = _nested(doc, "commands", name)
+    code = entry.get("code") if isinstance(entry, dict) else None
     if code is not None:
-        LOG.warning("%s failed: %s: %s", name, code, message)
-        stage.fail(code, message)
-        return None
-    return data
+        message = " ".join(str(entry.get("message") or "").split())[:200]
+        if code not in SNAPSHOT_COMMAND_CODES:
+            return None, ("SlurmSnapshotUnavailable", "%s has the unknown %s code %s" % (
+                SNAPSHOT_FILE, name, str(code)[:32]))
+        return None, (code, message)
+    data = doc.get(list_key)
+    if not isinstance(data, dict) or not isinstance(data.get(list_key), list):
+        return None, ("SlurmJsonInvalid", "%s has no %s list for %s" % (SNAPSHOT_FILE, list_key, name))
+    warnings = data.get("warnings")
+    for w in warnings if isinstance(warnings, list) else []:
+        LOG.debug("%s warning: %s", name, _slurm_message(w))
+    return data, None
 
 
 def _data_parser(doc):
@@ -1639,22 +1614,30 @@ def map_slurm_nodes(nodes, instances, holding):
 
 
 def read_slurm(run, stage, instances):
-    """Step 5: resolve the Slurm client, read nodes and jobs, map the nodes
-    to the running instances and run the mapping check (Allocation step 8)."""
-    directory, how = find_slurm_bin(run)
-    slurm = SlurmData(directory, how)
+    """Step 5: read Slurm's nodes and jobs from the snapshot (design D4), map
+    the nodes to the running instances and run the mapping check (Allocation
+    step 8). It makes no call, so it has no deadline gate."""
+    slurm = SlurmData()
     run.slurm = slurm
-    if directory is None:
-        message = "no directory with executable squeue and scontrol"
-        LOG.warning("slurm failed: SlurmNotFound: %s", message)
-        stage.fail("SlurmNotFound", message)
+    doc, taken_at, problem = load_snapshot(run)
+    age = run.now - taken_at if taken_at is not None else None
+    slurm.snapshot_taken_at, slurm.snapshot_age = taken_at, age
+    failure = ("SlurmSnapshotUnavailable", problem) if problem is not None else None
+    docs = {}
+    if failure is None:
+        slurm.bin_dir = _text(doc.get("slurm_bin_dir"))
+        slurm.found_by = _text(doc.get("found_by"))
+        for name, list_key in (("scontrol", "nodes"), ("squeue", "jobs")):
+            docs[name], failure = snapshot_document(doc, name, list_key)
+            if failure is not None:
+                break
+    run.calls.append({"call": "slurm snapshot", "code": failure[0] if failure is not None else None,
+                      "age_seconds": round(age, 1) if age is not None else None})
+    if failure is not None:
+        LOG.warning("slurm failed: %s: %s", *failure)
+        stage.fail(*failure)
         return None
-    nodes_doc = slurm_command(run, stage, directory, "scontrol", SCONTROL_ARGS, "nodes")
-    if nodes_doc is None:
-        return None
-    jobs_doc = slurm_command(run, stage, directory, "squeue", SQUEUE_ARGS, "jobs")
-    if jobs_doc is None:
-        return None
+    nodes_doc, jobs_doc = docs["scontrol"], docs["squeue"]
     slurm.data_parser = {"scontrol": _data_parser(nodes_doc), "squeue": _data_parser(jobs_doc)}
     slurm.nodes = parse_slurm_nodes(nodes_doc["nodes"])
     parse_slurm_jobs(slurm, jobs_doc["jobs"])
@@ -2890,8 +2873,18 @@ def write_run_report(directory, report):
     write_json_atomic(directory, REPORT_FILE, report)
 
 
+def _snapshot_iso(t):
+    """The snapshot's taken_at as ISO 8601, or None: a stale snapshot's value
+    can be any finite number."""
+    try:
+        return utc_iso(t) if t is not None else None
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def slurm_report(run, alloc):
-    """The part-2 fields of last-run.json: the Slurm client directory, the
+    """The part-2 fields of last-run.json: the Slurm client directory that
+    the snapshot used, when the snapshot was taken and its age, the
     data_parser versions, the node mapping, the busy unmapped nodes and the
     per-node shares (kept also when the mapping check failed)."""
     slurm = run.slurm
@@ -2900,6 +2893,8 @@ def slurm_report(run, alloc):
     return {
         "bin_dir": slurm.bin_dir,
         "found_by": slurm.found_by,
+        "snapshot_taken_at": _snapshot_iso(slurm.snapshot_taken_at),
+        "snapshot_age_seconds": round(slurm.snapshot_age, 1) if slurm.snapshot_age is not None else None,
         "data_parser": slurm.data_parser,
         "nodes": len(slurm.nodes),
         "jobs": slurm.jobs,

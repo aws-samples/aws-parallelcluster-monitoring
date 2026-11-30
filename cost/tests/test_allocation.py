@@ -383,7 +383,7 @@ class MappingFailureTest(unittest.TestCase):
             self.assertEqual(m.stages_ok()["slurm"], 1)
             self.assertTrue(m.series("cluster_cost_idle_nodes"))
             h.clock.advance(60)
-            h.runner.on(fakes.is_command("squeue"), cc.CommandResult(rc=1, stderr="squeue: error\n"))
+            h.write_snapshot(codes={"squeue": ("SlurmCommandFailed", "squeue exited with 1: squeue: error")})
             h.run()
             m = h.metrics()
             self.assertEqual(m.stage_errors()["slurm"], "SlurmCommandFailed")

@@ -1,6 +1,8 @@
 """The slurm stage: Slurm parsing (AC 35, AC 44) for data_parser v0.0.42,
-v0.0.44 and v0.0.45 and the edge cases, the commands and their failure
-codes, and the Slurm binaries of design "Slurm binaries"."""
+v0.0.44 and v0.0.45 and the edge cases, and the read of the Slurm snapshot
+(v3.4 design D4): the failure codes of its commands and the causes of
+SlurmSnapshotUnavailable. The Slurm client lookup is slurm_snapshot's, in
+test_slurm_snapshot.py."""
 import json
 import os
 import unittest
@@ -23,13 +25,13 @@ def instances(platform):
     return [out[k] for k in sorted(out)]
 
 
-def make_run(platform="parallelcluster", root="/nonexistent-root", slurm_bin_dir=None, path=""):
+def make_run(platform="parallelcluster", root="/nonexistent-root"):
     config = cc.Config(platform=platform, cluster_id=fakes.PC_CLUSTER if platform == "parallelcluster"
                        else fakes.PCS_CLUSTER, region=fakes.REGION, state_dir="/nonexistent",
-                       textfile_dir="/nonexistent", slurm_bin_dir=slurm_bin_dir)
+                       textfile_dir="/nonexistent")
     clock = fakes.FakeClock()
-    return cc.Run(config, cc.Deps(runner=fakes.FakeRunner(clock), clock=clock, root=root,
-                                  environ={"PATH": path}))
+    return cc.Run(config, cc.Deps(runner=fakes.FakeRunner(clock), clock=clock, owner_uid=os.getuid(), root=root,
+                                  environ={}))
 
 
 def parsed(nodes, jobs):
@@ -270,8 +272,10 @@ class LiveFixtureTest(unittest.TestCase):
         self.assertEqual(gres, {"pcs-slurm-25.11.8": "gpu:T4:1", "pcs-slurm-26.05.5": "gpu:T4:1(S:0)"})
 
 
-class SlurmCommandTest(unittest.TestCase):
-    """The commands, their timeouts and their failure codes."""
+class SnapshotReadTest(unittest.TestCase):
+    """design D4 and "Reference: the cost collector": the slurm stage reads
+    snapshot.json, propagates the code of a failed command, and fails with
+    SlurmSnapshotUnavailable when the file can't be used."""
 
     def setUp(self):
         self.h = fakes.Harness("pcs")
@@ -280,36 +284,37 @@ class SlurmCommandTest(unittest.TestCase):
     def tearDown(self):
         self.h.close()
 
-    def slurm_calls(self):
-        return [c for c in self.h.runner.calls if os.path.basename(c.argv[0]) in ("scontrol", "squeue")]
+    def snapshot_calls(self):
+        return [c for c in self.h.report()["calls"] if c["call"] == "slurm snapshot"]
 
-    def test_commands_and_timeouts(self):
-        self.assertEqual(self.h.run(), 0)
-        calls = self.slurm_calls()
-        self.assertEqual([c.argv for c in calls], [
-            [os.path.join(self.h.slurm_bin, "scontrol"), "show", "nodes", "--json"],
-            [os.path.join(self.h.slurm_bin, "squeue"), "--json", "--states=RUNNING,CONFIGURING,COMPLETING"]])
-        self.assertEqual([c.timeout for c in calls], [30.0, 30.0])
-        self.assertNotIn("AWS_ACCESS_KEY_ID", calls[0].env)
-        self.assertEqual(self.h.metrics().stages_ok()["slurm"], 1)
+    def read(self, owner_uid=None):
+        """read_slurm() on the snapshot as it is (no refresh): (stage, logs)."""
+        deps = self.h.deps()
+        if owner_uid is not None:
+            deps.owner_uid = owner_uid
+        run = cc.Run(cc.load_config(self.h.environ), deps)
+        stage = run.health.stage("slurm")
+        with self.assertLogs(cc.LOG, "DEBUG") as logs:
+            cc.LOG.debug("start")
+            cc.read_slurm(run, stage, instances("pcs"))
+        self.assertEqual([c["call"] for c in run.calls], ["slurm snapshot"])
+        self.assertEqual(run.calls[0]["code"], stage.code)
+        return stage, logs.output
 
-    def test_timeout_is_the_time_left(self):
-        self.h.runner.on(fakes.has_arg("tag:aws:pcs:cluster-id"),
-                         fakes.ok(fakes.fixture_text("aws", "pcs-describe-instances-cluster-id.json")), seconds=82)
-        self.h.run()
-        self.assertEqual([c.timeout for c in self.slurm_calls()], [18.0, 18.0])
+    def unavailable(self, cause, owner_uid=None):
+        stage, logs = self.read(owner_uid)
+        self.assertEqual(stage.code, "SlurmSnapshotUnavailable", cause)
+        message = stage.describe()["message"]
+        self.assertTrue(message.startswith(cc.SNAPSHOT_FILE + " "), message)
+        self.assertIn(cause, message)
+        self.assertIn("WARNING:cluster_cost:slurm failed: SlurmSnapshotUnavailable: " + message, logs)
+        return message
 
-    def test_cannot_start_before_the_deadline(self):
-        self.h.runner.on(fakes.has_arg("tag:aws:pcs:cluster-id"),
-                         fakes.ok(fakes.fixture_text("aws", "pcs-describe-instances-cluster-id.json")), seconds=90)
-        self.h.runner.on(("describe-volumes",), fakes.ok({"Volumes": []}), seconds=6)
-        self.h.run()
-        self.assertEqual(self.slurm_calls(), [])
-        self.assertEqual(self.h.metrics().stage_errors()["slurm"], "Timeout")
-        self.assertIn("WARNING scontrol skipped: run deadline", self.h.log())
-
-    def failure(self, command, answer):
-        self.h.runner.on(fakes.is_command(command), answer)
+    def failure(self, **snapshot):
+        """A full run with this snapshot: no allocation series, the cost
+        lines kept, collector_up 0. Returns the slurm stage's code."""
+        self.h.write_snapshot(**snapshot)
+        self.h.clock.advance(60)
         self.assertEqual(self.h.run(), 0)
         m = self.h.metrics()
         for family in ("cluster_cost_user_usd_per_hour", "cluster_cost_unallocated_usd_per_hour",
@@ -317,40 +322,103 @@ class SlurmCommandTest(unittest.TestCase):
             self.assertEqual(m.series(family), [], family)
         self.assertTrue(m.series("cluster_cost_usd_per_hour"))
         self.assertEqual(m.value("cluster_cost_collector_up"), 0)
-        return m.stage_errors()["slurm"]
+        code = m.stage_errors()["slurm"]
+        self.assertEqual([c["code"] for c in self.snapshot_calls()], [code])
+        return code
 
-    def test_errors_array_with_exit_0(self):
-        """AC 44: exit 0 and a non-empty errors array fail the stage."""
-        answer = fakes.ok(stub_slurm.read("jobs-errors.json"))
-        self.assertEqual(self.failure("squeue", answer), "SlurmCommandFailed")
-        self.assertIn("WARNING squeue failed: SlurmCommandFailed: squeue reported an error: "
-                      "Unable to contact slurm controller (connect failure)", self.h.log())
-        self.assertNotIn("Retrying the connection", self.h.log())       # warnings only at DEBUG
+    def test_reads_the_snapshot_and_runs_no_command(self):
+        self.assertEqual(self.h.run(), 0)
+        self.assertEqual(self.h.metrics().stages_ok()["slurm"], 1)
+        self.assertEqual([c for c in self.h.runner.calls if c.argv[0] != "aws"], [])
+        self.assertEqual(self.snapshot_calls(), [{"call": "slurm snapshot", "code": None, "age_seconds": 0.0}])
+        slurm = self.h.report()["slurm"]
+        self.assertEqual((slurm["bin_dir"], slurm["found_by"]), (self.h.slurm_bin, "SLURM_SNAPSHOT_BIN_DIR"))
+        self.assertEqual((slurm["snapshot_taken_at"], slurm["snapshot_age_seconds"]), ("2026-11-25T12:00:00Z", 0.0))
 
-    def test_errors_array_on_scontrol(self):
-        doc = stub_slurm.load("nodes-v0.0.45.json")
-        doc["errors"] = [{"description": "Invalid node name specified", "error_number": 2017}]
-        self.assertEqual(self.failure("scontrol", fakes.ok(doc)), "SlurmCommandFailed")
-        self.assertEqual(len(self.slurm_calls()), 1)                    # squeue isn't run
+    def test_each_command_code_propagates(self):
+        for command, code, message in (
+                ("squeue", "SlurmCommandFailed", "squeue exited with 1: squeue: error: Unable to contact slurm "
+                                                 "controller"),
+                ("squeue", "SlurmCommandFailed", "squeue reported an error: Unable to contact slurm controller "
+                                                 "(connect failure)"),
+                ("scontrol", "Timeout", "scontrol killed after 30 s"),
+                ("squeue", "SlurmNotFound", "squeue couldn't be executed: [Errno 8] Exec format error"),
+                ("scontrol", "SlurmJsonInvalid", "scontrol printed no JSON object")):
+            self.assertEqual(self.failure(codes={command: (code, message)}), code, message)
+            self.assertEqual(self.h.report()["stages"]["slurm"],
+                             {"ok": False, "code": code, "why": "stage failed", "message": message})
+            self.assertIn("WARNING slurm failed: %s: %s" % (code, message), self.h.log())
 
-    def test_non_zero_exit(self):
-        answer = cc.CommandResult(rc=1, stderr="squeue: error: Unable to contact slurm controller\n")
-        self.assertEqual(self.failure("squeue", answer), "SlurmCommandFailed")
-        self.assertIn("squeue exited with 1: squeue: error: Unable to contact slurm controller", self.h.log())
+    def test_scontrol_is_checked_first(self):
+        self.assertEqual(self.failure(codes={"scontrol": "Timeout", "squeue": "SlurmCommandFailed"}), "Timeout")
 
-    def test_timed_out(self):
-        self.assertEqual(self.failure("scontrol", cc.CommandResult(rc=-9, timed_out=True)), "Timeout")
-        self.assertIn("scontrol killed after 30 s", self.h.log())
+    def test_command_document_without_its_list(self):
+        doc = fakes.snapshot_document(self.h.clock.wall() + 60, "nodes-v0.0.45.json", "jobs-v0.0.45.json")
+        doc["jobs"] = {"jobs": {}}
+        self.assertEqual(self.failure(raw=json.dumps(doc)), "SlurmJsonInvalid")
+        self.assertIn("has no jobs list for squeue", self.h.log())
 
-    def test_cannot_be_executed(self):
-        answer = cc.CommandResult(rc=127, stderr="[Errno 8] Exec format error", not_found=True)
-        self.assertEqual(self.failure("squeue", answer), "SlurmNotFound")
+    def test_missing(self):
+        os.unlink(self.h.snapshot_path())
+        self.unavailable("is missing")
+
+    def test_symlink(self):
+        path = self.h.snapshot_path()
+        os.rename(path, path + ".real")
+        os.symlink(path + ".real", path)
+        self.unavailable("is not a regular file: a symlink")
+
+    def test_not_a_regular_file(self):
+        path = self.h.snapshot_path()
+        os.unlink(path)
+        os.mkdir(path)
+        self.unavailable("is not a regular file")
+
+    def test_foreign_owner(self):
+        self.unavailable("is owned by uid %d, not %d" % (os.getuid(), os.getuid() + 1), owner_uid=os.getuid() + 1)
 
     def test_invalid_json(self):
-        for answer in (fakes.ok("squeue: no JSON plugin"), fakes.ok("[]"), fakes.ok({"jobs": {}}),
-                       fakes.ok({"jobs": [], "errors": "x"}), fakes.ok({"nodes": []})):
-            self.h.runner.reset()
-            self.assertEqual(self.failure("squeue", answer), "SlurmJsonInvalid", answer.stdout)
+        for raw in ("{", "[]", "\xff"):
+            self.h.write_snapshot(raw=raw)
+            self.unavailable("is not a JSON object")
+
+    def test_schema(self):
+        for schema in (2, True, "1", None):
+            self.h.write_snapshot(schema=schema)
+            self.unavailable("has schema %s, not 1" % json.dumps(schema))
+
+    def test_taken_at(self):
+        for taken_at in ("x", True, float("nan")):
+            self.h.write_snapshot(taken_at=taken_at)
+            self.unavailable("has no numeric taken_at")
+
+    def test_unknown_command_code(self):
+        self.h.write_snapshot(codes={"squeue": ("NoSuchCode", "x")})
+        self.unavailable("has the unknown squeue code NoSuchCode")
+
+    def test_age(self):
+        now = self.h.clock.wall()
+        self.h.write_snapshot(taken_at=now - 151)
+        self.unavailable("is 151.0 s old, more than 150 s")
+        self.h.write_snapshot(taken_at=now + 61)
+        self.unavailable("is dated 61.0 s in the future, more than 60 s")
+        for taken_at, age in ((now - 150, 150.0), (now + 60, -60.0)):              # the boundaries are accepted
+            self.h.write_snapshot(taken_at=taken_at)
+            stage, _ = self.read()
+            self.assertTrue(stage.ok, (age, stage.describe()))
+
+    def test_stale_snapshot_in_a_full_run(self):
+        self.assertEqual(self.failure(taken_at=self.h.clock.wall() + 60 - 151.25), "SlurmSnapshotUnavailable")
+        self.assertEqual(self.snapshot_calls()[0]["age_seconds"], 151.2)
+        slurm = self.h.report()["slurm"]
+        self.assertEqual((slurm["bin_dir"], slurm["nodes"], slurm["mapping"]), (None, 0, []))
+        self.assertEqual((slurm["snapshot_taken_at"], slurm["snapshot_age_seconds"]),
+                         ("2026-11-25T11:58:28Z", 151.2))
+        self.assertIn("failed stages: slurm=SlurmSnapshotUnavailable", self.h.log())
+
+    def test_absurd_taken_at_is_reported_as_null(self):
+        self.assertEqual(self.failure(taken_at=1e300), "SlurmSnapshotUnavailable")
+        self.assertIsNone(self.h.report()["slurm"]["snapshot_taken_at"])
 
     def test_warnings_at_debug_only(self):
         self.h.use_slurm("nodes-edge.json", "jobs-edge.json")
@@ -369,138 +437,13 @@ class SlurmCommandTest(unittest.TestCase):
         self.assertEqual((slurm["nodes"], slurm["jobs"]), (7, 6))
 
 
-class SlurmBinariesTest(unittest.TestCase):
-    """design "Slurm binaries", through the injected file-system root."""
-
-    def setUp(self):
-        self.scratch = fakes.Scratch()
-        self.root = self.scratch.path("root")
-
-    def tearDown(self):
-        self.scratch.cleanup()
-
-    def client(self, path, names=("squeue", "scontrol")):
-        directory = self.root + path if path.startswith("/opt") else path
-        os.makedirs(directory, exist_ok=True)
-        for name in names:
-            fakes.write_executable(os.path.join(directory, name), "#!/bin/sh\nexit 0\n")
-        return directory
-
-    def tree(self, version):
-        return self.client("/opt/aws/pcs/scheduler/slurm-%s/bin" % version)
-
-    def link(self, target):
-        os.makedirs(self.root + "/etc/aws/pcs/scheduler", exist_ok=True)
-        os.symlink(target, self.root + "/etc/aws/pcs/scheduler/slurm")
-
-    def find(self, platform="pcs", version=None, override=None, path=""):
-        run = make_run(platform, root=self.root, slurm_bin_dir=override, path=path)
-        if version is not None:
-            run.cache.record_success("pcs|cluster", {"size": "SMALL", "status": "ACTIVE", "accounting_mode": "NONE",
-                                                     "scheduler_version": version}, "", run.now)
-        return cc.find_slurm_bin(run)
-
-    def test_parallelcluster(self):
-        self.assertEqual(self.find("parallelcluster"), (None, None))
-        d = self.client("/opt/slurm/bin")
-        self.assertEqual(self.find("parallelcluster"), (d, "/opt/slurm/bin"))
-
-    def test_symlink_target_wins(self):
-        for v in ("25.05", "25.11", "26.05"):
-            self.tree(v)
-        self.link("/opt/aws/pcs/scheduler/slurm-26.05")
-        self.assertEqual(self.find(version="25.11"),
-                         (self.root + "/opt/aws/pcs/scheduler/slurm-26.05/bin", "symlink /etc/aws/pcs/scheduler/slurm"))
-
-    def test_relative_symlink(self):
-        self.tree("25.11")
-        self.tree("26.05")
-        self.link("slurm-25.11/")
-        self.assertEqual(self.find()[0], self.root + "/opt/aws/pcs/scheduler/slurm-25.11/bin")
-
-    def test_scheduler_version_from_the_cache(self):
-        for v in ("25.05", "25.11", "26.05"):
-            self.tree(v)
-        self.assertEqual(self.find(version="25.11"),
-                         (self.root + "/opt/aws/pcs/scheduler/slurm-25.11/bin", "pcs scheduler.version"))
-
-    def test_single_tree(self):
-        self.tree("26.05")
-        self.assertEqual(self.find(), (self.root + "/opt/aws/pcs/scheduler/slurm-26.05/bin",
-                                       "only tree under /opt/aws/pcs/scheduler"))
-
-    def test_several_trees_are_not_guessed(self):
-        self.tree("25.11")
-        self.tree("26.05")
-        self.assertEqual(self.find(), (None, None))
-        run = make_run("pcs", root=self.root)
-        stage = run.health.stage("slurm")
-        with self.assertLogs(cc.LOG, "DEBUG") as logs:
-            self.assertIsNone(cc.read_slurm(run, stage, instances("pcs")))
-        self.assertEqual(stage.code, "SlurmNotFound")
-        self.assertEqual(run.deps.runner.calls, [])
-        self.assertTrue(any("2 Slurm trees" in line for line in logs.output))
-        self.assertTrue(any(line.startswith("WARNING:cluster_cost:slurm failed: SlurmNotFound")
-                            for line in logs.output))
-
-    def test_values_that_fail_the_checks_are_skipped(self):
-        self.tree("25.11")
-        self.tree("26.05")
-        self.client("/opt/aws/pcs/scheduler/slurm-latest/bin")
-        self.link("/opt/aws/pcs/scheduler/slurm-latest")              # basename doesn't match
-        with self.assertLogs(cc.LOG, "DEBUG") as logs:
-            self.assertEqual(self.find(version="25.11.1"), (None, None))     # nor does the version
-        self.assertTrue(any("points to 'slurm-latest': skipped" in line for line in logs.output))
-        self.assertTrue(any("scheduler version '25.11.1': skipped" in line for line in logs.output))
-
-    def test_missing_tree_falls_through(self):
-        self.tree("25.11")
-        self.link("/opt/aws/pcs/scheduler/slurm-26.05")               # the node's version isn't installed
-        self.assertEqual(self.find()[0], self.root + "/opt/aws/pcs/scheduler/slurm-25.11/bin")
-
-    def test_path(self):
-        a = self.client(self.scratch.path("a"), names=("squeue",))     # half a client
-        b = self.client(self.scratch.path("b"))
-        self.assertEqual(self.find(path="relative/bin:%s:%s" % (a, b)), (b, "PATH"))
-        self.tree("25.11")
-        self.tree("26.05")
-        self.assertEqual(self.find(path=b), (b, "PATH"))                # after the PCS candidates
-        os.chmod(os.path.join(b, "scontrol"), 0o644)                    # no execute bit: not a client
-        self.assertEqual(self.find(path=b), (None, None))
-
-    def test_override(self):
-        d = self.client(self.scratch.path("override"))
-        self.client("/opt/slurm/bin")
-        self.assertEqual(self.find("parallelcluster", override=d), (d, "CLUSTER_COST_SLURM_BIN_DIR"))
-        empty = self.scratch.path("empty")
-        os.mkdir(empty)
-        self.assertEqual(self.find("parallelcluster", override=empty), (None, None))   # no fallback
-        self.assertEqual(self.find("parallelcluster", override="relative/dir"), (None, None))
-
-    def test_harness_override_end_to_end(self):
-        h = fakes.Harness("parallelcluster")
-        try:
-            del h.environ["CLUSTER_COST_SLURM_BIN_DIR"]
-            self.assertEqual(h.run(), 0)
-            self.assertEqual(h.metrics().stage_errors(), {"slurm": "SlurmNotFound"})
-            os.makedirs(h.scratch.path("opt", "slurm", "bin"))
-            fakes.write_slurm_stubs(h.scratch.path("opt", "slurm", "bin"), fakes.SLURM_NODES["parallelcluster"])
-            h.clock.advance(60)
-            self.assertEqual(h.run(), 0)
-            self.assertEqual(h.metrics().stages_ok()["slurm"], 1)
-            self.assertEqual(h.report()["slurm"]["found_by"], "/opt/slurm/bin")
-        finally:
-            h.close()
-
-
 class ReadSlurmTest(unittest.TestCase):
     def test_mapping_check_failure_keeps_the_data(self):
-        run = make_run("parallelcluster", slurm_bin_dir=None)
-        run.deps.runner.slurm = ("nodes-v0.0.44.json", "jobs-v0.0.44.json")
         scratch = fakes.Scratch()
         try:
-            fakes.write_slurm_stubs(scratch.bin, "nodes-v0.0.44.json")
-            run.config.slurm_bin_dir = scratch.bin
+            run = make_run("parallelcluster", root=scratch.root)
+            fakes.write_snapshot_file(scratch.root, fakes.snapshot_document(run.now, "nodes-v0.0.44.json",
+                                                                            "jobs-v0.0.44.json"))
             fleet = [i for i in instances("parallelcluster") if i.instance_id != "i-0a00000000000a003"]
             stage = run.health.stage("slurm")
             with self.assertLogs(cc.LOG, "WARNING") as logs:
@@ -513,6 +456,8 @@ class ReadSlurmTest(unittest.TestCase):
         self.assertEqual(slurm.busy_unmapped, ["spot-dy-spot-cr-1"])
         self.assertEqual(set(slurm.mapping), {"od-st-od-cr-1", "gpu-dy-gpu-cr-1"})
         self.assertEqual(json.loads(json.dumps(slurm.data_parser))["squeue"], "data_parser/v0.0.44")
+        self.assertEqual(run.calls, [{"call": "slurm snapshot", "code": None, "age_seconds": 0.0}])
+        self.assertEqual(run.deps.runner.calls, [])
 
 
 if __name__ == "__main__":

@@ -222,6 +222,50 @@ def write_slurm_stubs(directory, nodes, jobs=None, sdiag=None):
             "sys.exit(stub_slurm.main(%r, %r, %r))\n" % (sys.executable, HERE, args[0], args[1], args[2])))
 
 
+def slurm_document(doc):
+    """A Slurm fixture by name, or a document as it is."""
+    return stub_slurm.load(doc) if isinstance(doc, str) else doc
+
+
+def snapshot_document(taken_at, nodes, jobs=None, codes=None, platform="parallelcluster", bin_dir="/x",
+                      found_by="test"):
+    """A snapshot.json document, built by slurm_snapshot's own builder: nodes
+    and jobs (fixture names or documents; without jobs, an empty job list
+    with the meta of the nodes, as stub_slurm.route answers) and the native
+    path's sdiag. codes maps a command to its failure: a code, or (code,
+    message)."""
+    codes = codes or {}
+    nodes = slurm_document(nodes)
+    if jobs is None:
+        jobs = {"jobs": [], "meta": nodes.get("meta", {}), "errors": [], "warnings": []}
+    outcomes = []
+    for name, data in (("scontrol", nodes), ("squeue", slurm_document(jobs)), ("sdiag", None)):
+        code = codes.get(name)
+        if code is None:
+            outcomes.append(ss.Outcome(name, data=data))
+        else:
+            code, message = code if isinstance(code, tuple) else (code, "%s failed" % name)
+            outcomes.append(ss.Outcome(name, code, message))
+    return ss.build_snapshot_document(taken_at, platform, "native", bin_dir, found_by, outcomes)
+
+
+def write_snapshot_file(root, doc=None, raw=None):
+    """Write <root>/var/lib/aws-parallelcluster-monitoring/slurm-snapshot/snapshot.json
+    with the producer's modes (directory 0700, file 0600): doc as JSON, or
+    raw text as it is. Returns its path."""
+    directory = root.rstrip("/") + os.path.dirname(cc.SNAPSHOT_FILE)
+    os.makedirs(directory, exist_ok=True)
+    os.chmod(directory, 0o700)
+    path = os.path.join(directory, ss.SNAPSHOT_FILE)
+    text = raw if raw is not None else json.dumps(doc, separators=(",", ":")) + "\n"
+    if os.path.lexists(path):
+        os.unlink(path)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    return path
+
+
 def read_stub_log(path):
     if not os.path.exists(path):
         return []
@@ -308,7 +352,9 @@ class Exposition:
 # --- Harness ------------------------------------------------------------------------
 class Harness:
     """Runs cluster_cost.main() with a FakeRunner, a FakeClock and scratch
-    directories. Call close() when done."""
+    directories. Slurm's nodes and jobs come from a snapshot.json under the
+    scratch root, which use_slurm() and write_snapshot() describe and run()
+    writes before each run. Call close() when done."""
 
     def __init__(self, platform="parallelcluster", cluster=None, region=REGION, runner=None, clock=None):
         self.scratch = Scratch()
@@ -324,21 +370,47 @@ class Harness:
             "REGION": region,
             "CLUSTER_COST_STATE_DIR": self.scratch.state,
             "CLUSTER_COST_TEXTFILE_DIR": self.scratch.textfile,
-            "CLUSTER_COST_SLURM_BIN_DIR": self.slurm_bin,
             "PATH": "/usr/local/bin:/usr/bin:/bin",
         }
         # By default Slurm knows the fleet's nodes and runs no job, so that a
         # test's own fleet never fails the mapping check.
+        self.platform = platform
+        self.slurm = None
+        self.snapshot_spec = None
         self.use_slurm(SLURM_NODES[platform], None)
         self.owner_uid = os.getuid()
         self.stdout = io.StringIO()
         self.stderr = io.StringIO()
 
+    def snapshot_path(self):
+        return self.scratch.root + cc.SNAPSHOT_FILE
+
     def use_slurm(self, nodes, jobs=None):
-        """Answer scontrol and squeue with these fixtures or documents, through
-        the FakeRunner and through the stub executables of slurm-bin."""
-        self.runner.slurm = (nodes, jobs)
-        write_slurm_stubs(self.slurm_bin, nodes, jobs)
+        """Slurm's nodes and jobs (fixtures or documents), in a snapshot in
+        which every command succeeded, taken when each run starts."""
+        self.slurm = (nodes, jobs)
+        self.write_snapshot()
+
+    def write_snapshot(self, nodes=None, jobs=None, codes=None, taken_at=None, schema=1, raw=None):
+        """The snapshot of the next runs: the nodes and jobs of use_slurm()
+        unless given, the failed commands of codes ({command: code or (code,
+        message)}), taken_at (default: when each run starts), another schema,
+        or raw text instead of a document."""
+        self.snapshot_spec = dict(nodes=nodes, jobs=jobs, codes=codes, taken_at=taken_at, schema=schema, raw=raw)
+        self.refresh_snapshot()
+
+    def refresh_snapshot(self):
+        spec = self.snapshot_spec
+        if spec["raw"] is not None:
+            write_snapshot_file(self.scratch.root, raw=spec["raw"])
+            return
+        nodes = spec["nodes"] if spec["nodes"] is not None else self.slurm[0]
+        jobs = spec["jobs"] if spec["jobs"] is not None else self.slurm[1]
+        taken_at = spec["taken_at"] if spec["taken_at"] is not None else self.clock.wall()
+        doc = snapshot_document(taken_at, nodes, jobs, spec["codes"], self.platform, self.slurm_bin,
+                                "SLURM_SNAPSHOT_BIN_DIR")
+        doc["schema"] = spec["schema"]
+        write_snapshot_file(self.scratch.root, doc)
 
     def deps(self):
         return cc.Deps(runner=self.runner, clock=self.clock, owner_uid=self.owner_uid,
@@ -346,6 +418,7 @@ class Harness:
                        stderr=self.stderr)
 
     def run(self, *argv):
+        self.refresh_snapshot()
         return cc.main(list(argv), dict(self.environ), self.deps())
 
     def runs(self, n, every=60.0):

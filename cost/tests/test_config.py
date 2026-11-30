@@ -27,13 +27,13 @@ class LoadConfigTest(unittest.TestCase):
         self.assertEqual((c.platform, c.cluster_id, c.region), ("pcs", "pcs_5jo3rv4lr8", "us-east-1"))
         self.assertEqual(c.state_dir, "/var/lib/aws-parallelcluster-monitoring/cost")
         self.assertEqual(c.textfile_dir, "/var/lib/prometheus/node-exporter")
-        self.assertIsNone(c.slurm_bin_dir)
         self.assertFalse(c.debug)
+        self.assertFalse(hasattr(c, "slurm_bin_dir"))       # v3.4: the Slurm client is the snapshot's
 
     def test_optional_variables(self):
         c = cc.load_config(env(CLUSTER_COST_STATE_DIR="/s", CLUSTER_COST_TEXTFILE_DIR="/t",
                                CLUSTER_COST_SLURM_BIN_DIR="/opt/slurm/bin", CLUSTER_COST_DEBUG="1"))
-        self.assertEqual((c.state_dir, c.textfile_dir, c.slurm_bin_dir, c.debug), ("/s", "/t", "/opt/slurm/bin", True))
+        self.assertEqual((c.state_dir, c.textfile_dir, c.debug), ("/s", "/t", True))   # the bin dir isn't read
 
     def test_debug_other_values_ignored(self):
         for value in ("0", "yes", "true", ""):

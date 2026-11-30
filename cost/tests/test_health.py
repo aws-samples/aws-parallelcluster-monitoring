@@ -53,7 +53,7 @@ class CollectorUpTest(unittest.TestCase):
         h = fakes.Harness("parallelcluster")
         try:
             complete_pc_fleet(h)
-            h.runner.on(fakes.is_command("squeue"), cc.CommandResult(rc=1, stderr="squeue: error\n"))
+            h.write_snapshot(codes={"squeue": ("SlurmCommandFailed", "squeue exited with 1: squeue: error")})
             self.assertEqual(h.run(), 0)
             m = h.metrics()
             self.assertEqual(m.stage_errors(), {"slurm": "SlurmCommandFailed"})

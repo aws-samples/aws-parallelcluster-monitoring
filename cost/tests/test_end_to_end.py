@@ -1,13 +1,16 @@
-"""End to end: main() with stub `aws`, `scontrol` and `squeue` executables,
-the real runner and a scratch textfile directory, for a ParallelCluster and
-a PCS fleet. Per-user plus idle plus unallocated equals the compute node
-cost (AC 10), and every family is one block. Also the credentials of every
-aws call (AC 53, U, and finding 65)."""
+"""End to end: main() with a stub `aws` executable, the real runner, a
+snapshot that slurm_snapshot.main() writes from stub `scontrol`, `squeue`
+and `sdiag` executables before each run, and a scratch textfile directory,
+for a ParallelCluster and a PCS fleet. Per-user plus idle plus unallocated
+equals the compute node cost (AC 10), and every family is one block. Also
+the credentials of every aws call (AC 53, U, and finding 65)."""
+import io
 import os
 import stat
 import unittest
 
 import cluster_cost as cc
+import slurm_snapshot as ss
 
 from . import fakes
 
@@ -27,22 +30,39 @@ PCS_K_LOGIN = T3M + 30 * GP3 / H + PCS_NODE_FEE        # i-0b00000000000a005, lo
 
 
 class StubHarness(fakes.Harness):
-    """A harness whose aws, scontrol and squeue calls go to stub executables,
-    through the real runner."""
+    """A harness whose aws calls go to a stub executable, through the real
+    runner. Before each run, the real slurm_snapshot.main() writes the
+    snapshot from the stub scontrol, squeue and sdiag of slurm-bin."""
 
     def __init__(self, platform):
         super().__init__(platform)
         fakes.write_python_stub(self.scratch.bin)
         self.stub_log = self.scratch.path("stub.log")
         self.slurm_log = self.scratch.path("slurm-stub.log")
+        self.snapshot_log = io.StringIO()
         self.environ["PATH"] = self.scratch.bin + ":/usr/local/bin:/usr/bin:/bin"
         self.environ["COST_STUB_LOG"] = self.stub_log
         self.environ["COST_SLURM_STUB_LOG"] = self.slurm_log
         self.use_slurm(fakes.SLURM_NODES[platform], fakes.SLURM_JOBS[platform])
 
+    def use_slurm(self, nodes, jobs=None):
+        self.slurm = (nodes, jobs)
+        fakes.write_slurm_stubs(self.slurm_bin, nodes, jobs)
+
+    def refresh_snapshot(self):
+        directory = self.scratch.root + os.path.dirname(cc.SNAPSHOT_FILE)
+        os.makedirs(directory, exist_ok=True)
+        os.chmod(directory, 0o700)
+        environ = dict(self.environ, SLURM_METRICS_SOURCE="native", SLURM_SNAPSHOT_DIR=directory,
+                       SLURM_SNAPSHOT_TEXTFILE_DIR=self.scratch.textfile, SLURM_SNAPSHOT_BIN_DIR=self.slurm_bin)
+        deps = ss.Deps(clock=self.clock, owner_uid=self.owner_uid, root=self.scratch.root, environ=dict(environ),
+                       stderr=self.snapshot_log)
+        rc = ss.main([], environ, deps)
+        assert rc == 0, self.snapshot_log.getvalue()
+
     def deps(self):
-        return cc.Deps(clock=self.clock, owner_uid=self.owner_uid, environ=dict(self.environ),
-                       stdout=self.stdout, stderr=self.stderr)
+        return cc.Deps(clock=self.clock, owner_uid=self.owner_uid, root=self.scratch.root,
+                       environ=dict(self.environ), stdout=self.stdout, stderr=self.stderr)
 
     def calls(self):
         return fakes.read_stub_log(self.stub_log)
@@ -117,9 +137,12 @@ class ParallelClusterEndToEndTest(unittest.TestCase, AllocationChecks):
         self.assertEqual(ops.count("ec2 describe-volumes"), 1)
         self.assertEqual(ops.count("ec2 describe-spot-price-history"), 1)
         self.assertEqual(ops.count("pricing get-products"), 6)       # 3 On-Demand keys, 3 EBS families
+        # The snapshot's commands; the collector itself makes no Slurm call.
         self.assertEqual([c["argv"] for c in self.h.slurm_calls()],
-                         [["scontrol", "show", "nodes", "--json"],
-                          ["squeue", "--json", "--states=RUNNING,CONFIGURING,COMPLETING"]])
+                         [["scontrol", "show", "nodes", "--json"], ["squeue", "--json"], ["sdiag", "--json"]])
+        self.assertEqual([c for c in report["calls"] if c["call"] == "slurm snapshot"],
+                         [{"call": "slurm snapshot", "code": None, "age_seconds": 0.0}])
+        self.assertFalse([c for c in report["calls"] if c["call"] in ("scontrol", "squeue")])
 
         # Allocation: od-st-od-cr-1 holds job 101 (1 of 2 CPUs; memory isn't
         # scheduled, so its full-node memory figure counts for nothing), the
@@ -139,7 +162,8 @@ class ParallelClusterEndToEndTest(unittest.TestCase, AllocationChecks):
         self.check_invariant(m, PC_K_OD + PC_K_SPOT)
         self.check_one_block_per_family(m)
         slurm = report["slurm"]
-        self.assertEqual((slurm["bin_dir"], slurm["found_by"]), (self.h.slurm_bin, "CLUSTER_COST_SLURM_BIN_DIR"))
+        self.assertEqual((slurm["bin_dir"], slurm["found_by"]), (self.h.slurm_bin, "SLURM_SNAPSHOT_BIN_DIR"))
+        self.assertEqual((slurm["snapshot_taken_at"], slurm["snapshot_age_seconds"]), ("2026-11-25T12:00:00Z", 0.0))
         self.assertEqual(slurm["data_parser"], {"scontrol": "data_parser/v0.0.44", "squeue": "data_parser/v0.0.44"})
         self.assertEqual({r["node"]: (r["instance_id"], r["matched_by"]) for r in slurm["mapping"]}, {
             "od-st-od-cr-1": ("i-0a00000000000a002", "instance_id"),
@@ -190,13 +214,17 @@ class ParallelClusterEndToEndTest(unittest.TestCase, AllocationChecks):
         m = self.h.metrics()
         self.assertEqual(m.stage_errors(), {"discovery": "AwsCliNotFound"})
         self.assertEqual(m.value("cluster_cost_collector_up"), 0)
-        self.assertEqual(self.h.slurm_calls(), [])                  # a failed discovery skips steps 4-7
+        self.assertNotIn("slurm", m.stages_ok())                    # a failed discovery skips steps 4-7
+        self.assertFalse([c for c in self.h.report()["calls"] if c["call"] == "slurm snapshot"])
 
     def test_slurm_client_missing(self):
         os.unlink(os.path.join(self.h.slurm_bin, "squeue"))
         self.assertEqual(self.h.run(), 0)
         m = self.h.metrics()
-        self.assertEqual(m.stage_errors(), {"slurm": "SlurmNotFound"})
+        self.assertEqual(m.stage_errors(), {"slurm": "SlurmNotFound"})      # the snapshot's code
+        self.assertEqual(self.h.slurm_calls(), [])
+        self.assertIn("WARNING slurm failed: SlurmNotFound: no directory with executable squeue and scontrol",
+                      self.h.log())
         for family in ("cluster_cost_user_usd_per_hour", "cluster_cost_unallocated_usd_per_hour",
                        "cluster_cost_idle_nodes"):
             self.assertEqual(m.series(family), [], family)

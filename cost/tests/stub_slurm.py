@@ -1,10 +1,8 @@
 """A stand-in for scontrol, squeue and sdiag that answers from the Slurm fixtures.
 
-route() answers `scontrol show nodes --json` with a nodes fixture; `squeue
---json` (the Slurm snapshot's) and `squeue --json
---states=RUNNING,CONFIGURING,COMPLETING` (the cost collector's) with a jobs
-fixture, or with an empty job list when there is none; and `sdiag --json`
-with an sdiag fixture. FakeRunner uses it in-process, and the stub
+route() answers the Slurm snapshot's commands: `scontrol show nodes --json`
+with a nodes fixture; `squeue --json` with a jobs fixture, or with an empty
+job list when there is none; and `sdiag --json` with an sdiag fixture. FakeRunner uses it in-process, and the stub
 executables of fakes.write_slurm_stubs() run main(), which also appends each
 call's argv to $COST_SLURM_STUB_LOG.
 """
@@ -15,8 +13,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIXTURES = os.path.join(HERE, "fixtures", "slurm")
 SCONTROL_ARGS = ["show", "nodes", "--json"]
-SQUEUE_ARGS = ["--json", "--states=RUNNING,CONFIGURING,COMPLETING"]
-SNAPSHOT_SQUEUE_ARGS = ["--json"]
+SQUEUE_ARGS = ["--json"]
 SDIAG_ARGS = ["--json"]
 SDIAG_DEFAULT = "sdiag-v0.0.44.json"
 
@@ -43,7 +40,7 @@ def route(argv, nodes, jobs=None, sdiag=None):
     name, args = os.path.basename(argv[0]), list(argv[1:])
     if nodes is not None and name == "scontrol" and args == SCONTROL_ARGS:
         return 0, _text(nodes), ""
-    if nodes is not None and name == "squeue" and args in (SQUEUE_ARGS, SNAPSHOT_SQUEUE_ARGS):
+    if nodes is not None and name == "squeue" and args == SQUEUE_ARGS:
         if jobs is None:
             meta = (load(nodes) if isinstance(nodes, str) else nodes).get("meta", {})
             return 0, json.dumps({"jobs": [], "meta": meta, "errors": [], "warnings": []}), ""

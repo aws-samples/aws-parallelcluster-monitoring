@@ -370,7 +370,7 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(m.value("cluster_cost_collector_last_success_timestamp_seconds"), START)
         self.assertEqual(self.h.state()["last_success_at"], START)
         self.h.clock.advance(60)
-        self.h.runner.on(fakes.is_command("squeue"), cc.CommandResult(rc=1, stderr="squeue: error\n"))
+        self.h.write_snapshot(codes={"squeue": ("SlurmCommandFailed", "squeue exited with 1: squeue: error")})
         self.h.run()
         m = self.h.metrics()
         self.assertEqual(m.value("cluster_cost_collector_up"), 0)
