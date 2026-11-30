@@ -627,8 +627,9 @@ install_cost_collector() {
 # ---------------------------------------------------------------------------
 # Install the Slurm snapshot, its environment file and its systemd timer:
 #   install_slurm_snapshot <native|exporter>
-# slurm-snapshot.timer runs /usr/local/bin/slurm-snapshot every 60 s. It is
-# the only part of the stack that runs Slurm commands, and it writes
+# slurm-snapshot.timer runs /usr/local/bin/slurm-snapshot every 60 s. Apart
+# from the Slurm exporter, it is the only part of the stack that runs Slurm
+# commands, and it writes
 # snapshot.json (root-only, for the cost collector), slurm_jobs.prom (the
 # job-to-node mapping) and slurm_snapshot.prom. With "exporter", the Slurm
 # exporter feeds the Slurm panels, so the snapshot doesn't run sdiag and

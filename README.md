@@ -14,7 +14,7 @@ cluster for rightsizing.
 - **Dual-platform**: works on both ParallelCluster and AWS PCS
 - **Zero-setup**: add a few lines to your config, create the cluster, done
 - **Slurm 25.11 native metrics**: scrapes OpenMetrics directly from slurmctld — no extra exporter — on AWS PCS, and on ParallelCluster 3.15 and later when `MetricsType` is set ([details](docs/slurm-metrics.md))
-- **Per-minute Slurm snapshot**: one `scontrol show nodes`, `squeue` and `sdiag` call a minute fills what native metrics lack (pending reasons, RPC statistics, partition CPU load, memory per user and per account, and each node's `sinfo` state), and feeds the job mapping and the cost estimates, so the stack queries Slurm at most once a minute per command ([details](docs/slurm-metrics.md#the-slurm-snapshot))
+- **Per-minute Slurm snapshot**: one `scontrol show nodes`, `squeue` and `sdiag` call a minute fills what native metrics lack (pending reasons, RPC statistics, partition CPU load, memory per user and per account, and each node's `sinfo` state), and feeds the job mapping and the cost estimates, so on AWS PCS and on ParallelCluster with native metrics the stack queries Slurm at most once a minute per command; on head nodes with the Slurm exporter, the exporter adds one `squeue` and one `sinfo` a minute ([details](docs/slurm-metrics.md#the-slurm-snapshot))
 - **Per-user / per-account / per-partition visibility**: see who's using what, queue health, scheduler RPC stats
 - **GPU profiling**: SM activity, tensor-core utilization, FP64/32/16 pipe activity (Volta+)
 - **GPU health monitoring**: XID errors, throttle reasons, ECC counters, NVLink errors, retired pages

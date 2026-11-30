@@ -213,7 +213,7 @@
               "mode": "normal"
             }
           },
-          "noValue": "No pending jobs"
+          "noValue": "No pending jobs, or no Slurm snapshot in the last 150 s"
         },
         "overrides": [
           {
@@ -275,7 +275,7 @@
               }
             ]
           },
-          "noValue": "No pending jobs"
+          "noValue": "No pending jobs, or no Slurm snapshot in the last 150 s"
         },
         "overrides": [
           {

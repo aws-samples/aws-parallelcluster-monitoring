@@ -644,8 +644,8 @@ Only these can change the figures:
 Prometheus reads the cost figures only from the monitoring node's
 node_exporter: every rule and panel selects them with S. The Pushgateway
 accepts unauthenticated pushes from every local user, so Prometheus drops
-pushed series named `cluster_cost_*`, `cluster:cluster_cost_*` or
-`node_textfile_*` at scrape. Exporters run by Slurm jobs on compute nodes
+pushed series named `cluster_cost_*`, `cluster:cluster_cost_*`,
+`slurm_snapshot_*` or `node_textfile_*` at scrape. Exporters run by Slurm jobs on compute nodes
 and RES desktops can't change a figure either. If you maintain your own
 `prometheus.yml`, keep the drop rule of the `pushgateway` job.
 

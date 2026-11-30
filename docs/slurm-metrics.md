@@ -196,6 +196,12 @@ and the Slurm panels that native metrics feed read 0 or show no data.
 shows this state. It leaves out the job `slurm_openmetrics_jobs_users_accts`,
 whose endpoint is also empty when the cluster has no jobs. The Slurm
 snapshot keeps feeding its panels until the re-run.
+For up to 5 minutes after the re-run, the node and CPU panels can read
+double: Prometheus writes no staleness markers when the installer restarts
+it, so the snapshot's last node-state series stay visible next to the Slurm
+exporter's until they age out. The same can happen after the upgrade to
+v3.4 on AWS PCS and on ParallelCluster with native metrics, with v3.3's
+series next to the snapshot's.
 
 To keep the Slurm exporter on a cluster, don't set `MetricsType`.
 
@@ -335,8 +341,11 @@ otherwise. The `idle~` CPUs are the CPUs of the `idle~` nodes.
   Other compact states, such as `down~`, `drain~`, `drain*` or `comp`, have
   a series when a node has them. The dashboards' regexes already classify
   them, as they do with the Slurm exporter.
-- Total Nodes and the other cluster-wide counts count each node once, also
-  when it belongs to several partitions. Each partition counts it too.
+- Total Nodes and the other cluster-wide node counts count each node once,
+  also when it belongs to several partitions. Each partition counts it too.
+  The CPU series exist only per partition, so CPUs Allocated, CPUs Idle,
+  CPU Allocation and Idle CPU-hours (last 24h) still count a node in
+  several partitions once in each, as in v3.3 and with the Slurm exporter.
 - Nodes without a partition, such as AWS PCS login nodes, and nodes in the
   FUTURE state are left out, as `sinfo` leaves them out by default.
 - The series have no `job`, `instance` or `slurm_endpoint` label.
@@ -497,7 +506,9 @@ on the native path and on AWS PCS (see
 
 - Slurm Detail **Pending Jobs by Reason** and **Top Pending Reasons (now)**,
   which count each task of a pending job array, as `squeue -r` does. They
-  read "No pending jobs" when nothing is pending;
+  read "No pending jobs, or no Slurm snapshot in the last 150 s" when
+  nothing is pending, or when no snapshot with `squeue` data reached
+  Prometheus in the last 150 s;
 - Slurm Detail **Top RPC Message Types (avg time)** and **Top Users by RPC
   Count**, with `sdiag`'s statistics since its last reset;
 - the **CPU Load** column of the Slurm Detail **Partitions** table, the sum
@@ -598,7 +609,9 @@ per-user cost figures and the job-to-node mapping:
 - **Only root can change the series:** it alone can write to the textfile
   directory (root:root 0755). The rules read the snapshot's series only from
   the monitoring node's own node_exporter, so an exporter run by a Slurm job
-  can't change a panel through them. The Pushgateway drop rule is unchanged.
+  can't change a panel through them. Prometheus drops series pushed to the
+  Pushgateway under a `slurm_snapshot_*` name, as it drops pushed cost
+  series, so a local user can't push look-alikes either.
 - **No new IAM permission, credential or secret.** The snapshot uses the
   Slurm client on the node and the cluster's own Slurm authentication.
 

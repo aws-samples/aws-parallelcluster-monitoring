@@ -31,7 +31,7 @@ RULE_OUTPUTS = ("cluster_cost_collector:fresh",
                 "cluster:cluster_cost_usd_per_hour:sum",
                 "cluster:cluster_cost_projected_month_usd:avg_24h")
 RULE_SELECTOR = '{job=""}'
-DROP_REGEX = "cluster_cost_.+|cluster:cluster_cost_.+|node_textfile_.+"
+DROP_REGEX = "cluster_cost_.+|cluster:cluster_cost_.+|slurm_snapshot_.+|node_textfile_.+"
 
 # PromQL tokens: a string literal, a label-matcher block, a name, or any other
 # character. Our matcher blocks hold no "}" inside a string.

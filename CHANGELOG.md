@@ -6,9 +6,12 @@ Adds one shared Slurm snapshot per minute on every ParallelCluster head node
 and AWS PCS login node. It fills the Slurm panels that native metrics leave
 empty, makes the node states exact, and brings the stack's Slurm queries
 down to the limit that the AWS PCS team gave: `squeue` and the node query at
-most once a minute each. A new program, `slurm-snapshot`, runs
-`scontrol show nodes --json`, `squeue --json` and `sdiag --json` once a
-minute, and it is now the only part of the stack that runs Slurm commands.
+most once a minute each, on AWS PCS and on ParallelCluster with native
+metrics. On ParallelCluster head nodes with the Slurm exporter, the
+exporter's own calls add one `squeue` and one `sinfo` a minute (D8). A new
+program, `slurm-snapshot`, runs `scontrol show nodes --json`,
+`squeue --json` and `sdiag --json` once a minute, and it is now the only
+part of the stack, apart from the Slurm exporter, that runs Slurm commands.
 On AWS PCS and on ParallelCluster with native metrics, recording rules give
 the dashboards its data under the names they already query: Pending Jobs by
 Reason, Top Pending Reasons (now), Top RPC Message Types (avg time), Top
@@ -116,6 +119,12 @@ describes the snapshot.
 - **Prometheus scrapes the Slurm exporter every 60 s instead of 30 s**
   (`prometheus/prometheus.yml` and `prometheus/scrape-slurm-exporter.yml`),
   with the same 30 s timeout.
+- **The Pushgateway drop rule also drops `slurm_snapshot_*`.** The `pushgateway`
+  job's regex in `prometheus/prometheus.yml` and
+  `prometheus/prometheus-pcs.yml` is now
+  `cluster_cost_.+|cluster:cluster_cost_.+|slurm_snapshot_.+|node_textfile_.+`,
+  so a local user can't push look-alikes of the snapshot's series into the
+  rules that read them.
 - **The job-to-node mapping comes from `slurm-snapshot`, every 60 s instead
   of every 30 s.** `slurm_jobs.prom` keeps v3.3's
   `slurm_job_node{jobid,nodename,node_addr,user,jobname,state}` series, with
@@ -133,7 +142,11 @@ describes the snapshot.
   the snapshot failed, the stage fails with that command's code
   (`SlurmNotFound`, `Timeout`, `SlurmCommandFailed` or `SlurmJsonInvalid`)
   and message, as before. Parsing, node mapping, the mapping check and
-  allocation are unchanged. `last-run.json` lists one `slurm snapshot` call,
+  allocation are unchanged, with one exception in the job set: a RUNNING
+  job with a state flag, such as SIGNALING or RESIZING, which v3.0's
+  `squeue --states=RUNNING,CONFIGURING,COMPLETING` left out, now holds its
+  nodes, so while the flag lasts they count as allocated to the job's user
+  instead of idle. `last-run.json` lists one `slurm snapshot` call,
   with its code and the snapshot's age, instead of the two Slurm calls, and
   its `slurm` section adds `snapshot_taken_at` and
   `snapshot_age_seconds`. The failure line is now
@@ -149,7 +162,10 @@ describes the snapshot.
   states that v3.2 had no rule for, such as `down~`, `drain*` or `comp`.
   `pcs-compat.yml` now holds 42 rules, against 29 in v3.3.
 - **Slurm Detail texts.** Pending Jobs by Reason and Top Pending Reasons
-  (now) read "No pending jobs" when empty. Top RPC Message Types (avg time)
+  (now) read "No pending jobs, or no Slurm snapshot in the last 150 s" when
+  empty, because the snapshot writes no pending series when nothing is
+  pending, and none reach the panels when it is stale or its `squeue`
+  failed. Top RPC Message Types (avg time)
   and Top Users by RPC Count read "No data: neither the Slurm snapshot nor
   the Slurm exporter reports RPC statistics". The descriptions of these four
   panels, and of Partitions, Top Users, Top Accounts and Account Quota
@@ -398,7 +414,8 @@ Also:
     restrict `sdiag` to administrators;
   - the raw documents stay root-only (D3), and integrity is unchanged: the
     rules read only the monitoring node's textfile series, and the
-    Pushgateway drop rule stays as it is;
+    Pushgateway drop rule, which v3.0 added for the cost figures, now also
+    drops pushed `slurm_snapshot_*` series;
   - no new IAM permission, credential or secret.
 
   A private alternative is a possible follow-up: bind node_exporter to
@@ -452,7 +469,8 @@ Also:
   `slurm_cpus_per_state`.
   - Their values are exact. CPUs Idle and Idle CPU-hours read lower when
     nodes are drained, draining or down, and Total Nodes counts a node in
-    several partitions once.
+    several partitions once. The CPU panels still count such a node once
+    per partition (see Known issues).
   - The `state` label also takes `sinfo`'s other compact states, such as
     `down~`, `drain*` or `comp`.
   - The series have no `job`, `instance` or `slurm_endpoint` label, which
@@ -473,6 +491,22 @@ Also:
 - **v3.2's note "For 5 minutes after the switch to native metrics" now also
   covers the pending-reason, RPC, CPU Load and memory panels**: they can
   show the exporter's last values next to the snapshot's.
+- **For up to 5 minutes after the upgrade, on AWS PCS and on ParallelCluster
+  with native metrics, the node and CPU panels can read double.** Prometheus
+  writes no staleness markers when it stops, and the installer restarts it
+  when the snapshot is already fresh. v3.3's node-state series, which carry
+  the `job`, `instance` and `slurm_endpoint` labels, then stay visible next
+  to the snapshot's until they age out. A switch back to the Slurm exporter
+  does the same with the snapshot's series. Not observed: the live
+  validation runs are fresh installs.
+- **Series pushed to the Pushgateway under a `slurm_snapshot_*` name are
+  dropped**, as `cluster_cost_*` and `node_textfile_*` pushes are since
+  v3.0. The stack pushes no such series. If you maintain your own
+  `prometheus.yml`, add `slurm_snapshot_.+` to the drop rule of the
+  `pushgateway` job.
+- **Pending Jobs by Reason and Top Pending Reasons (now) read "No pending
+  jobs, or no Slurm snapshot in the last 150 s" when empty**, instead of
+  v3.3's text, on every path.
 - **No new IAM permission.**
 
 ### Known issues
@@ -494,6 +528,13 @@ Also:
   Running columns also count CONFIGURING jobs, and CPUs Alloc counts
   suspended jobs, so a job whose nodes are still starting shows in Jobs
   Running before its memory shows.
+- **A node in several partitions still counts its CPUs once per
+  partition** in CPUs Allocated, CPUs Idle, CPU Allocation and Idle
+  CPU-hours (last 24h), as in v3.3 and with the Slurm exporter, because
+  the CPU series exist only per partition. While the snapshot is fresh, the
+  node counts count it once, so v2.12's known issue "A node in several
+  partitions counts once in each in the node and CPU panels" is fixed for
+  the node panels only.
 - **While the snapshot is unavailable,** that is, when no
   `slurm_snapshot.prom` was written in the last 150 s or its last `scontrol`
   failed, the node panels fall back to v3.2's rules and approximations (D6).

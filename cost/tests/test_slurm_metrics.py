@@ -37,11 +37,12 @@ TIMEOUT_RE = re.compile(r"^\s*scrape_timeout:\s*(\S+)\s*$", re.M)
 
 DASHBOARDS = os.path.join(q.REPO, "grafana", "dashboards")
 NO_RPC = "No data: neither the Slurm snapshot nor the Slurm exporter reports RPC statistics"
+NO_PENDING = "No pending jobs, or no Slurm snapshot in the last 150 s"
 # The Slurm Detail panels that only the Slurm snapshot or the Slurm exporter
 # feed, and the note each shows when it is empty.
 SNAPSHOT_PANELS = {
-    "Pending Jobs by Reason": "No pending jobs",
-    "Top Pending Reasons (now)": "No pending jobs",
+    "Pending Jobs by Reason": NO_PENDING,
+    "Top Pending Reasons (now)": NO_PENDING,
     "Top RPC Message Types (avg time)": NO_RPC,
     "Top Users by RPC Count": NO_RPC,
 }
