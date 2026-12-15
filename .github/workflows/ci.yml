@@ -99,8 +99,8 @@ jobs:
         run: .github/ci/check-configs.sh prometheus
       - name: Compose files
         run: COMPOSE="${RUNNER_TEMP}/bin/docker-compose" .github/ci/check-configs.sh compose
-      - name: nginx configuration
-        run: .github/ci/check-configs.sh nginx
+      - name: nginx configuration and proxy targets
+        run: COMPOSE="${RUNNER_TEMP}/bin/docker-compose" .github/ci/check-configs.sh nginx
       - name: cloudwatch-exporter configuration
         run: .github/ci/check-configs.sh cloudwatch
 

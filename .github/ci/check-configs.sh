@@ -13,11 +13,14 @@
 #                test file; promtool check rules on the dashboards' queries
 #   compose      docker compose config on the rendered compose files, and
 #                the head node's listen addresses and credential-group grants
-#   nginx        nginx -t on nginx/conf.d
+#   nginx        nginx -T on nginx/conf.d, and check-nginx-proxy.py on its
+#                output: every proxy_pass target is the listen address of a
+#                service in the rendered compose/head.yml
 #   cloudwatch   cloudwatch-exporter --check-config on the rendered config
 #
 # Usage: .github/ci/check-configs.sh CHECK...   (from the repository root)
-# Needs docker. The compose check runs $COMPOSE (default: docker compose).
+# Needs docker. The compose and nginx checks run $COMPOSE (default: docker
+# compose).
 set -euo pipefail
 
 TMP="$(mktemp -d)"
@@ -137,21 +140,29 @@ check_prometheus() {
     grep -q -F "SUCCESS: ${n} rules found" <<<"${out}" || fail "expected ${n} dashboard queries in promtool's output"
 }
 
+# Render compose/NAME.yml as install.sh does, to ${TMP}/NAME.yml, and write
+# what docker compose config makes of it to ${TMP}/NAME.json.
+render_compose() {
+    local -a compose
+    read -r -a compose <<<"${COMPOSE:-docker compose}"
+    sed -e "s|__MONITORING_HOME__|${MONITORING_HOME}|g" -e "s|__CREDS_GID__|${CREDS_GID}|g" \
+        "compose/$1.yml" > "${TMP}/$1.yml"
+    no_placeholders "${TMP}/$1.yml"
+    echo "== docker compose config: compose/$1.yml"
+    # install.sh exports DCGM_EXPORTER_IMAGE, empty unless the user sets
+    # it. head.yml's env_file exists only on the node, so environment
+    # files aren't read.
+    DCGM_EXPORTER_IMAGE="" "${compose[@]}" -f "${TMP}/$1.yml" -p ci config \
+        --no-env-resolution --format json > "${TMP}/$1.json"
+}
+
 check_compose() {
     local f
     local -a compose
     read -r -a compose <<<"${COMPOSE:-docker compose}"
     "${compose[@]}" version
     for f in head compute compute.gpu; do
-        sed -e "s|__MONITORING_HOME__|${MONITORING_HOME}|g" -e "s|__CREDS_GID__|${CREDS_GID}|g" \
-            "compose/${f}.yml" > "${TMP}/${f}.yml"
-        no_placeholders "${TMP}/${f}.yml"
-        echo "== docker compose config: compose/${f}.yml"
-        # install.sh exports DCGM_EXPORTER_IMAGE, empty unless the user sets
-        # it. head.yml's env_file exists only on the node, so environment
-        # files aren't read.
-        DCGM_EXPORTER_IMAGE="" "${compose[@]}" -f "${TMP}/${f}.yml" -p ci config \
-            --no-env-resolution --format json > "${TMP}/${f}.json"
+        render_compose "${f}"
     done
     expect() { # expect FILE DESCRIPTION JQ-FILTER: the filter must print true
         if [[ "$(jq -r "$3" "${TMP}/$1.json")" == true ]]; then
@@ -185,9 +196,17 @@ check_nginx() {
         -keyout "${TMP}/ssl/nginx.key" -out "${TMP}/ssl/nginx.crt" 2>/dev/null
     # nginx reads its configuration as root, and the files are copies.
     chmod -R a+rX "${TMP}"
-    echo "== nginx -t on ${image}"
-    docker run --rm --network none -v "${TMP}/conf.d:/etc/nginx/conf.d:ro" -v "${TMP}/ssl:/etc/ssl:ro" \
-        "${image}" nginx -t
+    # nginx -T tests the configuration as nginx -t does, then prints every
+    # file that nginx loads. Without NGINX_ENTRYPOINT_QUIET_LOGS the image's
+    # entrypoint prints its own lines first.
+    echo "== nginx -T on ${image}"
+    docker run --rm --network none -e NGINX_ENTRYPOINT_QUIET_LOGS=1 \
+        -v "${TMP}/conf.d:/etc/nginx/conf.d:ro" -v "${TMP}/ssl:/etc/ssl:ro" \
+        "${image}" nginx -T > "${TMP}/nginx.dump"
+    # The compose check renders head.yml when it runs first.
+    [[ -f "${TMP}/head.json" ]] || render_compose head
+    echo "== nginx proxy_pass targets: services of compose/head.yml"
+    python3 .github/ci/check-nginx-proxy.py "${TMP}/nginx.dump" "${TMP}/head.json"
 }
 
 check_cloudwatch() {
