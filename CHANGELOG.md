@@ -1,6 +1,6 @@
 # Changelog
 
-## vNEXT — YYYY-MM-DD
+## v3.4.1 — 2026-12-15
 
 Security fix. nginx on head and login nodes no longer proxies
 `/slurmexporter/`, a path that forwarded to a port nothing in the stack
@@ -52,12 +52,12 @@ fix under Security. Compute nodes need nothing.
 
     ```bash
     tmp="$(mktemp)" &&
-        curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-        sudo bash "${tmp}" vNEXT
+        curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.4.1/post-install.sh -o "${tmp}" &&
+        sudo bash "${tmp}" v3.4.1
     ```
 
     The installer now reloads nginx (see Changed). `latest` resolves to
-    vNEXT once it is released.
+    v3.4.1 once it is released.
   - **Manual fix, for nodes that can't upgrade yet.** On the head or login
     node, delete the block from the installed configuration and reload
     nginx. These commands find the file through Docker, keep a copy of it
@@ -96,8 +96,8 @@ fix under Security. Compute nodes need nothing.
     wasn't proxied. A line with `upstream:`, or another status, means that
     nginx still proxies the path.
   - **Clusters pinned to an older tag.** Earlier tags are not changed: the
-    fix is in vNEXT and later.
-    1. Move the pin to vNEXT, in the Script URL and in Args (on AWS PCS, in
+    fix is in v3.4.1 and later.
+    1. Move the pin to v3.4.1, in the Script URL and in Args (on AWS PCS, in
        the node lifecycle action or the user data), and run the upgrade
        above on the running head or login node.
     2. If the pin must stay, apply the manual fix on the running node, and
@@ -135,14 +135,14 @@ fix under Security. Compute nodes need nothing.
 ### Documentation
 
 - README: the Security section's Network bullet says what nginx serves, and
-  the pinning note uses vNEXT and says to pin vNEXT or later.
+  the pinning note uses v3.4.1 and says to pin v3.4.1 or later.
 - `docs/public-access.md`: every installer run makes a new certificate,
   which nginx serves from the end of that run.
-- `parallelcluster-setup/pcluster.yaml` pins vNEXT instead of v3.0.
+- `parallelcluster-setup/pcluster.yaml` pins v3.4.1 instead of v3.0.
 
 ### Upgrade notes
 
-- **New clusters:** use `latest`, or pin `vNEXT` in both the Script URL and
+- **New clusters:** use `latest`, or pin `v3.4.1` in both the Script URL and
   Args, as in `parallelcluster-setup/pcluster.yaml`.
 - **Running clusters:** run the upgrade under Security on the
   ParallelCluster head node or the AWS PCS login node. As on every run,
