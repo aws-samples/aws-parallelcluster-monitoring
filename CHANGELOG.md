@@ -1,5 +1,189 @@
 # Changelog
 
+## vNEXT — YYYY-MM-DD
+
+Security fix. nginx on head and login nodes no longer proxies
+`/slurmexporter/`, a path that forwarded to a port nothing in the stack
+serves, and the installer now reloads nginx so that an in-place upgrade
+applies the fix. Every release from v0.1-alpha to v3.4 is affected. Upgrade
+the ParallelCluster head node or the AWS PCS login node, or apply the manual
+fix under Security. Compute nodes need nothing.
+
+### Security
+
+- **nginx forwarded `/slurmexporter/` to `localhost:8080`, where any local
+  user could answer.** Since the first release, `nginx/conf.d/nginx.conf`
+  has had `location /slurmexporter/ { proxy_pass http://localhost:8080/; }`,
+  with no `allow` or `deny`. Nothing in the stack has listened on port 8080
+  since v1.0-rc1, so the path returned 502 until someone on the node
+  listened there. Any user can listen on an unprivileged port. A process of
+  any account on the head or login node could therefore answer every
+  request under `https://<node>/slurmexporter/`, at the origin that serves
+  Grafana.
+  - **What was confirmed.** On a v3.4 head node, an account without sudo
+    listened on 127.0.0.1:8080 with a static test page. nginx served the
+    page at `/slurmexporter/` on the head node, to a compute node and
+    through SSM port forwarding, and passed the request's headers to it,
+    `Cookie` included.
+  - **Impact.** Such a page has Grafana's origin, and it receives the
+    cookies that the browser sends for its path. Browsers don't isolate the
+    paths of one origin, so scripts on the page could act in Grafana as any
+    signed-in user who opened it.
+  - **Who, and from where.** Any account that can run a process on the head
+    or login node, without root or sudo. A network client alone can't. The
+    content reached every client of nginx: SSM port forwarding, hosts in
+    the VPC, and a public IP or the ALB of `docs/public-access.md` where
+    used.
+  - **Affected releases.** All, from v0.1-alpha to v3.4:
+    - v1.0-rc1 to v3.4: nothing in the stack listens on 8080. The Slurm
+      exporter of these releases listens on 9092.
+    - v0.1-alpha to v0.9: the route served the Slurm exporter of those
+      releases, which listened on 8080 on every interface without
+      authentication. Every client of nginx could read its metrics at
+      `/slurmexporter/metrics`: CPU and node states, CPU and memory per
+      node, partition, queue, scheduler and fair-share statistics, and job
+      counts per account and per user. In those releases nginx also served
+      the same series through `/prometheus/` without authentication.
+  - **The fix.** The location is gone, and requests under `/slurmexporter/`
+    get nginx's 404. A CI check now fails when nginx proxies to anything
+    that the stack doesn't serve (see Added).
+  - **Upgrade.** Run this release's installer on the ParallelCluster head
+    node or the AWS PCS login node:
+
+    ```bash
+    tmp="$(mktemp)" &&
+        curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+        sudo bash "${tmp}" vNEXT
+    ```
+
+    The installer now reloads nginx (see Changed). `latest` resolves to
+    vNEXT once it is released.
+  - **Manual fix, for nodes that can't upgrade yet.** On the head or login
+    node, delete the block from the installed configuration and reload
+    nginx. These commands find the file through Docker, keep a copy of it
+    as `nginx.conf.before-fix` beside `conf.d`, and change nothing when run
+    again:
+
+    ```bash
+    conf_dir="$(sudo docker inspect nginx --format '{{range .Mounts}}{{if eq .Destination "/etc/nginx/conf.d"}}{{.Source}}{{end}}{{end}}')"
+    conf="${conf_dir}/nginx.conf"
+    backup="${conf_dir%/conf.d}/nginx.conf.before-fix"
+    [ -n "${conf_dir}" ] && sudo test -f "${conf}" &&
+        { sudo test -e "${backup}" || sudo cp -p "${conf}" "${backup}"; } &&
+        sudo sed -i '/location \/slurmexporter\/ {/,/}/d' "${conf}" &&
+        sudo docker exec nginx nginx -t &&
+        sudo docker exec nginx nginx -s reload
+    ```
+
+    The installed file is:
+
+    | Releases | nginx configuration on the head node, and on the AWS PCS login node from v2.1-rc1 |
+    |---|---|
+    | v2.6.4 to v3.4 | `/opt/aws-parallelcluster-monitoring/nginx/conf.d/nginx.conf` |
+    | v0.9 to v2.6.3, and the v1.0-rc1, v2.0-rc1 and v2.1-rc1 release candidates | `/home/<cluster user>/aws-parallelcluster-monitoring/nginx/conf.d/nginx.conf` |
+    | v0.3-beta to v0.8-beta | `/home/<cluster user>/<directory>/nginx/conf.d/nginx.conf`, where the directory is the cloned repository's name (v0.3-beta to v0.5-beta) or the second argument of `post-install.sh` (v0.6-beta to v0.8-beta): `aws-parallelcluster-monitoring` in the documented setup |
+    | v0.1-alpha and v0.2-beta | `/home/<cluster user>/nginx/conf.d/nginx.conf` |
+  - **Verify**, after the upgrade or the manual fix:
+
+    ```bash
+    curl -sk -o /dev/null -w '%{http_code}\n' https://127.0.0.1/slurmexporter/metrics
+    sudo docker logs --tail 20 nginx 2>&1 | grep 'slurmexporter/metrics'
+    ```
+
+    The first command prints `404`, and the second prints a line with
+    `open() "/usr/share/nginx/html/slurmexporter/metrics" failed (2: No such file or directory)`.
+    nginx writes that line only when it looks for a file, so the request
+    wasn't proxied. A line with `upstream:`, or another status, means that
+    nginx still proxies the path.
+  - **Clusters pinned to an older tag.** Earlier tags are not changed: the
+    fix is in vNEXT and later.
+    1. Move the pin to vNEXT, in the Script URL and in Args (on AWS PCS, in
+       the node lifecycle action or the user data), and run the upgrade
+       above on the running head or login node.
+    2. If the pin must stay, apply the manual fix on the running node, and
+       again after every later run of that tag's installer and on every
+       head or login node created from it. Each run puts the tag's
+       nginx.conf, with the block, back on disk. nginx keeps the
+       configuration that it runs until its next restart, and then loads
+       the block again.
+  - **Nothing to do** on compute nodes, RES desktops and the compute node
+    images of `docs/custom-ami.md`: they run no nginx.
+
+### Added
+
+- **CI: nginx may proxy only to services of the head node stack.**
+  `.github/ci/check-nginx-proxy.py`, which the nginx check of
+  `.github/ci/check-configs.sh` runs on `nginx -T` and on the rendered
+  `compose/head.yml`, requires every `proxy_pass` target to be
+  `http://IP:PORT`, with `IP:PORT` a listen address that `compose/head.yml`
+  gives a service. Any other target fails the build, a host name such as
+  `localhost` included, because it can also resolve to `::1`.
+
+### Changed
+
+- **The installer reloads nginx at every run on head and login nodes.**
+  nginx reads its configuration and certificate only when it starts or
+  reloads, and Docker Compose doesn't recreate the container when only
+  these mounted files change. After an in-place upgrade, nginx used to keep
+  the old configuration until its next restart, which on an upgrade from
+  v3.4 or earlier still proxied `/slurmexporter/`. If the reload fails, the
+  install fails and nginx keeps serving what it had. The installer writes a
+  new self-signed certificate at every run, and nginx now serves it from the
+  end of that run instead of from its next restart, so browsers ask you to
+  accept the certificate again after an upgrade or a re-run.
+
+### Documentation
+
+- README: the Security section's Network bullet says what nginx serves, and
+  the pinning note uses vNEXT and says to pin vNEXT or later.
+- `docs/public-access.md`: every installer run makes a new certificate,
+  which nginx serves from the end of that run.
+- `parallelcluster-setup/pcluster.yaml` pins vNEXT instead of v3.0.
+
+### Upgrade notes
+
+- **New clusters:** use `latest`, or pin `vNEXT` in both the Script URL and
+  Args, as in `parallelcluster-setup/pcluster.yaml`.
+- **Running clusters:** run the upgrade under Security on the
+  ParallelCluster head node or the AWS PCS login node. As on every run,
+  Prometheus restarts. nginx reloads, and browsers ask you to accept the new
+  self-signed certificate. Compute nodes need nothing.
+- **Clusters pinned to an older tag:** see Security.
+
+### Validation
+
+This release was validated live on 2026-12-15 in us-east-1, on
+ParallelCluster 3.16.3 with Amazon Linux 2023 and Slurm 25.11.8 on native
+metrics, with a head node and one compute node:
+- **The issue, on v3.4,** as described under Security: an account without
+  sudo served a static test page on 127.0.0.1:8080, and nginx served it at
+  `/slurmexporter/` on the head node, to the compute node and through SSM
+  port forwarding.
+- **The manual fix**, as printed above, run by the cluster's default user:
+  `/slurmexporter/` returned nginx's 404 on all three paths, the test
+  listener got no more requests, and nginx kept running without a restart.
+  The verification printed `404` and the `open() … failed` line. A second
+  run changed nothing. Offline, the `sed` command removes exactly the block
+  from the nginx.conf of every earlier release, and nginx accepts the
+  result.
+- **v3.4's installer, run again afterwards,** put the block back on disk,
+  and nginx served the test page again after its next restart.
+- **The upgrade**, from that state, with this release's code: the install
+  log shows the reload, `/slurmexporter/` returned 404 on all three paths
+  while the test listener still ran, and the nginx container kept its start
+  time.
+- **No regression:** the landing page, the redirect from `http://`,
+  Grafana's health and login pages, the 13 dashboards, the data sources,
+  and `/prometheus/` and `/pushgateway/` (200 on the node and through SSM
+  port forwarding, 403 from the compute node) gave the same results as on
+  v3.4, and the Prometheus targets had the same health. Only the
+  certificate changed.
+
+Not validated live: AWS PCS, whose login node runs the same nginx
+configuration from the same path through the same installer code; Ubuntu
+and RHEL; ParallelCluster with the Slurm exporter; and the manual fix on
+releases before v3.4.
+
 ## v3.4 — 2026-11-30
 
 Adds one shared Slurm snapshot per minute on every ParallelCluster head node

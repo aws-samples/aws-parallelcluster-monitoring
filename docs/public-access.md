@@ -31,6 +31,10 @@ these Subject Alternative Names (SANs):
 Your browser will still show a "not trusted" warning (self-signed), but
 the connection IS encrypted. Click through the warning or add an exception.
 
+Every installer run generates a new key and certificate, and nginx serves
+them from the end of that run, so your browser asks you to accept the
+certificate again after an upgrade or a re-run of the installer.
+
 ---
 
 ## Option: ALB + ACM for trusted HTTPS (requires a domain)

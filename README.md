@@ -147,8 +147,10 @@ Scheduling:
 > **Pinning a version.** Put the same release tag in the Script URL
 > (`…/aws-parallelcluster-monitoring/<tag>/post-install.sh`) and in `Args`,
 > as [parallelcluster-setup/pcluster.yaml](parallelcluster-setup/pcluster.yaml)
-> does with `v3.0`, so the script and the tree it installs come from one
-> release. On AWS PCS, do the same in the
+> does with `vNEXT`, so the script and the tree it installs come from one
+> release. Pin `vNEXT` or later: earlier releases have the nginx issue that
+> the `vNEXT` section of [CHANGELOG.md](CHANGELOG.md) describes. On AWS PCS,
+> do the same in the
 > [node lifecycle action](#standard-configuration-node-lifecycle-actions):
 > the tag in the script location (`scriptLocation`) and in place of
 > `latest` in the arguments, such as `["--role", "login", "<tag>"]`. With
@@ -946,7 +948,7 @@ Images are pinned in `compose/*.yml` and never use `latest`: NGINX tracks the 1.
 - **IAM**: least-privilege policy available — see [iam/README.md](iam/README.md)
 - **TLS**: self-signed cert with SANs (localhost, private IP, hostname)
 - **IMDS**: works with `Imds.Secured=true` via credential sidecar; the credentials file is readable only by root and the monitoring containers — see [docs/imds-secured-design.md](docs/imds-secured-design.md)
-- **Network**: on the head/login node, Grafana, Prometheus, the Pushgateway, the Slurm exporter (when used) and cloudwatch-exporter listen on 127.0.0.1, and only nginx (80/443) and node_exporter (9100) listen on the network. nginx serves `/prometheus/` and `/pushgateway/` only to local clients (the node itself and SSM port forwarding). Compute nodes run node_exporter (9100) and, on GPU nodes, dcgm-exporter (9400), which Prometheus scrapes over the network
+- **Network**: on the head/login node, Grafana, Prometheus, the Pushgateway, the Slurm exporter (when used) and cloudwatch-exporter listen on 127.0.0.1, and only nginx (80/443) and node_exporter (9100) listen on the network. nginx serves the landing page and `/grafana/` to every client, and `/prometheus/` and `/pushgateway/` only to local clients (the node itself and SSM port forwarding); it proxies no other path. Compute nodes run node_exporter (9100) and, on GPU nodes, dcgm-exporter (9400), which Prometheus scrapes over the network
 - **Docker network**: on the head/login node, cloudwatch-exporter runs on a Docker bridge network, `monitoring-head_default`. Docker gives it a subnet from its default address pools, usually 172.18.0.0/16, and the node routes that subnet to the bridge. If the node must reach hosts in that range, move the network: run `sudo docker compose -f /opt/aws-parallelcluster-monitoring/compose/head.yml -p monitoring-head down`, set `default-address-pools` in `/etc/docker/daemon.json` to an unused range, restart Docker (`sudo systemctl restart docker`) and re-run the installer (`sudo bash /opt/aws-parallelcluster-monitoring/installer/install.sh`)
 - **Native Slurm metrics**: on ParallelCluster with `MetricsType` set, slurmctld serves them on ports 6820-6829 without authentication, to every user and node of the cluster. They show what `sinfo` and `squeue` show. The default head node security group admits only the cluster's compute nodes and SSH; don't open these ports wider — see [docs/slurm-metrics.md](docs/slurm-metrics.md#security)
 - **Slurm snapshot**: node_exporter (9100) serves its series without authentication: pending jobs per reason, the memory of running jobs per user and per account, RPC counts and times per user, node states per partition, and the job-to-node mapping. Every host that can reach the head or login node's port 9100 can read them: on ParallelCluster every compute node, so any Slurm job; on PCS, what the login node's security groups admit. Slurm's `PrivateData` doesn't apply to them. The raw `squeue` and `scontrol` output stays root-only (0600) — see [docs/slurm-metrics.md](docs/slurm-metrics.md#security)
