@@ -355,6 +355,7 @@ except Exception:
             -f "${MONITORING_HOME}/compose/head.yml" \
             -p monitoring-head up -d
         wait_for_nginx
+        reload_nginx
         wait_for_prometheus
 
         # The Slurm snapshot (slurm-snapshot.timer, every 60 s) is the only

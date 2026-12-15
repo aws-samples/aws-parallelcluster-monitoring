@@ -383,6 +383,22 @@ wait_for_nginx() {
 }
 
 # ---------------------------------------------------------------------------
+# nginx reads nginx/conf.d and its certificate only when it starts or
+# reloads, and Compose doesn't recreate the container when only bind-mounted
+# files change. Without a reload, an in-place upgrade or a re-run would leave
+# nginx serving the configuration and the certificate it started with: after
+# an upgrade from v3.4 or earlier, a configuration that still proxies
+# /slurmexporter/ to a port nothing in the stack serves. So a failed reload
+# is fatal. nginx -s reload parses the configuration before it signals the
+# running nginx, so an invalid file fails here, and nginx keeps serving.
+# ---------------------------------------------------------------------------
+reload_nginx() {
+    docker exec nginx nginx -s reload \
+        || die "nginx did not reload: it still runs the configuration and the certificate it started with. See 'docker logs nginx'"
+    log "nginx reloaded its configuration and certificate"
+}
+
+# ---------------------------------------------------------------------------
 # docker compose up also succeeds when Prometheus can't bind 127.0.0.1:9090
 # and restarts in a loop, so check that it becomes ready. Fail when the
 # container isn't running or restarted during the wait: it is crash-looping,

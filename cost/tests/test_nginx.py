@@ -3,17 +3,22 @@
 .github/ci/check-nginx-proxy.py, which CI runs on the output of nginx -T,
 fails when a proxy_pass target isn't the listen address of a service in
 compose/head.yml. These tests run its scan and its table of listen
-addresses on strings and dicts, without Docker.
+addresses on strings and dicts, without Docker. They also run the
+installer's reload_nginx with bash and a stub docker.
 """
 import copy
 import importlib.util
 import os
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 from . import test_queries as q
 
 NGINX_CONF = os.path.join(q.REPO, "nginx", "conf.d", "nginx.conf")
 SCRIPT = os.path.join(q.REPO, ".github", "ci", "check-nginx-proxy.py")
+INSTALL_SH = os.path.join(q.REPO, "installer", "install.sh")
 
 
 def load_script():
@@ -172,6 +177,49 @@ class ListenersTest(unittest.TestCase):
                 self.assertEqual(cnp.check(location("http://127.0.0.1:9090/"), compose),
                                  ([], ["proxy_pass http://127.0.0.1:9090/: no service of compose/head.yml "
                                        "listens on 127.0.0.1:9090"]))
+
+
+class ReloadNginxTest(unittest.TestCase):
+    """installer/common.sh's reload_nginx, with a stub docker first on PATH
+    that records its arguments and exits with the status that a test sets."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        stub = os.path.join(self.dir, "docker")
+        with open(stub, "w") as f:
+            f.write('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$STUB_LOG"\nexit "$STUB_RC"\n')
+        os.chmod(stub, 0o755)
+        self.log = os.path.join(self.dir, "docker.log")
+
+    def reload_nginx(self, status):
+        env = dict(os.environ, PATH=self.dir + os.pathsep + os.environ["PATH"],
+                   STUB_LOG=self.log, STUB_RC=str(status))
+        return subprocess.run(
+            ["bash", "-c", '. "$1/installer/common.sh" && reload_nginx', "_", q.REPO],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=env)
+
+    def test_reload(self):
+        result = self.reload_nginx(0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(q.read(self.log), "exec nginx nginx -s reload\n")
+        self.assertEqual(result.stdout, "[monitoring-install] nginx reloaded its configuration and certificate\n")
+
+    def test_a_failed_reload_is_fatal(self):
+        result = self.reload_nginx(1)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(q.read(self.log), "exec nginx nginx -s reload\n")
+        self.assertEqual(result.stdout, "")
+        self.assertIn("[monitoring-install][ERROR] nginx did not reload: it still runs the configuration and "
+                      "the certificate it started with", result.stderr)
+
+    def test_install_sh_reloads_once_nginx_serves(self):
+        # After wait_for_nginx, so that nginx runs, and before
+        # wait_for_prometheus, so that a Prometheus failure can't skip it.
+        lines = [line.strip() for line in q.read(INSTALL_SH).split("\n")]
+        self.assertEqual(lines.count("reload_nginx"), 1)
+        i = lines.index("wait_for_nginx")
+        self.assertEqual(lines[i:i + 3], ["wait_for_nginx", "reload_nginx", "wait_for_prometheus"])
 
 
 if __name__ == "__main__":
