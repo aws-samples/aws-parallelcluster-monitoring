@@ -692,10 +692,12 @@ Upgrading from an earlier release, in place or with a new cluster:
 - Accumulated cost starts again from zero. The old accumulator and price
   cache in `/var/lib/prometheus/cost-cache` and the old Pushgateway group
   `job="cost"` are deleted.
-- The installer restarts Prometheus on head and login nodes on every run,
-  to load `rules/cost.yml` and the Pushgateway drop rule. The restart leaves
-  a scrape gap of a few seconds, or of several minutes on a large Prometheus
-  while it replays its write-ahead log.
+- The installer reloads Prometheus (SIGHUP) on head and login nodes on
+  every run, to load `rules/cost.yml` and the Pushgateway drop rule.
+  Prometheus keeps running through a reload, so it leaves no scrape gap.
+  An upgrade that changes Prometheus's container recreates it once, which
+  leaves a gap of a few seconds, or of several minutes on a large
+  Prometheus while it replays its write-ahead log.
 - Add the new IAM permissions ([IAM](#iam)) before you upgrade, or Spot
   nodes, volumes and PCS node group names read as unpriced or failed until
   you do.

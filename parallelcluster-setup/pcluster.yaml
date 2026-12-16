@@ -5,11 +5,11 @@
 #
 # post-install.sh accepts up to two positional args, then options:
 #   Args:
-#     - <ref>         # tag (e.g. v3.4.1), branch (e.g. main), or latest. Default: latest.
+#     - <ref>         # tag (e.g. vNEXT), branch (e.g. main), or latest. Default: latest.
 #                     # latest is the release that
 #                     # https://github.com/<repo_slug>/releases/latest points to
 #                     # when the node boots; the install fails if that can't be
-#                     # read. This example pins v3.4.1, in Args and in Script.
+#                     # read. This example pins vNEXT, in Args and in Script.
 #     - <repo_slug>   # owner/repo. Default: aws-samples/aws-parallelcluster-monitoring
 #   Options (more Args items, after the version). Releases before v3.3
 #   don't have them: their post-install.sh reads an option right after the
@@ -61,9 +61,9 @@ HeadNode:
       VolumeType: gp3
   CustomActions:
     OnNodeConfigured:
-      Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.4.1/post-install.sh
+      Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
       Args:
-        - v3.4.1
+        - vNEXT
   Iam:
     AdditionalIamPolicies:
       - Policy: arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
@@ -104,9 +104,9 @@ Scheduling:
             VolumeType: gp3
       CustomActions:
         OnNodeConfigured:
-          Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.4.1/post-install.sh
+          Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
           Args:
-            - v3.4.1
+            - vNEXT
       Iam:
         AdditionalIamPolicies:
           - Policy: arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore

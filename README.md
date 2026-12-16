@@ -147,9 +147,9 @@ Scheduling:
 > **Pinning a version.** Put the same release tag in the Script URL
 > (`…/aws-parallelcluster-monitoring/<tag>/post-install.sh`) and in `Args`,
 > as [parallelcluster-setup/pcluster.yaml](parallelcluster-setup/pcluster.yaml)
-> does with `v3.4.1`, so the script and the tree it installs come from one
-> release. Pin `v3.4.1` or later: earlier releases have the nginx issue that
-> the `v3.4.1` section of [CHANGELOG.md](CHANGELOG.md) describes. On AWS PCS,
+> does with `vNEXT`, so the script and the tree it installs come from one
+> release. Pin `vNEXT` or later: earlier releases have the issues that the
+> `vNEXT` and `v3.4.1` sections of [CHANGELOG.md](CHANGELOG.md) describe. On AWS PCS,
 > do the same in the
 > [node lifecycle action](#standard-configuration-node-lifecycle-actions):
 > the tag in the script location (`scriptLocation`) and in place of
@@ -518,7 +518,7 @@ Inside the container, the Grafana image's entrypoint reads the file and
 starts Grafana with the secret in `GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET`.
 Grafana passes its environment to the CloudWatch plugin process
 (`GF_PLUGINS_FORWARD_HOST_ENV_VARS=cloudwatch` in `compose/head.yml`,
-so that the plugin finds the AWS credentials file). So both the Grafana
+so that the plugin gets its AWS configuration). So both the Grafana
 server and the CloudWatch plugin process hold the client secret and the
 Grafana admin password (`GF_SECURITY_ADMIN_PASSWORD`) in their
 environment. Both run as Grafana's user in the Grafana container, which
@@ -729,7 +729,7 @@ The size is a whole number followed by `B`, `KB`, `MB`, `GB`, `TB`, `PB` or
 `EB`. Prometheus reads these units as powers of 1024, so `20GB` is 20 GiB.
 Any other value stops the install: `post-install.sh` exits with status 2
 before it downloads anything, on every node, and an `install.sh` run stops
-before it changes `prometheus.yml` or restarts Prometheus. Compute nodes
+before it changes `prometheus.yml` or reloads Prometheus. Compute nodes
 ignore a valid value.
 
 The installer saves a value that you set in
@@ -816,7 +816,7 @@ job, for the last name given. A re-run of `install.sh` without the variable
 keeps the job on ParallelCluster. Two kinds of run start from a fresh
 `prometheus.yml`, so pass the variable to them too: a `post-install.sh`
 re-run, which downloads the tree again, and every run on AWS PCS, which
-copies `prometheus/prometheus-pcs.yml`. The installer restarts Prometheus
+copies `prometheus/prometheus-pcs.yml`. The installer reloads Prometheus
 itself, so the job takes effect without a manual restart. The head node's
 IAM role already has region-scoped `ec2:DescribeInstances`, so no IAM change
 is needed when RES is in the same region.
@@ -910,7 +910,7 @@ Stream 10.
 ParallelCluster HeadNode / PCS Login Node
 ┌───────────────────────────────────────┐       Compute Nodes
 │ nginx (TLS)                           │       ┌──────────────────────┐
-│ grafana :3000 (127.0.0.1)             │       │ node_exporter :9100   │
+│ grafana (Unix socket, for nginx)      │       │ node_exporter :9100   │
 │ prometheus :9090 (127.0.0.1)          │◄──────│ dcgm-exporter :9400   │
 │ pushgateway :9091 (127.0.0.1)         │       │   (GPU nodes only)    │
 │ node_exporter :9100                   │       └──────────────────────┘
@@ -947,8 +947,9 @@ Images are pinned in `compose/*.yml` and never use `latest`: NGINX tracks the 1.
 - **Cognito SSO**: optional OAuth2 login — see [cognito/README.md](cognito/README.md)
 - **IAM**: least-privilege policy available — see [iam/README.md](iam/README.md)
 - **TLS**: self-signed cert with SANs (localhost, private IP, hostname)
-- **IMDS**: works with `Imds.Secured=true` via credential sidecar; the credentials file is readable only by root and the monitoring containers — see [docs/imds-secured-design.md](docs/imds-secured-design.md)
-- **Network**: on the head/login node, Grafana, Prometheus, the Pushgateway, the Slurm exporter (when used) and cloudwatch-exporter listen on 127.0.0.1, and only nginx (80/443) and node_exporter (9100) listen on the network. nginx serves the landing page and `/grafana/` to every client, and `/prometheus/` and `/pushgateway/` only to local clients (the node itself and SSM port forwarding); it proxies no other path. Compute nodes run node_exporter (9100) and, on GPU nodes, dcgm-exporter (9400), which Prometheus scrapes over the network
+- **IMDS**: works with `Imds.Secured=true` via credential sidecar: a root timer writes the instance role's credentials to tmpfs, readable only by root and the monitoring containers, which read them through `credential_process`. Each container reads them again when its credentials expire, so a new key needs no restart — see [docs/imds-secured-design.md](docs/imds-secured-design.md)
+- **Network**: on the head/login node, Prometheus, the Pushgateway, the Slurm exporter (when used) and cloudwatch-exporter listen on 127.0.0.1, Grafana serves HTTP only on a Unix socket, and only nginx (80/443) and node_exporter (9100) listen on the network. The socket is in `/run/aws-parallelcluster-monitoring/grafana/`, where only root and Grafana's user (uid 472) can write, so no other local account can create or replace it. nginx serves the landing page and `/grafana/`, proxied to that socket, to every client, and `/prometheus/` and `/pushgateway/` only to local clients (the node itself and SSM port forwarding); it proxies no other path. Compute nodes run node_exporter (9100) and, on GPU nodes, dcgm-exporter (9400), which Prometheus scrapes over the network
+- **Local accounts on head and login nodes**: Prometheus (127.0.0.1:9090), the Pushgateway (127.0.0.1:9091), cloudwatch-exporter (127.0.0.1:9106) and the Slurm exporter (127.0.0.1:9092, on ParallelCluster without native metrics) trust every process on the node. Each port is free while its service restarts, at an image upgrade, a Docker restart or a crash, and a local process could listen there and answer in its place. The same holds for node_exporter's port 9100 — see [docs/cost-estimates.md](docs/cost-estimates.md#who-can-see-the-figures-and-who-can-change-them). On compute nodes without a GPU, nothing listens on port 9400, which Prometheus scrapes on every compute node: any process there, a Slurm job included, can serve `DCGM_*` series under that node's labels. They reach the Cluster Summary, GPU Node Details, GPU Health, GPU Node List and RES Node List dashboards, but no recording rule or cost figure
 - **Docker network**: on the head/login node, cloudwatch-exporter runs on a Docker bridge network, `monitoring-head_default`. Docker gives it a subnet from its default address pools, usually 172.18.0.0/16, and the node routes that subnet to the bridge. If the node must reach hosts in that range, move the network: run `sudo docker compose -f /opt/aws-parallelcluster-monitoring/compose/head.yml -p monitoring-head down`, set `default-address-pools` in `/etc/docker/daemon.json` to an unused range, restart Docker (`sudo systemctl restart docker`) and re-run the installer (`sudo bash /opt/aws-parallelcluster-monitoring/installer/install.sh`)
 - **Native Slurm metrics**: on ParallelCluster with `MetricsType` set, slurmctld serves them on ports 6820-6829 without authentication, to every user and node of the cluster. They show what `sinfo` and `squeue` show. The default head node security group admits only the cluster's compute nodes and SSH; don't open these ports wider — see [docs/slurm-metrics.md](docs/slurm-metrics.md#security)
 - **Slurm snapshot**: node_exporter (9100) serves its series without authentication: pending jobs per reason, the memory of running jobs per user and per account, RPC counts and times per user, node states per partition, and the job-to-node mapping. Every host that can reach the head or login node's port 9100 can read them: on ParallelCluster every compute node, so any Slurm job; on PCS, what the login node's security groups admit. Slurm's `PrivateData` doesn't apply to them. The raw `squeue` and `scontrol` output stays root-only (0600) — see [docs/slurm-metrics.md](docs/slurm-metrics.md#security)

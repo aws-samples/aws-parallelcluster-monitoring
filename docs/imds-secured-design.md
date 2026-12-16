@@ -21,8 +21,14 @@ by default.
 
 A systemd timer on the host (running as root — which IS on the IMDS
 allowlist) fetches temporary role credentials via IMDSv2 every 5 minutes
-and writes them to a file. The Prometheus container mounts that file
-read-only and reads it via the standard AWS SDK credentials-file path.
+and writes them to tmpfs, in `/run/prometheus-ec2-creds/process.json`,
+with the `Expiration` that IMDS gives them. The containers that call AWS
+mount that directory read-only and get their credentials through the AWS
+SDKs' `credential_process`: a fixed AWS config file,
+`/etc/aws-parallelcluster-monitoring/aws/config`, tells each SDK to run
+`/bin/cat` on `process.json`. The SDK keeps the credentials until their
+`Expiration`, then runs the command again and gets the key that the timer
+wrote last. No container restarts when the key changes.
 
 ```
 ┌────────────────────────────────────────────────────────────┐
@@ -32,33 +38,98 @@ read-only and reads it via the standard AWS SDK credentials-file path.
 │    refresh-ec2-credentials.sh                              │
 │     └─ IMDSv2 PUT /api/token   (root UID — allowed)        │
 │     └─ IMDSv2 GET .../security-credentials/<role>          │
-│     └─ writes /run/prometheus-ec2-creds/credentials        │
+│     └─ writes /run/prometheus-ec2-creds/process.json       │
 │                      (file 0640, directory 0750, both      │
 │                       root:monitoring-creds; tmpfs,        │
 │                       atomic rename)                       │
+│                                                            │
+│  /etc/aws-parallelcluster-monitoring/aws/config            │
+│    (root:root 0644, persistent disk, holds no secret):     │
+│    [default]                                               │
+│    credential_process = /bin/cat                           │
+│        /run/prometheus-ec2-creds/process.json              │
 │                                                            │
 │  ┌──────────────────────────────────────────────────────┐  │
 │  │  Prometheus container (UID 65534)                    │  │
 │  │  group_add: GID of monitoring-creds                  │  │
 │  │                                                      │  │
-│  │  AWS_SHARED_CREDENTIALS_FILE=                        │  │
-│  │    /run/prometheus-ec2-creds/credentials             │  │
-│  │    (bind-mounted read-only from host tmpfs)          │  │
+│  │  AWS_CONFIG_FILE=                                    │  │
+│  │    /etc/aws-parallelcluster-monitoring/aws/config    │  │
+│  │  AWS_SHARED_CREDENTIALS_FILE=/nonexistent            │  │
+│  │  (both directories bind-mounted read-only)           │  │
 │  │                                                      │  │
-│  │  ec2_sd_configs uses these creds → DescribeInstances │  │
+│  │  ec2_sd_configs: the SDK runs credential_process,    │  │
+│  │  keeps the key until its Expiration, then runs it    │  │
+│  │  again → DescribeInstances                           │  │
 │  └──────────────────────────────────────────────────────┘  │
 │                                                            │
 │  cloudwatch-exporter (UID 65534 since v0.18) and grafana   │
-│  (UID 472) mount the same file with the same group_add.    │
+│  (UID 472) get the same mounts, variables and group_add.   │
 └────────────────────────────────────────────────────────────┘
 ```
 
-In Grafana, the CloudWatch datasource reads the file. Grafana 13.3 runs
-that datasource as a separate plugin process, which gets Grafana's
-environment, and with it `AWS_SHARED_CREDENTIALS_FILE`, only because
-`compose/head.yml` sets `GF_PLUGINS_FORWARD_HOST_ENV_VARS=cloudwatch`.
+In Grafana, the CloudWatch datasource calls AWS. Grafana 13.3 runs that
+datasource as a separate plugin process, which gets Grafana's environment
+only because `compose/head.yml` sets
+`GF_PLUGINS_FORWARD_HOST_ENV_VARS=cloudwatch`. The plugin needs
+`AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` from it, and `PATH`,
+where its AWS SDK finds `sh` to run the `credential_process` command.
 That environment also holds the Grafana admin password and, with Cognito,
 the OAuth client secret, which the Grafana container can read anyway.
+
+The timer also still writes `/run/prometheus-ec2-creds/credentials`, the
+same key in the format of the shared credentials file, with the same
+owner, group and mode. Earlier releases gave that file to the containers.
+Nothing in the stack reads it any more.
+
+### Why `credential_process` instead of restarts
+
+Until v3.4.1 the containers read the static `credentials` file through
+`AWS_SHARED_CREDENTIALS_FILE`. Their SDKs load a static key once and never
+read the file again, so their AWS calls failed once the key expired (#53).
+The timer therefore restarted all three containers whenever the key
+changed, which IMDS does about once an hour. Each restart left the
+container's loopback port free for a moment, 4 to 5 seconds for Grafana's
+127.0.0.1:3000, and any local user could listen there and answer in the
+service's place: for Grafana, at the origin that nginx serves Grafana at.
+
+Credentials from `credential_process` carry an `Expiration`, and the SDKs
+refresh them on their own. With the pinned images (Prometheus v3.16.0,
+cloudwatch-exporter v0.19.0 and Grafana 13.3.2's CloudWatch plugin), each
+SDK keeps a key until its `Expiration` (the Java SDK of
+cloudwatch-exporter 10 to 20 seconds before it), then runs the command
+again.
+A key that the timer writes earlier changes nothing until then. This was
+the alternative rejected before, as "net cost without net benefit": it
+still needs the root timer, because the command runs as the container's
+user, which can't reach IMDS. The benefit is now concrete: nothing
+restarts, so the ports stay bound.
+
+### Why the config file is on persistent disk
+
+The config file holds no secret, only the command. It must exist when
+Docker starts the containers at boot, before the timer's first run. An SDK
+that starts without it falls back to the next source of its chain, IMDS,
+which `Imds.Secured` closes to the containers. Prometheus builds its EC2
+client once, so it would keep that choice until it restarts, and nothing
+restarts it any more. With the config file in place and `process.json`
+still missing, the SDK simply fails its first attempts and gets the
+credentials once the timer has run, 10 seconds after boot.
+
+### Why IMDS's own `Expiration`
+
+`process.json` carries the `Expiration` that IMDS gives, about 6.5 hours
+after IMDS issued the key. A shorter one would make the SDKs come back
+sooner, but an SDK refuses a key whose `Expiration` has passed. If the
+timer then stopped for longer than that, the containers would lose AWS
+access while the key was still valid. With IMDS's own, they keep working
+as long as the last key that the timer wrote is valid, 5 hours or more, as
+with the static file before.
+
+`refresh-ec2-credentials.sh` writes the two files only when IMDS answers
+with `Code` `Success` and non-empty `AccessKeyId`, `SecretAccessKey`,
+`Token` and `Expiration`. Otherwise it exits with an error and keeps the
+files of its last good run.
 
 ## Alternatives we considered and rejected
 
@@ -66,15 +137,11 @@ the OAuth client secret, which the Grafana container can read anyway.
 
 Not acceptable — customer policy scanners would flag and page.
 
-### `credential_process` in ~/.aws/config
+### Restarting the containers when the key changes
 
-A credential helper script prints JSON on stdin, Prometheus parses it.
-Would be cleaner if the script could reach IMDS itself — but the script
-runs AS THE PROMETHEUS PROCESS, which is the `nobody` UID that can't
-reach IMDS. So the script would still need a file populated by a root
-helper, meaning we'd have all the complexity of a credential_process
-handler AND all the complexity of the current sidecar. Net cost
-without net benefit.
+What v2.7 to v3.4.1 did, with the static credentials file (see above). It
+left the containers' ports free for a moment about once an hour, where any
+local user could listen.
 
 ### `credential_process` with SUID wrapper
 
@@ -98,23 +165,38 @@ and prometheus both publish non-root as the recommended default.
 ## Security properties of the chosen solution
 
 1. **No persistent-disk exposure**: `/run/` is tmpfs. Credentials never
-   touch the EBS root volume and disappear on reboot.
-2. **ACL-restricted**: `0750` directory, `0640` file, owner `root`,
-   group `monitoring-creds`. Only root and the containers that get the
-   group through `group_add` can read the file: prometheus (UID 65534),
-   cloudwatch-exporter (UID 65534 since v0.18) and grafana (UID 472).
-   Cluster users get "Permission denied".
-3. **Short-lived**: IAM role credentials from IMDSv2 expire every
-   ~6 hours automatically. We refresh every 5 minutes, so the window
-   of exposure for any specific credential pair is ~5 minutes.
-4. **Atomic updates**: `tmp + rename` means Prometheus never sees a
+   touch the EBS root volume and disappear on reboot. The config file on
+   persistent disk holds no secret.
+2. **ACL-restricted**: `0750` directory, `0640` files (`process.json` and
+   `credentials`), owner `root`, group `monitoring-creds`. Only root and
+   the containers that get the group through `group_add` can read the
+   files: prometheus (UID 65534), cloudwatch-exporter (UID 65534 since
+   v0.18) and grafana (UID 472). Cluster users get "Permission denied".
+3. **Short-lived**: IAM role credentials from IMDSv2 expire about 6.5 hours
+   after IMDS issues them, and IMDS issues a new key about once an hour.
+   The timer refreshes the files every 5 minutes. Each container uses a key
+   until its `Expiration`, then reads `process.json` again.
+4. **Atomic updates**: `tmp + rename` means a container never sees a
    half-written file even mid-refresh.
-5. **Same access as IMDS**: the file holds the instance role's
+5. **Same access as IMDS**: the files hold the instance role's
    credentials. On ParallelCluster those include everything
    ParallelCluster attaches to the head node's role plus the cluster's
    `AdditionalIamPolicies`, not only the monitoring policy. Reading the
-   file is therefore equivalent to IMDS access, which `Imds.Secured`
-   limits to root, so the file is restricted the same way (property 2).
+   files is therefore equivalent to IMDS access, which `Imds.Secured`
+   limits to root, so the files are restricted the same way (property 2).
+6. **No restarts**: a new key reaches the containers without a restart, so
+   their ports stay bound and no local user can take one over when the
+   key changes.
+
+## A note for maintainers
+
+Compose recreates a container only when its definition changes: its
+image, environment, mounts and so on. Until v3.4.1, the restarts about once
+an hour also applied, within the hour, changes to files that a container
+reads only when it starts, such as cloudwatch-exporter's `config.yml` and
+Grafana's data source provisioning. Nothing does that any more. A release
+that changes such a file must restart that container itself, or change its
+definition. The installer reloads Prometheus (SIGHUP) at every run.
 
 ## What would change this design
 

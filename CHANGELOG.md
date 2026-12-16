@@ -1,5 +1,278 @@
 # Changelog
 
+## vNEXT — YYYY-MM-DD
+
+Security fix. On head and login nodes, Grafana, Prometheus and
+cloudwatch-exporter no longer restart about once an hour when the instance
+role's credentials rotate, and Grafana now serves nginx over a Unix socket
+instead of 127.0.0.1:3000. Each of those restarts left the container's port
+free for a moment, and any local user could take Grafana's port and answer
+at the Grafana origin. Installer runs no longer restart Prometheus either.
+Every release from v2.7 to v3.4.1 is affected. Upgrade the ParallelCluster
+head node or the AWS PCS login node: there is no manual fix. Compute nodes
+need nothing.
+
+### Security
+
+- **About once an hour, the ports of Grafana, Prometheus and
+  cloudwatch-exporter were free for a moment, and any local user could
+  take them.** On head and login nodes, `prometheus-creds-refresh.timer`
+  runs `refresh-ec2-credentials.sh` every 5 minutes. When the instance
+  role's access key had changed, which happens about once an hour, the
+  script ran `docker restart` on the prometheus, cloudwatch-exporter and
+  grafana containers, so that they would read the new key. While a
+  container restarted, its port on 127.0.0.1 was free, and every account
+  can listen on a port from 1024 up.
+  - **What was measured,** on a v3.4 head node, by an account without sudo
+    and outside the `docker` group, which only read `/proc/net/tcp`: at
+    each rotation, 127.0.0.1:3000 (Grafana) was free for 3.9 to 5.2 s,
+    127.0.0.1:9090 (Prometheus) for 0.30 to 0.36 s and 127.0.0.1:9106
+    (cloudwatch-exporter) for 0.25 to 0.30 s. The first of these restarts
+    came 41 minutes after launch, with nobody acting, and they then come
+    about an hour apart. v3.4.1 behaves the same. No takeover was
+    attempted.
+  - **Impact.** nginx forwarded `/grafana/` to 127.0.0.1:3000. A process
+    that held that port would answer every `/grafana/` request, at the
+    Grafana origin, and receive the users' Grafana session cookies and
+    whatever they type into its pages, such as a password entered into a
+    copy of the login form. A process on 9090 would answer every Grafana
+    panel, cost and Slurm panels included, and serve its own content at
+    `/prometheus/` to local and SSM port-forwarding clients. A process on
+    9106 would serve the CloudWatch series of the Storage panels. While
+    such a process holds the port, the real service can't start again.
+  - **Who, and from where.** Any account that can run a process on the head
+    or login node, without root or sudo: cluster users who log in to submit
+    jobs, and SSM session users. A network client alone can't. Every client
+    of nginx was exposed: SSM port forwarding, hosts in the VPC, and a
+    public IP or the ALB of `docs/public-access.md` where used.
+  - **Affected releases.** v2.7 to v3.4.1, on ParallelCluster head nodes
+    and AWS PCS login nodes:
+    - Grafana and cloudwatch-exporter have restarted on rotation since
+      v2.7, and Prometheus since v2.10.2.
+    - In v2.7 to v2.11 the services listened on every interface, and nginx
+      proxied to `localhost:3000`, `:9090` and `:9091`: the same window
+      applies.
+    - v2.6.5 and earlier restart nothing on rotation.
+  - **The fix.**
+    - The containers get each new key without a restart. The timer now
+      also writes `/run/prometheus-ec2-creds/process.json`, with the
+      credentials' expiry time from IMDS. The three containers read it
+      through `credential_process`
+      (`/etc/aws-parallelcluster-monitoring/aws/config`), keep each key
+      until it expires, and then read the file again. The script runs no
+      `docker` command any more.
+    - Grafana no longer listens on a TCP port. It serves HTTP only on the
+      Unix socket `/run/aws-parallelcluster-monitoring/grafana/grafana.sock`,
+      in a directory that only root and Grafana's user (uid 472) can write,
+      and nginx proxies `/grafana/` to that socket. No other local account
+      can create or replace the socket, whether Grafana runs or not.
+    - The upgrade starts the new nginx before it stops the old Grafana, so
+      nothing forwards to 127.0.0.1:3000 once that port is free.
+    - Installer runs reload Prometheus instead of restarting it, and
+      restart the Slurm exporter only when it changed (see Changed).
+  - **Upgrade.** Run this release's installer on the ParallelCluster head
+    node or the AWS PCS login node:
+
+    ```bash
+    tmp="$(mktemp)" &&
+        curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+        sudo bash "${tmp}" vNEXT
+    ```
+
+    It recreates four containers, and `/grafana/` answers 502 for a few
+    seconds (see Upgrade notes). `latest` resolves to vNEXT once it is
+    released.
+  - **No manual fix.** Stopping the restarts alone would break the stack:
+    the containers would keep credentials that expire about 6 hours later,
+    and EC2 service discovery and the Storage and Cluster Logs panels would
+    then stop working, the failure that the restarts were added for. The
+    working fix changes the refresh script, `compose/head.yml`, nginx's
+    configuration and the installer, adds two files and recreates four
+    containers, and every later run of an older tag's installer would undo
+    it. That is the upgrade above. Until you can upgrade, let only trusted
+    accounts run processes on the head or login node.
+  - **Verify**, after the upgrade, on the head or login node:
+
+    ```bash
+    sudo ss -Hltnp | grep -c grafana
+    ls -ln /run/aws-parallelcluster-monitoring/grafana/grafana.sock
+    curl -sk -o /dev/null -w '%{http_code}\n' https://127.0.0.1/grafana/api/health
+    sudo docker inspect -f '{{.Name}}{{range .Config.Env}}{{if eq (index (split . "=") 0) "AWS_CONFIG_FILE"}} {{.}}{{end}}{{end}}' prometheus grafana cloudwatch-exporter
+    sudo docker inspect -f '{{.Name}} {{.State.StartedAt}}' prometheus grafana cloudwatch-exporter
+    ```
+
+    1. The first command prints `0`: Grafana listens on no TCP port.
+    2. The second prints a line that starts with `srw-rw-rw-`, with owner
+       `472` and group `0`.
+    3. The third prints `200`: nginx reaches Grafana through the socket.
+    4. The fourth prints `/prometheus`, `/grafana` and
+       `/cloudwatch-exporter`, each followed by
+       `AWS_CONFIG_FILE=/etc/aws-parallelcluster-monitoring/aws/config`.
+    5. The fifth prints the three containers' start times. Run it again
+       an hour later or more, after the next rotation: it prints the same
+       times.
+  - **Clusters pinned to an older tag.** Earlier tags are not changed: the
+    fix is in vNEXT and later.
+    1. Move the pin to vNEXT, in the Script URL and in Args (on AWS PCS, in
+       the node lifecycle action or the user data), and run the upgrade
+       above on the running head or login node.
+    2. If the pin must stay, the exposure stays: let only trusted accounts
+       run processes on the head or login node.
+  - **Nothing to do** on compute nodes, RES desktops and the compute node
+    images of `docs/custom-ami.md`: they run neither the timer nor these
+    containers.
+  - **What the stack still trusts.** After this release, a local process
+    can still stand in for these endpoints:
+    - Prometheus (127.0.0.1:9090), the Pushgateway (127.0.0.1:9091),
+      cloudwatch-exporter (127.0.0.1:9106) and, on ParallelCluster without
+      native Slurm metrics, the Slurm exporter (127.0.0.1:9092). Each port
+      is free while its service restarts, at an image upgrade, a Docker
+      restart or a crash, and a local process could answer in its place
+      then.
+    - node_exporter's port 9100, as `docs/cost-estimates.md` describes.
+    - Port 9400 on compute nodes without a GPU. Nothing listens there, and
+      Prometheus scrapes it on every compute node. Any process there, a
+      Slurm job included, can serve `DCGM_*` series under that node's
+      labels. They reach the Cluster Summary, GPU Node Details, GPU Health,
+      GPU Node List and RES Node List dashboards, but no recording rule or
+      cost figure.
+
+### Added
+
+- **CI: no restart on rotation, and no TCP port for Grafana.** The compose
+  check of `.github/ci/check-configs.sh` fails when:
+  - Grafana doesn't serve on its Unix socket, sets a TCP address or port,
+    publishes a port, runs as another user, or starts without the wrapper
+    that removes a stale socket;
+  - a container other than prometheus, grafana and cloudwatch-exporter
+    gets an AWS configuration, or one of them gets its credentials other
+    than through the read-only `credential_process` configuration;
+  - any service reads the static credentials file or takes AWS keys from
+    its environment;
+  - Prometheus mounts anything other than the install tree's `prometheus`
+    directory, read-only, at `/etc/prometheus`.
+- **CI: nginx may proxy to a Unix socket only when nothing else can
+  replace it.** `.github/ci/check-nginx-proxy.py` accepts
+  `http://unix:PATH:` when a service of `compose/head.yml` creates the
+  socket in a read-write mount of its directory at the same path, nginx
+  mounts that directory read-only, and no other service mounts it, or a
+  directory above it, read-write.
+- **Unit tests.** `cost/tests/test_credentials.py` runs
+  `refresh-ec2-credentials.sh` against a stub IMDS: both files, their
+  modes, no `docker` call on a new key, and the last good files kept on an
+  incomplete answer. It needs jq, so the unit tests' Python images skip
+  it, and a new step of CI's configs job runs it with jq.
+  `cost/tests/test_installer_restarts.py` covers the Prometheus reload and
+  the Slurm exporter's restart rule, and `cost/tests/test_nginx.py` the
+  socket rules and the socket directory's tmpfiles.d entry.
+
+### Changed
+
+- **Prometheus, Grafana and cloudwatch-exporter read AWS credentials
+  through `credential_process`.** `compose/head.yml` sets
+  `AWS_CONFIG_FILE=/etc/aws-parallelcluster-monitoring/aws/config`, which
+  the installer installs from `compose/aws-config` and the three containers
+  mount read-only, and `AWS_SHARED_CREDENTIALS_FILE=/nonexistent`. The
+  config file is on persistent disk so that it exists when Docker starts
+  the containers at boot: without it, an SDK would fall back to IMDS, which
+  `Imds.Secured` closes to the containers. See
+  `docs/imds-secured-design.md`.
+- **Grafana serves HTTP only on a Unix socket, and its container starts
+  through a wrapper.** The socket is
+  `/run/aws-parallelcluster-monitoring/grafana/grafana.sock`, mode 0666.
+  The wrapper removes a socket that an unclean stop left, which would
+  otherwise make Grafana exit and restart in a loop, then runs the image's
+  own entrypoint, so the `GF_*__FILE` secrets are read as before.
+- **The installer:**
+  - creates the socket's directory with a tmpfiles.d entry, which also
+    creates it at every boot, and checks its owner and mode;
+  - starts nginx before the other containers;
+  - reloads Prometheus with SIGHUP instead of restarting it. Prometheus
+    mounts the install tree's `prometheus` directory, which a reload reads
+    through, instead of `prometheus.yml` and `rules/` separately. A
+    rejected configuration still fails the install;
+  - restarts the Slurm exporter only when its binary or unit changed, or
+    when it isn't running.
+- **`refresh-ec2-credentials.sh` checks IMDS's answer.** Without `Code`
+  `Success` and non-empty `AccessKeyId`, `SecretAccessKey`, `Token` and
+  `Expiration`, it exits with an error and keeps the files of its last
+  good run. It used to write `null` values.
+
+### Documentation
+
+- README: the Security section says how the containers get credentials
+  and where Grafana serves, and a new bullet says what the stack still
+  trusts on head and login nodes. The architecture diagram shows Grafana's
+  socket, two sections say that the installer reloads Prometheus, the
+  Cognito section no longer says that Grafana's CloudWatch plugin reads
+  the credentials file, and the pinning note uses vNEXT and says to pin
+  vNEXT or later.
+- `docs/imds-secured-design.md` describes `credential_process` as the
+  chosen design, why the config file is on persistent disk and why the
+  credentials keep IMDS's expiry time, and adds a note for maintainers on
+  the files that a container reads only when it starts.
+- `docs/cost-estimates.md`: the installer reloads Prometheus, with no
+  scrape gap.
+- `parallelcluster-setup/pcluster.yaml` pins vNEXT instead of v3.4.1.
+
+### Upgrade notes
+
+- **New clusters:** use `latest`, or pin `vNEXT` in both the Script URL and
+  Args, as in `parallelcluster-setup/pcluster.yaml`.
+- **Running clusters:** run the upgrade under Security on the
+  ParallelCluster head node or the AWS PCS login node. It recreates the
+  four containers below. As on every run, nginx reloads, and browsers ask
+  you to accept the new self-signed certificate. Compute nodes need
+  nothing.
+- **Clusters pinned to an older tag:** see Security.
+- **Grafana no longer answers on 127.0.0.1:3000, or on any TCP port.** It
+  serves HTTP only on
+  `/run/aws-parallelcluster-monitoring/grafana/grafana.sock`. Local scripts
+  that called `http://127.0.0.1:3000/…` switch to
+  `https://127.0.0.1/grafana/…`, or to
+  `curl --unix-socket /run/aws-parallelcluster-monitoring/grafana/grafana.sock http://localhost/…`.
+  Through nginx nothing changes: the URLs, the root URL, the cookies, the
+  Cognito callback and the ALB health check.
+- **Grafana, Prometheus and cloudwatch-exporter no longer restart about
+  once an hour.** The 4 to 5 seconds of 502 on `/grafana/`, and the gaps in
+  Prometheus's own series, at those times are gone.
+- **Edits by hand wait for a restart that you run.** The hourly restart
+  also applied, within the hour, edits to files that cloudwatch-exporter
+  and Grafana read only when they start: `cloudwatch-exporter/config.yml`
+  and Grafana's data source provisioning. Restart the container yourself
+  now, for example `sudo docker restart cloudwatch-exporter`. Dashboards
+  still reload on their own. Prometheus reloads with
+  `sudo docker kill -s HUP prometheus`.
+- **The three containers read credentials through `credential_process`.**
+  New files: `/etc/aws-parallelcluster-monitoring/aws/config`, and
+  `/run/prometheus-ec2-creds/process.json`, `0640 root:monitoring-creds`.
+  `/run/prometheus-ec2-creds/credentials` is still written every 5 minutes,
+  with the same owner, group and mode, but the stack no longer reads it. A
+  process of your own that reads that file must read it again when the key
+  changes, because nothing restarts on rotation any more.
+- **New on head and login nodes:**
+  `/etc/tmpfiles.d/aws-parallelcluster-monitoring.conf`, and the
+  directories `/run/aws-parallelcluster-monitoring/` (root, 0755) and
+  `/run/aws-parallelcluster-monitoring/grafana/` (uid 472, 0755).
+- **Grafana's container starts through a wrapper,** which removes a socket
+  left by an unclean stop and then runs the image's `/run.sh`.
+  `docker inspect grafana` shows this entrypoint.
+- **An upgrade from v3.4.1 recreates four containers,** because their
+  definitions change: nginx first, then grafana, prometheus and cloudwatch-exporter.
+  `/grafana/` answers 502 for a few seconds. Prometheus and
+  cloudwatch-exporter restart once, as at an image upgrade.
+- **The installer reloads Prometheus instead of restarting it.** It sends
+  SIGHUP, so a re-run leaves no gap in Prometheus's data. A rejected
+  configuration still fails the install, and Prometheus keeps the previous
+  one. The container mounts the install tree's `prometheus` directory at
+  `/etc/prometheus`, read-only, instead of `prometheus.yml` and `rules/`
+  separately.
+- **The Slurm exporter restarts less often.** The installer restarts it
+  only when its binary or unit changed, or when it isn't running. This
+  applies to ParallelCluster without native Slurm metrics.
+- **`refresh-ec2-credentials.sh` refuses an incomplete answer from IMDS.**
+  It exits with status 1 and keeps the last good files.
+
 ## v3.4.1 — 2026-12-15
 
 Security fix. nginx on head and login nodes no longer proxies
