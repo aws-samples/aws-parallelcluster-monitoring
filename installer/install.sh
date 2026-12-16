@@ -331,16 +331,23 @@ except Exception:
             /usr/local/bin/refresh-grafana-cognito.sh \
             || warn "Cognito SSO is off: see the error above. Grafana offers only the local admin login"
 
-                # Set up credential refresh for Prometheus ec2_sd_configs.
+        # AWS credentials for the containers that call AWS: prometheus (EC2
+        # service discovery), grafana (CloudWatch) and cloudwatch-exporter.
         # ParallelCluster's Imds.Secured=true blocks IMDS from non-root
         # processes (including containers). This timer runs as root on the
-        # host, fetches role creds from IMDS, and writes them to a file
-        # that's bind-mounted into the Prometheus container.
+        # host, fetches the role's credentials from IMDS every 5 minutes, and
+        # writes them to /run/prometheus-ec2-creds/process.json, which is
+        # bind-mounted into the three containers. Their AWS SDKs read it
+        # through credential_process (the configuration that
+        # install_aws_config installs) and read it again when the credentials
+        # expire, so a new key needs no restart.
         install -m 0755 "${MONITORING_HOME}/custom-metrics/refresh-ec2-credentials.sh" /usr/local/bin/
         install -m 0644 "${MONITORING_HOME}/systemd/prometheus-creds-refresh.service" /etc/systemd/system/
         install -m 0644 "${MONITORING_HOME}/systemd/prometheus-creds-refresh.timer" /etc/systemd/system/
         systemctl daemon-reload
-        # Run once immediately so creds exist before Prometheus starts.
+        # Both before the containers start: an AWS SDK that starts without
+        # the configuration falls back to IMDS (see compose/aws-config).
+        install_aws_config
         /usr/local/bin/refresh-ec2-credentials.sh
         systemctl enable --now prometheus-creds-refresh.timer
         log "EC2 credential refresh timer active"

@@ -431,6 +431,21 @@ wait_for_prometheus() {
 }
 
 # ---------------------------------------------------------------------------
+# Install compose/aws-config as ${MONITORING_ETC_DIR}/aws/config, the AWS SDK
+# configuration that compose/head.yml gives prometheus, grafana and
+# cloudwatch-exporter (AWS_CONFIG_FILE). Its credential_process prints the
+# credentials that refresh-ec2-credentials.sh writes, so the containers get
+# each new key without a restart. The file is on persistent disk because it
+# must exist when Docker starts the containers at boot (see
+# compose/aws-config). It holds no secret.
+# ---------------------------------------------------------------------------
+install_aws_config() {
+    install -d -m 0755 -o root -g root "${MONITORING_ETC_DIR}" "${MONITORING_ETC_DIR}/aws"
+    install -m 0644 -o root -g root "${MONITORING_HOME}/compose/aws-config" "${MONITORING_ETC_DIR}/aws/config"
+    log "Installed the containers' AWS SDK configuration, ${MONITORING_ETC_DIR}/aws/config"
+}
+
+# ---------------------------------------------------------------------------
 # Old releases ran cost-metrics.sh from root's crontab (v2.12 builds that
 # crontab in a pipe, but keeps the entry there). Remove that entry, the old
 # script and its cache. Other crontab lines stay as they are, the MAILTO=""

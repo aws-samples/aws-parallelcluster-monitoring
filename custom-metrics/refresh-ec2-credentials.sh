@@ -3,20 +3,34 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 #
-# Fetches IAM role credentials from IMDS and writes them to a file that
-# Prometheus can read for ec2_sd_configs. Required because ParallelCluster's
+# Fetches IAM role credentials from IMDS and writes them where the
+# containers that call AWS read them. Required because ParallelCluster's
 # Imds.Secured=true restricts IMDS access to specific UIDs (root, ssm-user,
 # etc.) — containers running as non-root can't reach IMDS directly.
 #
-# Runs as root on the host via systemd timer (every 5 minutes).
-# Credentials are written to /run/prometheus-ec2-creds/credentials
-# which is bind-mounted into the Prometheus container.
+# Runs as root on the host via systemd timer (every 5 minutes). Writes two
+# files to /run/prometheus-ec2-creds, which compose/head.yml bind-mounts
+# read-only into the prometheus, grafana and cloudwatch-exporter containers:
+#   process.json  the credentials and their Expiration, in the format of
+#                 credential_process. The containers' AWS SDKs get their
+#                 credentials from credential_process (compose/aws-config),
+#                 which prints this file. Each SDK keeps them until their
+#                 Expiration, then runs the command again and gets the key
+#                 that this script wrote last. A new key therefore needs no
+#                 restart of the containers.
+#   credentials   the same key in the format of the shared credentials file,
+#                 which earlier releases gave the containers. Nothing in the
+#                 stack reads it any more.
+#
+# REFRESH_CREDS_TEST_DIR: for tests only, a directory to write to instead of
+# /run/prometheus-ec2-creds. The systemd unit sets nothing.
 #
 set -euo pipefail
-umask 0027   # new files, the tmp file included, get no access for others
+umask 0027   # new files, the tmp files included, get no access for others
 
-CREDS_DIR="/run/prometheus-ec2-creds"
+CREDS_DIR="${REFRESH_CREDS_TEST_DIR:-/run/prometheus-ec2-creds}"
 CREDS_FILE="${CREDS_DIR}/credentials"
+PROCESS_FILE="${CREDS_DIR}/process.json"
 # These are the instance role's credentials. On ParallelCluster they carry
 # everything the head node's role grants, which is why Imds.Secured limits
 # IMDS to root. Only root and the containers that call AWS may read them:
@@ -45,51 +59,38 @@ ROLE=$(curl -sS --max-time 5 -H "X-aws-ec2-metadata-token: ${TOKEN}" \
 CREDS_JSON=$(curl -sS --max-time 5 -H "X-aws-ec2-metadata-token: ${TOKEN}" \
     "http://169.254.169.254/latest/meta-data/iam/security-credentials/${ROLE}")
 
-# Write as AWS credentials file format
-AWS_ACCESS_KEY_ID=$(echo "${CREDS_JSON}" | jq -r .AccessKeyId)
-AWS_SECRET_ACCESS_KEY=$(echo "${CREDS_JSON}" | jq -r .SecretAccessKey)
-AWS_SESSION_TOKEN=$(echo "${CREDS_JSON}" | jq -r .Token)
-
-# Write atomically via tmp+rename so Prometheus never sees a partial file.
-TMP_FILE="${CREDS_FILE}.tmp"
-cat > "${TMP_FILE}" <<CRED
-[default]
-aws_access_key_id = ${AWS_ACCESS_KEY_ID}
-aws_secret_access_key = ${AWS_SECRET_ACCESS_KEY}
-aws_session_token = ${AWS_SESSION_TOKEN}
-CRED
-
-# Readable by root and the monitoring-creds group only (see above); the
-# rename below keeps the mode. tmpfs-backed, so never on persistent disk.
-chown "root:${CREDS_GROUP}" "${TMP_FILE}"
-chmod 0640 "${TMP_FILE}"
-
-# Detect whether the IMDS access key actually rotated (IMDS rotates role
-# creds roughly every ~6h). Long-running consumers load the AWS credentials
-# provider once at startup and cache it in memory, so when the underlying
-# session token expires their AWS calls start failing until the process is
-# restarted:
-#   - cloudwatch-exporter / Grafana CloudWatch datasource — 403 "security
-#     token expired"; Storage / Logs dashboards go blank.
-#   - prometheus ec2_sd — the AWS SDK for Go used by ec2_sd_config caches the
-#     shared-credentials file in-process and does NOT re-read it when the
-#     token expires, so DescribeInstances returns "RequestExpired: Request has
-#     expired" (misreported as a clock-skew error) and EC2 service discovery
-#     stops finding compute nodes — node/GPU/EFA metrics silently disappear
-#     while the login-local targets (slurm exporter, HeadNode) still look fine.
-# So restart all three on key rotation, but only when the key actually changed,
-# to avoid needless churn on every 5-minute tick.
-OLD_KEY=""
-if [[ -r "${CREDS_FILE}" ]]; then
-    OLD_KEY=$(awk -F'= *' '/aws_access_key_id/{print $2; exit}' "${CREDS_FILE}" 2>/dev/null || echo "")
+# Check IMDS's answer before writing anything. On an error, or an answer
+# without the credentials, exit and keep the files of the last good run:
+# their key stays valid until its Expiration. The Expiration is IMDS's own.
+# A shorter one would make the SDKs refuse a key that is still valid
+# whenever this timer stops for longer than that. The credentials go to jq
+# through a pipe: a here-string can be a temp file.
+if ! PROCESS_JSON="$(printf '%s' "${CREDS_JSON}" | jq -ce '
+        if .Code == "Success"
+            and ([.AccessKeyId, .SecretAccessKey, .Token, .Expiration]
+                 | map(type == "string" and length > 0) | all)
+        then {Version: 1, AccessKeyId, SecretAccessKey, SessionToken: .Token, Expiration}
+        else error("incomplete answer")
+        end' 2>/dev/null)"; then
+    echo "ERROR: IMDS gave no complete credentials (Code Success, with AccessKeyId, SecretAccessKey, Token and Expiration); keeping the files of the last good run" >&2
+    exit 1
 fi
-mv -f "${TMP_FILE}" "${CREDS_FILE}"
 
-if [[ "${AWS_ACCESS_KEY_ID}" != "${OLD_KEY}" && -n "${OLD_KEY}" ]]; then
-    # Key rotated since last run — bounce the AWS-credential consumers so they
-    # pick up the new credentials. Ignore errors (containers may not exist
-    # on compute nodes; this script only does meaningful work on head/login).
-    for c in prometheus cloudwatch-exporter grafana; do
-        docker restart "${c}" >/dev/null 2>&1 || true
-    done
-fi
+# Write stdin to a file atomically, via a temp file and a rename, so that no
+# reader sees a partial file. Readable by root and the monitoring-creds
+# group only (see above); the rename keeps the mode. tmpfs-backed, so never
+# on persistent disk.
+write_file() {
+    local tmp="$1.tmp"
+    cat > "${tmp}"
+    chown "root:${CREDS_GROUP}" "${tmp}"
+    chmod 0640 "${tmp}"
+    mv -f "${tmp}" "$1"
+}
+
+printf '%s\n' "${PROCESS_JSON}" | write_file "${PROCESS_FILE}"
+CREDS_INI="$(printf '%s' "${PROCESS_JSON}" | jq -r '"[default]",
+    "aws_access_key_id = \(.AccessKeyId)",
+    "aws_secret_access_key = \(.SecretAccessKey)",
+    "aws_session_token = \(.SessionToken)"')"
+printf '%s\n' "${CREDS_INI}" | write_file "${CREDS_FILE}"

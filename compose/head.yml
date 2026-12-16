@@ -22,14 +22,21 @@ services:
     pid: host
     restart: unless-stopped
     environment:
-      # Credentials refreshed by host-side systemd timer (refresh-ec2-credentials.sh).
-      # Required because Imds.Secured=true blocks non-root IMDS access inside containers.
-      - 'AWS_SHARED_CREDENTIALS_FILE=/run/prometheus-ec2-creds/credentials'
+      # AWS credentials for EC2 service discovery, through credential_process
+      # (compose/aws-config): the SDK reads
+      # /run/prometheus-ec2-creds/process.json, which a host-side systemd
+      # timer (refresh-ec2-credentials.sh) refreshes, and reads it again when
+      # the credentials expire. Required because Imds.Secured=true blocks
+      # non-root IMDS access inside containers. /nonexistent: no shared
+      # credentials file, whose static keys would take precedence.
+      - 'AWS_CONFIG_FILE=/etc/aws-parallelcluster-monitoring/aws/config'
+      - 'AWS_SHARED_CREDENTIALS_FILE=/nonexistent'
     volumes:
       - '__MONITORING_HOME__/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml'
       - '__MONITORING_HOME__/prometheus/rules:/etc/prometheus/rules:ro'
       - 'prometheus-data:/prometheus'
       - '/run/prometheus-ec2-creds:/run/prometheus-ec2-creds:ro'
+      - '/etc/aws-parallelcluster-monitoring/aws:/etc/aws-parallelcluster-monitoring/aws:ro'
     group_add:
       # Read access to /run/prometheus-ec2-creds (root:monitoring-creds,
       # 0750/0640). installer/install.sh substitutes the group's GID.
@@ -59,14 +66,17 @@ services:
       - 'GF_SERVER_HTTP_ADDR=127.0.0.1'
       # Land every user on ParallelCluster Summary after login.
       - 'GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/etc/grafana/provisioning/dashboards/ParallelCluster.json'
-      # AWS creds for the CloudWatch datasource (Logs dashboard). Same
-      # host-refreshed credentials file Prometheus/cloudwatch-exporter use;
-      # required because Imds.Secured=true blocks IMDS from containers.
-      - 'AWS_SHARED_CREDENTIALS_FILE=/run/prometheus-ec2-creds/credentials'
+      # AWS creds for the CloudWatch datasource (Logs dashboard), through
+      # credential_process, as for Prometheus; required because
+      # Imds.Secured=true blocks IMDS from containers.
+      - 'AWS_CONFIG_FILE=/etc/aws-parallelcluster-monitoring/aws/config'
+      - 'AWS_SHARED_CREDENTIALS_FILE=/nonexistent'
       # Grafana 13.3 runs the CloudWatch datasource as a separate plugin
-      # process, which gets Grafana's environment, and with it the variable
-      # above, only when its plugin id is listed here. That environment
-      # also holds GF_SECURITY_ADMIN_PASSWORD and, with Cognito,
+      # process, which gets Grafana's environment only when its plugin id is
+      # listed here: AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE above,
+      # and PATH, where the plugin's AWS SDK finds sh to run the
+      # credential_process command. That environment also holds
+      # GF_SECURITY_ADMIN_PASSWORD and, with Cognito,
       # GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET: the image's entrypoint replaces
       # each GF_*__FILE variable with one that holds the file's content.
       # The plugin runs as Grafana's user in this container, and that user
@@ -74,7 +84,7 @@ services:
       - 'GF_PLUGINS_FORWARD_HOST_ENV_VARS=cloudwatch'
       # Run the plugins that the image bundles. By default Grafana updates
       # them from grafana.com when it starts (CloudWatch 12.11.3 to 12.11.5,
-      # for example), so the plugin that reads the credentials file would
+      # for example), so the plugin that reads the AWS credentials would
       # change without a new image pin.
       - 'GF_PLUGINS_PREINSTALL_AUTO_UPDATE=false'
     env_file:
@@ -90,6 +100,7 @@ services:
       - 'grafana-data:/var/lib/grafana'
       - '/run/grafana-secrets:/run/grafana-secrets:ro'
       - '/run/prometheus-ec2-creds:/run/prometheus-ec2-creds:ro'
+      - '/etc/aws-parallelcluster-monitoring/aws:/etc/aws-parallelcluster-monitoring/aws:ro'
     group_add:
       # Read access to /run/prometheus-ec2-creds (root:monitoring-creds,
       # 0750/0640). installer/install.sh substitutes the group's GID.
@@ -135,10 +146,13 @@ services:
     pid: host
     restart: unless-stopped
     environment:
-      - 'AWS_SHARED_CREDENTIALS_FILE=/run/prometheus-ec2-creds/credentials'
+      # AWS credentials through credential_process, as for Prometheus.
+      - 'AWS_CONFIG_FILE=/etc/aws-parallelcluster-monitoring/aws/config'
+      - 'AWS_SHARED_CREDENTIALS_FILE=/nonexistent'
     volumes:
       - '__MONITORING_HOME__/cloudwatch-exporter/config.yml:/config/config.yml:ro'
       - '/run/prometheus-ec2-creds:/run/prometheus-ec2-creds:ro'
+      - '/etc/aws-parallelcluster-monitoring/aws:/etc/aws-parallelcluster-monitoring/aws:ro'
     group_add:
       # Read access to /run/prometheus-ec2-creds (root:monitoring-creds,
       # 0750/0640). installer/install.sh substitutes the group's GID.

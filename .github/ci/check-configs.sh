@@ -12,7 +12,8 @@
 #                prometheus/rules/; promtool test rules on every rule unit
 #                test file; promtool check rules on the dashboards' queries
 #   compose      docker compose config on the rendered compose files, and
-#                the head node's listen addresses and credential-group grants
+#                the head node's listen addresses, credential-group grants
+#                and how the containers that call AWS get credentials
 #   nginx        nginx -T on nginx/conf.d, and check-nginx-proxy.py on its
 #                output: every proxy_pass target is the listen address of a
 #                service in the rendered compose/head.yml
@@ -171,7 +172,7 @@ check_compose() {
             fail "$1: $2"
         fi
     }
-    echo "== head node: listen addresses and the credentials group"
+    echo "== head node: listen addresses, the credentials group and AWS credentials"
     expect head "prometheus listens on 127.0.0.1:9090" \
         '.services.prometheus.command | index("--web.listen-address=127.0.0.1:9090") != null'
     expect head "pushgateway listens on 127.0.0.1:9091" \
@@ -182,6 +183,20 @@ check_compose() {
         '(.services["cloudwatch-exporter"].ports | map({host_ip, target, published})) == [{"host_ip":"127.0.0.1","target":9106,"published":"9106"}] and .services["cloudwatch-exporter"].network_mode == null'
     expect head "only cloudwatch-exporter, grafana and prometheus get the credentials group" \
         "[.services | to_entries[] | select((.value.group_add // []) | index(\"${CREDS_GID}\") != null) | .key] | sort == [\"cloudwatch-exporter\",\"grafana\",\"prometheus\"]"
+    # credential_process re-reads the credentials when they expire, so a new
+    # key needs no restart (refresh-ec2-credentials.sh restarts nothing).
+    expect head "cloudwatch-exporter, grafana and prometheus read AWS credentials only through credential_process" \
+        '([.services | to_entries[] | select((.value.environment // {}).AWS_CONFIG_FILE != null) | .key] | sort == ["cloudwatch-exporter","grafana","prometheus"])
+         and ([.services["cloudwatch-exporter","grafana","prometheus"]
+               | .environment.AWS_CONFIG_FILE == "/etc/aws-parallelcluster-monitoring/aws/config"
+                 and .environment.AWS_SHARED_CREDENTIALS_FILE == "/nonexistent"
+                 and ((.volumes // []) | any(.type == "bind" and .source == "/etc/aws-parallelcluster-monitoring/aws"
+                                             and .target == "/etc/aws-parallelcluster-monitoring/aws" and .read_only == true))]
+              | all)'
+    expect head "no service reads the static credentials file or takes keys from its environment" \
+        '[.services[] | (.environment // {}) | to_entries[]
+          | select(.value == "/run/prometheus-ec2-creds/credentials"
+                   or (.key | test("^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)$")))] == []'
     expect compute.gpu "the default dcgm-exporter image is pinned by digest" \
         '.services["dcgm-exporter"].image | test("@sha256:[0-9a-f]{64}$")'
 }

@@ -103,6 +103,11 @@ jobs:
         run: COMPOSE="${RUNNER_TEMP}/bin/docker-compose" .github/ci/check-configs.sh nginx
       - name: cloudwatch-exporter configuration
         run: .github/ci/check-configs.sh cloudwatch
+      # The unit tests' Python images have no jq, so they skip these tests.
+      - name: refresh-ec2-credentials.sh against a stub IMDS (needs jq)
+        env:
+          MONITORING_TESTS_REQUIRE_JQ: "1"
+        run: python3 -B -m unittest discover -s cost/tests -t cost -p test_credentials.py -v
 
   dashboards-and-docs:
     name: Dashboards and Markdown links

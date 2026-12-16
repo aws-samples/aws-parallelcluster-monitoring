@@ -1,0 +1,19 @@
+# AWS SDK configuration of the containers that call AWS on head and login
+# nodes: prometheus (EC2 service discovery), grafana (the CloudWatch data
+# source) and cloudwatch-exporter. installer/common.sh (install_aws_config)
+# installs this file as /etc/aws-parallelcluster-monitoring/aws/config, and
+# compose/head.yml mounts that directory read-only into the three
+# containers, with AWS_CONFIG_FILE pointing at the file.
+#
+# The file is on persistent disk, not in /run, so that it exists when Docker
+# starts the containers at boot, before the credentials timer first runs. An
+# SDK that starts without it falls back to IMDS, which Imds.Secured=true
+# closes to the containers, and Prometheus keeps that choice until it
+# restarts.
+#
+# credential_process prints the credentials that refresh-ec2-credentials.sh
+# writes every 5 minutes, with their Expiration. Each SDK keeps them until
+# that Expiration, then runs the command again and gets the current key,
+# without a restart.
+[default]
+credential_process = /bin/cat /run/prometheus-ec2-creds/process.json
