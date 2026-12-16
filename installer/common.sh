@@ -446,6 +446,28 @@ install_aws_config() {
 }
 
 # ---------------------------------------------------------------------------
+# Create the directory of Grafana's Unix socket, which nginx proxies
+# /grafana/ to: /run/aws-parallelcluster-monitoring/grafana, owned by
+# Grafana's user (uid 472), mode 0755, in a root-owned parent. Only root and
+# Grafana can create or replace the socket there, so no other local user can
+# stand in for Grafana. The tmpfiles.d entry creates both directories again
+# at every boot, before Docker starts the containers, and corrects the
+# owner and mode of a directory that Docker created (root:root) when it
+# bind-mounted a missing path. Called before the stack starts: Grafana
+# can't start without the directory.
+# ---------------------------------------------------------------------------
+install_grafana_socket_dir() {
+    local dir=/run/aws-parallelcluster-monitoring/grafana
+    install -m 0644 "${MONITORING_HOME}/systemd/aws-parallelcluster-monitoring-tmpfiles.conf" \
+        /etc/tmpfiles.d/aws-parallelcluster-monitoring.conf
+    systemd-tmpfiles --create /etc/tmpfiles.d/aws-parallelcluster-monitoring.conf \
+        || die "systemd-tmpfiles could not create ${dir}, the directory of Grafana's socket"
+    [[ "$(stat -c '%u:%g %a' "${dir}")" == "472:472 755" ]] \
+        || die "${dir} is not owned by uid 472 with mode 0755, so Grafana can't create its socket there: $(stat -c '%u:%g %a' "${dir}" 2>&1)"
+    log "Grafana's socket directory ${dir} is ready (uid 472, mode 0755)"
+}
+
+# ---------------------------------------------------------------------------
 # Old releases ran cost-metrics.sh from root's crontab (v2.12 builds that
 # crontab in a pipe, but keeps the entry there). Remove that entry, the old
 # script and its cache. Other crontab lines stay as they are, the MAILTO=""

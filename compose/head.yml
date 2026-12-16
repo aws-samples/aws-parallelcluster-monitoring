@@ -4,8 +4,9 @@
 #
 # HeadNode monitoring stack. Images are pinned; bump deliberately.
 #
-# Every service listens on 127.0.0.1 only, except nginx (ports 80 and 443)
-# and node-exporter (9100, which Prometheus scrapes at the private IP).
+# Every service listens on 127.0.0.1 only, except nginx (ports 80 and 443),
+# node-exporter (9100, which Prometheus scrapes at the private IP) and
+# Grafana, which serves HTTP only on a Unix socket, for nginx.
 #
 services:
   pushgateway:
@@ -56,6 +57,14 @@ services:
     network_mode: host
     pid: host
     restart: unless-stopped
+    # Remove the socket that an unclean stop leaves (SIGKILL, an OOM kill, a
+    # Docker stop timeout): Grafana can't listen on a socket path that
+    # exists, so it would exit and restart in a loop. exec then runs the
+    # image's entrypoint, /run.sh, which expands the GF_*__FILE variables,
+    # and Grafana stays the container's main process. ${GF_SERVER_SOCKET:?}
+    # stops the container when the variable is missing. $$ is Compose's
+    # escape for $.
+    entrypoint: ['/bin/sh', '-c', 'rm -f "$${GF_SERVER_SOCKET:?}" && exec /run.sh "$$@"', 'grafana-entrypoint']
     environment:
       # Password is read from a file that a host-side systemd timer
       # (refresh-grafana-password.sh) populates from SSM Parameter Store.
@@ -63,7 +72,17 @@ services:
       - 'GF_SECURITY_ADMIN_PASSWORD__FILE=/run/grafana-secrets/admin-password'
       # GF_SERVER_ROOT_URL comes from cognito.env (env_file below): a value
       # here would override the file's.
-      - 'GF_SERVER_HTTP_ADDR=127.0.0.1'
+      # HTTP only on a Unix socket, which nginx proxies /grafana/ to, and no
+      # TCP port that another local user could take while Grafana is down.
+      # Only root and Grafana's user (uid 472) can write in the socket's
+      # directory (systemd/aws-parallelcluster-monitoring-tmpfiles.conf), so
+      # no one else can create or replace the socket. Mode 0666: nginx's
+      # workers (uid 101) share no group with the socket (uid 472, gid 0).
+      # Every local process can connect to it, as to 127.0.0.1:3000 in
+      # earlier releases, and Grafana's login still applies.
+      - 'GF_SERVER_PROTOCOL=socket'
+      - 'GF_SERVER_SOCKET=/run/aws-parallelcluster-monitoring/grafana/grafana.sock'
+      - 'GF_SERVER_SOCKET_MODE=0666'
       # Land every user on ParallelCluster Summary after login.
       - 'GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/etc/grafana/provisioning/dashboards/ParallelCluster.json'
       # AWS creds for the CloudWatch datasource (Logs dashboard), through
@@ -101,6 +120,8 @@ services:
       - '/run/grafana-secrets:/run/grafana-secrets:ro'
       - '/run/prometheus-ec2-creds:/run/prometheus-ec2-creds:ro'
       - '/etc/aws-parallelcluster-monitoring/aws:/etc/aws-parallelcluster-monitoring/aws:ro'
+      # The socket's directory, at the same path as on the host.
+      - '/run/aws-parallelcluster-monitoring/grafana:/run/aws-parallelcluster-monitoring/grafana'
     group_add:
       # Read access to /run/prometheus-ec2-creds (root:monitoring-creds,
       # 0750/0640). installer/install.sh substitutes the group's GID.
@@ -131,6 +152,8 @@ services:
       - '__MONITORING_HOME__/nginx/conf.d:/etc/nginx/conf.d/'
       - '__MONITORING_HOME__/nginx/ssl:/etc/ssl/'
       - '__MONITORING_HOME__/www:/usr/share/nginx/html'
+      # Grafana's socket, read-only: nginx connects to it, and can't replace it.
+      - '/run/aws-parallelcluster-monitoring/grafana:/run/aws-parallelcluster-monitoring/grafana:ro'
     # Stable-branch tag: it follows the 1.30.x patch releases. nginx opens a
     # new stable branch each April; review this tag then.
     image: nginx:1.30-alpine

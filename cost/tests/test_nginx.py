@@ -1,14 +1,16 @@
 """nginx on head and login nodes (nginx/conf.d/nginx.conf).
 
 .github/ci/check-nginx-proxy.py, which CI runs on the output of nginx -T,
-fails when a proxy_pass target isn't the listen address of a service in
-compose/head.yml. These tests run its scan and its table of listen
-addresses on strings and dicts, without Docker. They also run the
-installer's reload_nginx with bash and a stub docker.
+fails when a proxy_pass target isn't the listen address or the Unix socket
+of a service in compose/head.yml. These tests run its scan and its table of
+listen addresses on strings and dicts, without Docker. They also run the
+installer's reload_nginx with bash and a stub docker, and check the
+directory of Grafana's socket, which the check can't see.
 """
 import copy
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -19,6 +21,13 @@ from . import test_queries as q
 NGINX_CONF = os.path.join(q.REPO, "nginx", "conf.d", "nginx.conf")
 SCRIPT = os.path.join(q.REPO, ".github", "ci", "check-nginx-proxy.py")
 INSTALL_SH = os.path.join(q.REPO, "installer", "install.sh")
+HEAD_YML = os.path.join(q.REPO, "compose", "head.yml")
+TMPFILES = os.path.join(q.REPO, "systemd", "aws-parallelcluster-monitoring-tmpfiles.conf")
+COGNITO_SH = os.path.join(q.REPO, "custom-metrics", "refresh-grafana-cognito.sh")
+SOCKET_DIR = "/run/aws-parallelcluster-monitoring/grafana"
+SOCKET = SOCKET_DIR + "/grafana.sock"
+SOCKET_TARGET = "http://unix:%s:/" % SOCKET
+NOT_A_FORM = "neither http://IP:PORT nor http://unix:PATH:, so it can't be matched to a service of compose/head.yml"
 
 
 def load_script():
@@ -30,6 +39,16 @@ def load_script():
 
 cnp = load_script()
 
+
+def bind(source, target=None, read_only=False):
+    """A bind mount as `docker compose config --format json` prints it: a
+    read-write one has no read_only key."""
+    mount = {"type": "bind", "source": source, "target": target or source}
+    if read_only:
+        mount["read_only"] = True
+    return mount
+
+
 # compose/head.yml as `docker compose config --format json` prints it, with
 # the keys that the check reads.
 HEAD = {"services": {
@@ -39,14 +58,19 @@ HEAD = {"services": {
         "--web.external-url=/prometheus/", "--web.route-prefix=/", "--web.listen-address=127.0.0.1:9090"]},
     "grafana": {"network_mode": "host", "environment": {
         "GF_SECURITY_ADMIN_PASSWORD__FILE": "/run/grafana-secrets/admin-password",
-        "GF_SERVER_HTTP_ADDR": "127.0.0.1"}},
+        "GF_SERVER_PROTOCOL": "socket", "GF_SERVER_SOCKET": SOCKET},
+        "volumes": [{"type": "volume", "source": "grafana-data", "target": "/var/lib/grafana"},
+                    bind("/run/grafana-secrets", read_only=True), bind(SOCKET_DIR)]},
     "prometheus-node-exporter": {"network_mode": "host", "command": [
-        "--path.rootfs=/host", "--collector.textfile", "--collector.textfile.directory=/textfile"]},
-    "nginx": {"network_mode": "host"},
+        "--path.rootfs=/host", "--collector.textfile", "--collector.textfile.directory=/textfile"],
+        "volumes": [bind("/", "/host", read_only=True)]},
+    "nginx": {"network_mode": "host", "volumes": [
+        bind("/opt/aws-parallelcluster-monitoring/nginx/conf.d", "/etc/nginx/conf.d/"),
+        bind(SOCKET_DIR, read_only=True)]},
     "cloudwatch-exporter": {"ports": [
         {"mode": "ingress", "host_ip": "127.0.0.1", "target": 9106, "published": "9106", "protocol": "tcp"}]},
 }}
-HEAD_LISTENERS = {"127.0.0.1:3000": "grafana", "127.0.0.1:9090": "prometheus",
+HEAD_LISTENERS = {"unix:" + SOCKET: "grafana", "127.0.0.1:9090": "prometheus",
                   "127.0.0.1:9091": "pushgateway", "127.0.0.1:9106": "cloudwatch-exporter"}
 
 # The last lines of v3.4's nginx.conf before its closing brace.
@@ -66,7 +90,7 @@ class RepositoryConfigTest(unittest.TestCase):
     def test_the_three_targets_are_services(self):
         passed, errors = cnp.check(q.read(NGINX_CONF), HEAD)
         self.assertEqual(errors, [])
-        self.assertEqual(passed, ["proxy_pass http://127.0.0.1:3000/: grafana",
+        self.assertEqual(passed, ["proxy_pass %s: grafana" % SOCKET_TARGET,
                                   "proxy_pass http://127.0.0.1:9090/: prometheus",
                                   "proxy_pass http://127.0.0.1:9091/: pushgateway"])
 
@@ -75,8 +99,7 @@ class RepositoryConfigTest(unittest.TestCase):
         text = text[:text.rindex("}")] + V34_BLOCK + "}"
         passed, errors = cnp.check(text, HEAD)
         self.assertEqual(len(passed), 3)
-        self.assertEqual(errors, ["proxy_pass http://localhost:8080/: not http://IP:PORT, so it can't be "
-                                  "matched to a service of compose/head.yml"])
+        self.assertEqual(errors, ["proxy_pass http://localhost:8080/: " + NOT_A_FORM])
 
 
 class TargetTest(unittest.TestCase):
@@ -87,7 +110,9 @@ class TargetTest(unittest.TestCase):
                 ("http://127.0.0.1:9092/", "127.0.0.1:9092"),   # the Slurm exporter, a systemd unit
                 ("http://127.0.0.1:6820/", "127.0.0.1:6820"),   # slurmctld's metrics
                 ("http://127.0.0.1:9100/", "127.0.0.1:9100"),   # node-exporter states no address
-                ("http://[::1]:3000/", "[::1]:3000")):          # Grafana listens on 127.0.0.1
+                ("http://127.0.0.1:3000/", "127.0.0.1:3000"),   # Grafana serves on its Unix socket only
+                ("http://[::1]:3000/", "[::1]:3000"),           # and on no IPv6 address either
+                ("http://unix:/run/grafana.sock:/", "unix:/run/grafana.sock")):  # a socket no service creates
             with self.subTest(target=target):
                 passed, errors = cnp.check(location(target), HEAD)
                 self.assertEqual(passed, [])
@@ -96,16 +121,14 @@ class TargetTest(unittest.TestCase):
 
     def test_targets_that_are_not_http_ip_port(self):
         for target in ("http://localhost:3000/", "https://127.0.0.1:3000/", "http://127.0.0.1:$grafana_port/",
-                       "$backend", "http://grafana_upstream", "http://unix:/run/grafana.sock:/",
-                       "http://127.0.0.1/", "http://127.0.0.1"):
+                       "$backend", "http://grafana_upstream", "http://127.0.0.1/", "http://127.0.0.1"):
             with self.subTest(target=target):
                 passed, errors = cnp.check(location(target), HEAD)
                 self.assertEqual(passed, [])
-                self.assertEqual(errors, ["proxy_pass %s: not http://IP:PORT, so it can't be matched to a "
-                                          "service of compose/head.yml" % target])
+                self.assertEqual(errors, ["proxy_pass %s: %s" % (target, NOT_A_FORM)])
 
     def test_targets_that_pass(self):
-        for target, service in (("http://127.0.0.1:3000/", "grafana"), ("http://127.0.0.1:3000", "grafana"),
+        for target, service in (("http://127.0.0.1:9091/", "pushgateway"), ("http://127.0.0.1:9091", "pushgateway"),
                                 ("http://127.0.0.1:9090/api/", "prometheus"),
                                 ("http://127.0.0.1:9106/metrics", "cloudwatch-exporter")):
             with self.subTest(target=target):
@@ -148,19 +171,27 @@ class ListenersTest(unittest.TestCase):
         self.assertEqual(cnp.listeners(HEAD), HEAD_LISTENERS)
 
     def test_listen_settings_count_only_on_the_host_network(self):
-        # Elsewhere they are addresses in the container's own network.
+        # Elsewhere they are addresses in the container's own network. The
+        # socket is a file of the host, whatever the network.
         compose = copy.deepcopy(HEAD)
         for name in ("prometheus", "pushgateway", "grafana"):
             del compose["services"][name]["network_mode"]
         compose["services"]["grafana"]["network_mode"] = "bridge"
-        self.assertEqual(cnp.listeners(compose), {"127.0.0.1:9106": "cloudwatch-exporter"})
+        self.assertEqual(cnp.listeners(compose), {"unix:" + SOCKET: "grafana",
+                                                  "127.0.0.1:9106": "cloudwatch-exporter"})
 
     def test_grafana_http_port(self):
         compose = copy.deepcopy(HEAD)
-        compose["services"]["grafana"]["environment"]["GF_SERVER_HTTP_PORT"] = "3001"
+        env = compose["services"]["grafana"]["environment"]
+        env.update(GF_SERVER_PROTOCOL="http", GF_SERVER_HTTP_ADDR="127.0.0.1", GF_SERVER_HTTP_PORT="3001")
         found = cnp.listeners(compose)
         self.assertEqual(found.get("127.0.0.1:3001"), "grafana")
         self.assertNotIn("127.0.0.1:3000", found)
+        self.assertNotIn("unix:" + SOCKET, found)
+        # A socket-mode Grafana with a leftover address listens on no TCP port.
+        env["GF_SERVER_PROTOCOL"] = "socket"
+        found = cnp.listeners(compose)
+        self.assertEqual({a: s for a, s in found.items() if s == "grafana"}, {"unix:" + SOCKET: "grafana"})
 
     def test_a_published_port_needs_a_host_address(self):
         compose = copy.deepcopy(HEAD)
@@ -177,6 +208,124 @@ class ListenersTest(unittest.TestCase):
                 self.assertEqual(cnp.check(location("http://127.0.0.1:9090/"), compose),
                                  ([], ["proxy_pass http://127.0.0.1:9090/: no service of compose/head.yml "
                                        "listens on 127.0.0.1:9090"]))
+
+
+class SocketTargetTest(unittest.TestCase):
+    """A proxy_pass to a Unix socket passes only when a service creates the
+    socket in a directory that no other service can write, and nginx mounts
+    that directory read-only."""
+
+    NGINX = "proxy_pass %s: the nginx service doesn't mount %s read-only at the same path" % (
+        SOCKET_TARGET, SOCKET_DIR)
+
+    @staticmethod
+    def writer(name):
+        return ("proxy_pass %s: %s mounts %s, or a directory above it, read-write, so it could replace the "
+                "socket of grafana" % (SOCKET_TARGET, name, SOCKET_DIR))
+
+    def check(self, compose, target=SOCKET_TARGET):
+        return cnp.check(location(target), compose)
+
+    def test_the_repository_socket_passes(self):
+        # node-exporter mounts / read-only, which stays allowed.
+        self.assertEqual(self.check(HEAD), (["proxy_pass %s: grafana" % SOCKET_TARGET], []))
+
+    def test_a_socket_that_no_service_declares(self):
+        other = SOCKET_DIR + "/other.sock"
+        self.assertEqual(self.check(HEAD, "http://unix:%s:/" % other),
+                         ([], ["proxy_pass http://unix:%s:/: no service of compose/head.yml listens on unix:%s"
+                               % (other, other)]))
+
+    def test_grafana_must_serve_on_the_socket(self):
+        # Without its socket mount at the same path, read-write, Grafana's
+        # socket isn't the one that nginx sees.
+        no_service = ([], ["proxy_pass %s: no service of compose/head.yml listens on unix:%s"
+                           % (SOCKET_TARGET, SOCKET)])
+        volumes = HEAD["services"]["grafana"]["volumes"]
+        for label, env, mounts in (
+                ("protocol http", {"GF_SERVER_PROTOCOL": "http"}, volumes),
+                ("no protocol", {"GF_SERVER_PROTOCOL": None}, volumes),
+                ("no socket mount", {}, volumes[:-1]),
+                ("a read-only socket mount", {}, volumes[:-1] + [bind(SOCKET_DIR, read_only=True)]),
+                ("a socket mount from another directory", {}, volumes[:-1] + [bind("/run/other", SOCKET_DIR)])):
+            with self.subTest(grafana=label):
+                compose = copy.deepcopy(HEAD)
+                grafana = compose["services"]["grafana"]
+                grafana["environment"].update(env)
+                grafana["environment"] = {k: v for k, v in grafana["environment"].items() if v is not None}
+                grafana["volumes"] = copy.deepcopy(mounts)
+                self.assertEqual(self.check(compose), no_service)
+
+    def test_nginx_must_mount_the_directory_read_only(self):
+        conf_d = bind("/opt/aws-parallelcluster-monitoring/nginx/conf.d", "/etc/nginx/conf.d/")
+        for label, mounts, errors in (
+                ("no mount", [conf_d], [self.NGINX]),
+                ("a read-write mount", [conf_d, bind(SOCKET_DIR)], [self.NGINX, self.writer("nginx")])):
+            with self.subTest(nginx=label):
+                compose = copy.deepcopy(HEAD)
+                compose["services"]["nginx"]["volumes"] = mounts
+                self.assertEqual(self.check(compose), ([], errors))
+
+    def test_no_other_service_may_write_in_the_directory(self):
+        for name, mount in (("prometheus", bind(SOCKET_DIR)),
+                            ("pushgateway", bind("/run")),
+                            ("cloudwatch-exporter", bind("/run/aws-parallelcluster-monitoring/", "/x")),
+                            ("prometheus-node-exporter", bind("/", "/host"))):
+            with self.subTest(service=name, source=mount["source"]):
+                compose = copy.deepcopy(HEAD)
+                svc = compose["services"][name]
+                svc["volumes"] = [m for m in svc.get("volumes", []) if m["target"] != mount["target"]] + [mount]
+                self.assertEqual(self.check(compose), ([], [self.writer(name)]))
+
+
+def service_block(text, name):
+    """The lines of a service of compose/head.yml, as written."""
+    m = re.search(r"^  %s:\n((?:(?: {4}.*)?\n)*)" % re.escape(name), text, re.M)
+    if m is None:
+        raise AssertionError("no service %s in compose/head.yml" % name)
+    return m.group(1)
+
+
+class SocketDirectoryTest(unittest.TestCase):
+    """The directory of Grafana's socket, which check-nginx-proxy.py can't
+    see: the tmpfiles.d entry that creates it at boot and at every install,
+    and the installer's order."""
+
+    def entries(self):
+        return [line.split() for line in q.read(TMPFILES).split("\n") if line.strip() and not line.startswith("#")]
+
+    def test_tmpfiles_entry(self):
+        self.assertEqual(self.entries(), [["d", "/run/aws-parallelcluster-monitoring", "0755", "root", "root", "-"],
+                                          ["d", SOCKET_DIR, "0755", "472", "472", "-"]])
+
+    def test_it_is_the_directory_of_grafanas_socket(self):
+        socket = re.findall(r"'GF_SERVER_SOCKET=([^']+)'", q.read(HEAD_YML))
+        self.assertEqual([os.path.dirname(path) for path in socket], [self.entries()[1][1]])
+
+    def test_owner_is_grafanas_user(self):
+        uid = re.search(r"^GRAFANA_UID=(\d+)$", q.read(COGNITO_SH), re.M).group(1)
+        self.assertEqual(self.entries()[1][3:5], [uid, uid])
+
+    def test_install_order(self):
+        lines = [line.strip() for line in q.read(INSTALL_SH).split("\n")]
+        composes = [i for i, line in enumerate(lines) if line.startswith("docker compose")]
+        self.assertLess(lines.index("install_grafana_socket_dir"), composes[0])
+        # nginx first, so that it proxies to the socket before an upgrade
+        # stops a Grafana that listens on 127.0.0.1:3000.
+        nginx = lines.index('docker compose -f "${MONITORING_HOME}/compose/head.yml" -p monitoring-head up -d nginx')
+        self.assertEqual(nginx, composes[0])
+        self.assertLess(nginx, lines.index("-p monitoring-head up -d"))
+
+    def test_grafana_keeps_its_secrets_and_its_image_entrypoint(self):
+        # Cognito: the env file, the client secret's mount, and /run.sh,
+        # which reads GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET__FILE.
+        block = service_block(q.read(HEAD_YML), "grafana")
+        self.assertIn("\n    env_file:\n", "\n" + block)
+        self.assertIn("      - '/run/grafana-secrets/cognito.env'\n", block)
+        self.assertIn("      - '/run/grafana-secrets:/run/grafana-secrets:ro'\n", block)
+        entrypoint = re.findall(r"^    entrypoint: (.*)$", block, re.M)
+        self.assertEqual(len(entrypoint), 1)
+        self.assertTrue(entrypoint[0].endswith(" && exec /run.sh \"$$@\"', 'grafana-entrypoint']"), entrypoint)
 
 
 class ReloadNginxTest(unittest.TestCase):

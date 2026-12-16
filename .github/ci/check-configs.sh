@@ -12,11 +12,12 @@
 #                prometheus/rules/; promtool test rules on every rule unit
 #                test file; promtool check rules on the dashboards' queries
 #   compose      docker compose config on the rendered compose files, and
-#                the head node's listen addresses, credential-group grants
-#                and how the containers that call AWS get credentials
+#                the head node's listen addresses, Grafana's Unix socket,
+#                credential-group grants and how the containers that call
+#                AWS get credentials
 #   nginx        nginx -T on nginx/conf.d, and check-nginx-proxy.py on its
-#                output: every proxy_pass target is the listen address of a
-#                service in the rendered compose/head.yml
+#                output: every proxy_pass target is the listen address or
+#                the Unix socket of a service in the rendered compose/head.yml
 #   cloudwatch   cloudwatch-exporter --check-config on the rendered config
 #
 # Usage: .github/ci/check-configs.sh CHECK...   (from the repository root)
@@ -177,8 +178,17 @@ check_compose() {
         '.services.prometheus.command | index("--web.listen-address=127.0.0.1:9090") != null'
     expect head "pushgateway listens on 127.0.0.1:9091" \
         '.services.pushgateway.command | index("--web.listen-address=127.0.0.1:9091") != null'
-    expect head "grafana listens on 127.0.0.1" \
-        '.services.grafana.environment.GF_SERVER_HTTP_ADDR == "127.0.0.1"'
+    # No user: the image's, uid 472, owns the socket's directory.
+    expect head "grafana serves HTTP only on its Unix socket and publishes no port" \
+        '.services.grafana | .environment.GF_SERVER_PROTOCOL == "socket"
+         and .environment.GF_SERVER_SOCKET == "/run/aws-parallelcluster-monitoring/grafana/grafana.sock"
+         and (.environment | has("GF_SERVER_HTTP_ADDR") or has("GF_SERVER_HTTP_PORT") | not)
+         and .ports == null and .user == null'
+    # docker compose config writes each $ of compose/head.yml's entrypoint
+    # as $$, as the file does. Docker gets a single $.
+    # shellcheck disable=SC2016  # the $ are the entrypoint's, for jq to compare
+    expect head "grafana removes a stale socket, then starts as its image does" \
+        '.services.grafana.entrypoint == ["/bin/sh","-c","rm -f \"$${GF_SERVER_SOCKET:?}\" && exec /run.sh \"$$@\"","grafana-entrypoint"]'
     expect head "cloudwatch-exporter is published on 127.0.0.1:9106 only, off the host network" \
         '(.services["cloudwatch-exporter"].ports | map({host_ip, target, published})) == [{"host_ip":"127.0.0.1","target":9106,"published":"9106"}] and .services["cloudwatch-exporter"].network_mode == null'
     expect head "only cloudwatch-exporter, grafana and prometheus get the credentials group" \

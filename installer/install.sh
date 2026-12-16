@@ -355,9 +355,15 @@ except Exception:
         # Start the monitoring stack. Bind-mount source paths are resolved by
         # the __MONITORING_HOME__ substitution above (node-local /opt path), so
         # no compose env file is needed.
+        install_grafana_socket_dir
         cd "${MONITORING_HOME}"
         release_web_ports_from_apache2
         release_prometheus_port_from_cockpit
+        # nginx first. On an upgrade from a release whose Grafana listens on
+        # 127.0.0.1:3000, the new nginx proxies /grafana/ to the socket before
+        # Compose stops that Grafana, so nothing forwards to port 3000 once it
+        # is free. /grafana/ answers 502 until the new Grafana listens.
+        docker compose -f "${MONITORING_HOME}/compose/head.yml" -p monitoring-head up -d nginx
         docker compose \
             -f "${MONITORING_HOME}/compose/head.yml" \
             -p monitoring-head up -d
