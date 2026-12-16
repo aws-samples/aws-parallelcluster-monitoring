@@ -4,9 +4,12 @@
 A restart leaves the service's port free for a moment, and any local user
 can listen on a free unprivileged port. So the installer reloads Prometheus
 with SIGHUP instead of restarting it, and restarts the Slurm exporter only
-when its binary or unit changed, or when it isn't running. These tests run
-reload_prometheus_load_rules with bash and stubs of docker and curl, and
-install_changed on temp files.
+when its binary or unit changed, or when it isn't running. It sends the
+SIGHUP to Prometheus's process, not with `docker kill`: Docker records a
+container that `docker kill` signals as stopped by hand, and then doesn't
+start it again at the next boot. These tests run
+reload_prometheus_load_rules with bash, stubs of docker and curl, and a
+stand-in process named prometheus, and install_changed on temp files.
 """
 import os
 import re
@@ -14,6 +17,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 
 from . import test_queries as q
@@ -23,20 +27,29 @@ COMMON_SH = os.path.join(q.REPO, "installer", "common.sh")
 INSTALL_SH = os.path.join(q.REPO, "installer", "install.sh")
 
 # Logs its arguments. inspect prints the state and the restart count in
-# $STUB/status and $STUB/restarts; kill -s HUP prometheus creates $STUB/hup.
+# $STUB/status and $STUB/restarts, and the PID in $STUB/pid. Any other
+# command, docker kill included, fails.
 DOCKER = r'''#!/bin/sh
 printf '%s\n' "$*" >> "$STUB/docker.log"
 case "$1" in
     inspect)
         case "$3" in
+            *State.Pid*) cat "$STUB/pid" ;;
             *State.Status*) printf '%s/%s\n' "$(cat "$STUB/status")" "$(cat "$STUB/restarts")" ;;
             *RestartCount*) cat "$STUB/restarts" ;;
             *) exit 1 ;;
         esac ;;
-    kill) [ "$*" = "kill -s HUP prometheus" ] && touch "$STUB/hup" ;;
     logs) echo "stub prometheus log" ;;
     *) exit 1 ;;
 esac
+'''
+
+# The container's main process: a script named prometheus, so that
+# /proc/<pid>/comm says prometheus. SIGHUP creates $STUB/hup.
+PROMETHEUS = r'''#!/bin/sh
+trap 'touch "$STUB/hup"' HUP
+: > "$STUB/prometheus-ready"
+while :; do sleep 0.05; done
 '''
 # Prometheus's API: ready while $STUB/ready exists; runtimeinfo-before until
 # the SIGHUP, runtimeinfo-after from then on.
@@ -84,6 +97,23 @@ class ReloadPrometheusTest(unittest.TestCase):
         self.stub("restarts", "0")
         self.stub("ready", "")
         self.stub("runtimeinfo-before", runtimeinfo("2026-12-16T10:00:00Z", True))
+        self.prometheus = self.start_process("prometheus", PROMETHEUS)
+        self.stub("pid", str(self.prometheus.pid))
+
+    def start_process(self, name, text):
+        path = os.path.join(self.dir, name)
+        write(path, text)
+        os.chmod(path, 0o755)
+        proc = subprocess.Popen([path], env=dict(os.environ, STUB=self.dir))
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        ready = os.path.join(self.dir, name + "-ready")
+        for _ in range(200):
+            if os.path.exists(ready):
+                break
+            time.sleep(0.01)
+        self.assertTrue(os.path.exists(ready), name + " did not start")
+        return proc
 
     def stub(self, name, text):
         write(os.path.join(self.dir, name), text + ("" if text.endswith("\n") or not text else "\n"))
@@ -103,8 +133,10 @@ class ReloadPrometheusTest(unittest.TestCase):
         self.stub("runtimeinfo-after", runtimeinfo("2026-12-16T10:05:01Z", True))
         result = self.reload()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.docker_calls("kill"), ["kill -s HUP prometheus"])
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "hup")), "Prometheus's process got no SIGHUP")
+        self.assertEqual(self.docker_calls("kill"), [])
         self.assertEqual(self.docker_calls("restart"), [])
+        self.assertIsNone(self.prometheus.poll())
         self.assertEqual(result.stdout, "[monitoring-install] Prometheus reloaded its configuration (SIGHUP), "
                                         "without a restart\n"
                                         "[monitoring-install] Prometheus loaded the cluster_cost recording rules\n")
@@ -114,7 +146,8 @@ class ReloadPrometheusTest(unittest.TestCase):
         self.stub("runtimeinfo-after", runtimeinfo("2026-12-16T10:00:00Z", False))
         result = self.reload()
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(self.docker_calls("kill"), ["kill -s HUP prometheus"])
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "hup")))
+        self.assertEqual(self.docker_calls("kill"), [])
         self.assertEqual(self.docker_calls("restart"), [])
         self.assertIn("[monitoring-install][ERROR] Prometheus rejected the new configuration and keeps running the "
                       "previous one; see 'docker logs prometheus'", result.stderr)
@@ -125,10 +158,27 @@ class ReloadPrometheusTest(unittest.TestCase):
         self.stub("restarts", "3")
         result = self.reload()
         self.assertEqual(result.returncode, 1)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "hup")))
         self.assertEqual(self.docker_calls("kill"), [])
         self.assertEqual(self.docker_calls("restart"), [])
         self.assertIn("[monitoring-install][ERROR] Prometheus is not up (restarting/3; RestartCount was 3)",
                       result.stderr)
+
+    def test_a_pid_of_another_process_gets_no_signal(self):
+        # A PID that Docker reports but that isn't Prometheus's, for example
+        # a stale one: no signal, and the install fails.
+        other = self.start_process("other", PROMETHEUS.replace("prometheus-ready", "other-ready")
+                                   .replace('"$STUB/hup"', '"$STUB/other-hup"'))
+        self.stub("pid", str(other.pid))
+        self.stub("runtimeinfo-after", runtimeinfo("2026-12-16T10:05:01Z", True))
+        result = self.reload()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("[monitoring-install][ERROR] Could not find the process of the prometheus container "
+                      "(pid '%d')" % other.pid, result.stderr)
+        time.sleep(0.2)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "other-hup")))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "hup")))
+        self.assertIsNone(other.poll())
 
 
 class InstallChangedTest(unittest.TestCase):
@@ -178,6 +228,14 @@ class StaticTest(unittest.TestCase):
         for path in (COMMON_SH, INSTALL_SH):
             with self.subTest(path=os.path.relpath(path, q.REPO)):
                 self.assertEqual([line for line in q.read(path).split("\n") if "docker restart" in line], [])
+
+    def test_no_docker_kill(self):
+        # docker kill, with any signal, makes Docker treat the container as
+        # stopped by hand: restart: unless-stopped then no longer starts it.
+        for path in (COMMON_SH, INSTALL_SH):
+            with self.subTest(path=os.path.relpath(path, q.REPO)):
+                self.assertEqual([line for line in q.read(path).split("\n")
+                                  if re.search(r"docker\s+kill\b", line) and not line.lstrip().startswith("#")], [])
 
     def test_install_sh_reloads_prometheus_once(self):
         lines = [line.strip() for line in q.read(INSTALL_SH).split("\n")]

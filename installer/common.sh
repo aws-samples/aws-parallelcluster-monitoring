@@ -657,7 +657,7 @@ prometheus_runtimeinfo() {
 # `curl | grep -q` can fail under pipefail.
 # ---------------------------------------------------------------------------
 reload_prometheus_load_rules() {
-    local restarts state before succeeded now ok deadline
+    local restarts state before succeeded pid now ok deadline
     restarts="$(docker inspect -f '{{.RestartCount}}' prometheus 2>/dev/null)" || restarts=0
     deadline=$((SECONDS + 300))
     # Match the body: another service on port 9090 may answer too.
@@ -685,7 +685,15 @@ reload_prometheus_load_rules() {
     # lastConfigTime has a resolution of one second: a reload in the second
     # of the last load would not change it.
     sleep 1
-    docker kill -s HUP prometheus >/dev/null || die "Could not send SIGHUP to the prometheus container"
+    # Signal the process, not the container: Docker records a container that
+    # `docker kill` signals, with any signal, as stopped by hand, and then
+    # doesn't start it again when it exits or at the next boot, despite
+    # restart: unless-stopped. The container's main process is the image's
+    # entrypoint, /bin/prometheus, and .State.Pid is its PID on the host.
+    pid="$(docker inspect -f '{{.State.Pid}}' prometheus 2>/dev/null)" || pid=""
+    [[ "${pid}" =~ ^[1-9][0-9]*$ && "$(cat "/proc/${pid}/comm" 2>/dev/null)" == prometheus ]] \
+        || die "Could not find the process of the prometheus container (pid '${pid}'); see 'docker ps -a'"
+    kill -s HUP "${pid}" || die "Could not send SIGHUP to Prometheus (pid ${pid})"
     deadline=$((SECONDS + 60))
     while :; do
         sleep 1

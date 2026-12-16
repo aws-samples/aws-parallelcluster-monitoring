@@ -162,9 +162,10 @@ need nothing.
   modes, no `docker` call on a new key, and the last good files kept on an
   incomplete answer. It needs jq, so the unit tests' Python images skip
   it, and a new step of CI's configs job runs it with jq.
-  `cost/tests/test_installer_restarts.py` covers the Prometheus reload and
-  the Slurm exporter's restart rule, and `cost/tests/test_nginx.py` the
-  socket rules and the socket directory's tmpfiles.d entry.
+  `cost/tests/test_installer_restarts.py` covers the Prometheus reload,
+  the Slurm exporter's restart rule, and that the installer runs no
+  `docker kill`, and `cost/tests/test_nginx.py` the socket rules and the
+  socket directory's tmpfiles.d entry.
 
 ### Changed
 
@@ -187,10 +188,11 @@ need nothing.
   - creates the socket's directory with a tmpfiles.d entry, which also
     creates it at every boot, and checks its owner and mode;
   - starts nginx before the other containers;
-  - reloads Prometheus with SIGHUP instead of restarting it. Prometheus
-    mounts the install tree's `prometheus` directory, which a reload reads
-    through, instead of `prometheus.yml` and `rules/` separately. A
-    rejected configuration still fails the install;
+  - reloads Prometheus with SIGHUP, sent to its process, instead of
+    restarting it. Prometheus mounts the install tree's `prometheus`
+    directory, which a reload reads through, instead of `prometheus.yml`
+    and `rules/` separately. A rejected configuration still fails the
+    install;
   - restarts the Slurm exporter only when its binary or unit changed, or
     when it isn't running.
 - **`refresh-ec2-credentials.sh` checks IMDS's answer.** Without `Code`
@@ -242,7 +244,9 @@ need nothing.
   and Grafana's data source provisioning. Restart the container yourself
   now, for example `sudo docker restart cloudwatch-exporter`. Dashboards
   still reload on their own. Prometheus reloads with
-  `sudo docker kill -s HUP prometheus`.
+  `sudo kill -s HUP "$(sudo docker inspect -f '{{.State.Pid}}' prometheus)"`.
+  Don't use `docker kill -s HUP`: Docker then records the container as
+  stopped by hand and doesn't start it again at the next boot.
 - **The three containers read credentials through `credential_process`.**
   New files: `/etc/aws-parallelcluster-monitoring/aws/config`, and
   `/run/prometheus-ec2-creds/process.json`, `0640 root:monitoring-creds`.
@@ -262,11 +266,11 @@ need nothing.
   `/grafana/` answers 502 for a few seconds. Prometheus and
   cloudwatch-exporter restart once, as at an image upgrade.
 - **The installer reloads Prometheus instead of restarting it.** It sends
-  SIGHUP, so a re-run leaves no gap in Prometheus's data. A rejected
-  configuration still fails the install, and Prometheus keeps the previous
-  one. The container mounts the install tree's `prometheus` directory at
-  `/etc/prometheus`, read-only, instead of `prometheus.yml` and `rules/`
-  separately.
+  SIGHUP to Prometheus's process, so a re-run leaves no gap in
+  Prometheus's data. A rejected configuration still fails the install, and
+  Prometheus keeps the previous one. The container mounts the install
+  tree's `prometheus` directory at `/etc/prometheus`, read-only, instead of
+  `prometheus.yml` and `rules/` separately.
 - **The Slurm exporter restarts less often.** The installer restarts it
   only when its binary or unit changed, or when it isn't running. This
   applies to ParallelCluster without native Slurm metrics.
