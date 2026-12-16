@@ -115,11 +115,30 @@ has_nvidia_gpu() {
 
 
 # ---------------------------------------------------------------------------
+# Install a file only when it changed:
+#   install_changed <mode> <src> <dst>
+# Returns 1, and touches nothing, when dst exists with the content of src
+# and that mode. Otherwise installs src as dst with the mode, or dies, and
+# returns 0.
+# ---------------------------------------------------------------------------
+install_changed() {
+    local mode="$1" src="$2" dst="$3"
+    if [[ -f "${dst}" ]] && cmp -s "${src}" "${dst}" && [[ "$(stat -c %a "${dst}")" == "${mode#0}" ]]; then
+        return 1
+    fi
+    install -m "${mode}" "${src}" "${dst}" || die "Could not install ${dst}"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
 # Install rivosinc prometheus-slurm-exporter from a prebuilt release.
-# Replaces the old "go build from vpenso fork" flow.
+# Replaces the old "go build from vpenso fork" flow. A restart leaves
+# 127.0.0.1:9092 free for a moment, where any local user could listen, so
+# the exporter restarts only to run a new binary or unit, or to start when
+# it isn't running.
 # ---------------------------------------------------------------------------
 install_slurm_exporter() {
-    local arch tmpdir asset url expected
+    local arch tmpdir asset url expected changed=0
     arch="$(detect_arch)"
     case "${arch}" in
         amd64) expected="${SLURM_EXPORTER_SHA256_AMD64}" ;;
@@ -136,15 +155,23 @@ install_slurm_exporter() {
     fi
     log "Verified SHA-256 of ${asset}"
     tar -xzf "${tmpdir}/${asset}" -C "${tmpdir}"
-    install -m 0755 "${tmpdir}/prometheus-slurm-exporter" /usr/bin/prometheus-slurm-exporter
+    if install_changed 0755 "${tmpdir}/prometheus-slurm-exporter" /usr/bin/prometheus-slurm-exporter; then
+        changed=1
+    fi
     rm -rf "${tmpdir}"
 
     log "Installing slurm_exporter systemd unit"
-    install -m 0644 "${MONITORING_HOME}/prometheus-slurm-exporter/slurm_exporter.service" \
-        /etc/systemd/system/slurm_exporter.service
+    if install_changed 0644 "${MONITORING_HOME}/prometheus-slurm-exporter/slurm_exporter.service" \
+        /etc/systemd/system/slurm_exporter.service; then
+        changed=1
+    fi
     systemctl daemon-reload
     systemctl enable slurm_exporter
-    systemctl restart slurm_exporter
+    if [[ "${changed}" == 1 ]] || ! systemctl is-active --quiet slurm_exporter; then
+        systemctl restart slurm_exporter
+    else
+        log "slurm_exporter runs the installed binary and unit: not restarted"
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -601,41 +628,81 @@ prometheus_retention_size() {
 }
 
 # ---------------------------------------------------------------------------
-# Prometheus reads prometheus.yml and its rule files only at start. Compose
-# doesn't recreate the container when only bind-mounted files change, and the
-# single-file bind mount of prometheus.yml still points at the inode that tar
-# and sed -i replaced. Restart it so an in-place upgrade loads rules/cost.yml
-# and the Pushgateway drop rule. Called last on head/login nodes, so a failure
-# here leaves every collector installed. Fail only when Prometheus doesn't
-# stay up (it exits at once on an invalid configuration, and the restart
-# policy restarts it); a slow write-ahead-log replay only warns. Responses go
-# straight into here-strings: a variable would copy them into the install
-# trace, and `curl | grep -q` can fail under pipefail.
+# Print a field of Prometheus's /api/v1/status/runtimeinfo, or nothing when
+# Prometheus doesn't answer:
+#   prometheus_runtimeinfo lastConfigTime|reloadConfigSuccess
+# lastConfigTime is the time of the last successful load of the
+# configuration, to the second; reloadConfigSuccess is true or false. sed
+# instead of jq, so that the unit tests need no jq.
 # ---------------------------------------------------------------------------
-restart_prometheus_load_rules() {
-    local state deadline
-    # Give Prometheus time to close its TSDB. Docker sends SIGKILL after 10 s
-    # by default, and a killed Prometheus replays more at the next start.
-    docker restart -t 120 prometheus >/dev/null || die "Could not restart the prometheus container"
+prometheus_runtimeinfo() {
+    sed -n -E "s/.*\"$1\":\"?([^\",}]*)\"?[,}].*/\1/p" \
+        <<<"$(curl -fsS --max-time 5 http://127.0.0.1:9090/api/v1/status/runtimeinfo 2>/dev/null)"
+}
+
+# ---------------------------------------------------------------------------
+# Prometheus reads prometheus.yml and its rule files only when it starts or
+# reloads, and Compose doesn't recreate the container when only these
+# bind-mounted files change. Send it SIGHUP, so that an in-place upgrade or
+# a re-run loads rules/cost.yml, the Pushgateway drop rule and the scrape
+# jobs that this run wrote. Prometheus keeps running through a reload: no gap
+# in its data, and 127.0.0.1:9090 stays bound. compose/head.yml mounts the
+# prometheus directory, so Prometheus sees the files that tar and sed -i
+# replaced. Called last on head/login nodes, so a failure here leaves every
+# collector installed. Fail when Prometheus doesn't stay up, or rejects the
+# new configuration, which it then ignores and keeps running the previous
+# one. A slow write-ahead-log replay only warns: Prometheus loads its
+# configuration from disk once the replay is over. Responses go straight
+# into here-strings: a variable would copy them into the install trace, and
+# `curl | grep -q` can fail under pipefail.
+# ---------------------------------------------------------------------------
+reload_prometheus_load_rules() {
+    local restarts state before succeeded now ok deadline
+    restarts="$(docker inspect -f '{{.RestartCount}}' prometheus 2>/dev/null)" || restarts=0
     deadline=$((SECONDS + 300))
     # Match the body: another service on port 9090 may answer too.
     until grep -qF 'Prometheus Server is Ready' \
         <<<"$(curl -fsS --max-time 5 http://127.0.0.1:9090/-/ready 2>/dev/null)"; do
-        # docker restart resets RestartCount, and the restart policy raises it
-        # each time Prometheus exits.
+        # The restart policy raises RestartCount each time Prometheus exits.
         state="$(docker inspect -f '{{.State.Status}}/{{.RestartCount}}' prometheus 2>/dev/null || echo missing)"
-        if [[ "${state}" != "running/0" ]]; then
+        if [[ "${state}" != "running/${restarts}" ]]; then
             # The same diagnostics as v2.13's wait_for_prometheus.
             warn "listeners on port 9090:"
             ss -Hltnp '( sport = :9090 )' >&2 || true
             docker logs --tail 20 prometheus >&2 || true
-            die "Prometheus did not stay up after the restart (${state}); see 'docker logs prometheus'"
+            die "Prometheus is not up (${state}; RestartCount was ${restarts}); see 'docker logs prometheus'"
         fi
         if (( SECONDS >= deadline )); then
-            warn "Prometheus is running but not ready 300 s after the restart, probably still replaying its write-ahead log. It loads the cost rules when it is ready; see 'docker logs prometheus'"
+            warn "Prometheus is running but not ready after 300 s, probably still replaying its write-ahead log. It loads the configuration and the cost rules on disk once the replay is over; see 'docker logs prometheus'"
             return 0
         fi
         sleep 2
+    done
+    before="$(prometheus_runtimeinfo lastConfigTime)"
+    succeeded="$(prometheus_runtimeinfo reloadConfigSuccess)"
+    [[ -n "${before}" && -n "${succeeded}" ]] \
+        || die "Prometheus is ready but its /api/v1/status/runtimeinfo has no lastConfigTime or reloadConfigSuccess; see 'docker logs prometheus'"
+    # lastConfigTime has a resolution of one second: a reload in the second
+    # of the last load would not change it.
+    sleep 1
+    docker kill -s HUP prometheus >/dev/null || die "Could not send SIGHUP to the prometheus container"
+    deadline=$((SECONDS + 60))
+    while :; do
+        sleep 1
+        now="$(prometheus_runtimeinfo lastConfigTime)"
+        ok="$(prometheus_runtimeinfo reloadConfigSuccess)"
+        if [[ -n "${now}" && "${now}" != "${before}" ]]; then
+            log "Prometheus reloaded its configuration (SIGHUP), without a restart"
+            break
+        fi
+        if [[ "${succeeded}" == true && "${ok}" == false ]]; then
+            docker logs --tail 20 prometheus >&2 || true
+            die "Prometheus rejected the new configuration and keeps running the previous one; see 'docker logs prometheus'"
+        fi
+        if (( SECONDS >= deadline )); then
+            docker logs --tail 20 prometheus >&2 || true
+            die "Prometheus did not reload its configuration within 60 s of SIGHUP (reloadConfigSuccess: ${ok:-no answer}); see 'docker logs prometheus'"
+        fi
     done
     deadline=$((SECONDS + 30))
     while (( SECONDS < deadline )); do

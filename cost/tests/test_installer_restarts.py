@@ -1,0 +1,201 @@
+"""The restarts that an installer run makes on head and login nodes
+(installer/common.sh).
+
+A restart leaves the service's port free for a moment, and any local user
+can listen on a free unprivileged port. So the installer reloads Prometheus
+with SIGHUP instead of restarting it, and restarts the Slurm exporter only
+when its binary or unit changed, or when it isn't running. These tests run
+reload_prometheus_load_rules with bash and stubs of docker and curl, and
+install_changed on temp files.
+"""
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+
+from . import test_queries as q
+from .test_units import shell_function
+
+COMMON_SH = os.path.join(q.REPO, "installer", "common.sh")
+INSTALL_SH = os.path.join(q.REPO, "installer", "install.sh")
+
+# Logs its arguments. inspect prints the state and the restart count in
+# $STUB/status and $STUB/restarts; kill -s HUP prometheus creates $STUB/hup.
+DOCKER = r'''#!/bin/sh
+printf '%s\n' "$*" >> "$STUB/docker.log"
+case "$1" in
+    inspect)
+        case "$3" in
+            *State.Status*) printf '%s/%s\n' "$(cat "$STUB/status")" "$(cat "$STUB/restarts")" ;;
+            *RestartCount*) cat "$STUB/restarts" ;;
+            *) exit 1 ;;
+        esac ;;
+    kill) [ "$*" = "kill -s HUP prometheus" ] && touch "$STUB/hup" ;;
+    logs) echo "stub prometheus log" ;;
+    *) exit 1 ;;
+esac
+'''
+# Prometheus's API: ready while $STUB/ready exists; runtimeinfo-before until
+# the SIGHUP, runtimeinfo-after from then on.
+CURL = r'''#!/bin/sh
+url=""
+for arg; do
+    case "$arg" in http://*) url="$arg" ;; esac
+done
+case "$url" in
+    */-/ready) [ -e "$STUB/ready" ] || exit 7; echo 'Prometheus Server is Ready.' ;;
+    */api/v1/status/runtimeinfo)
+        if [ -e "$STUB/hup" ]; then cat "$STUB/runtimeinfo-after"; else cat "$STUB/runtimeinfo-before"; fi ;;
+    */api/v1/rules) echo '{"status":"success","data":{"groups":[{"name":"cluster_cost","file":"/etc/prometheus/rules/cost.yml","rules":[]}]}}' ;;
+    *) exit 7 ;;
+esac
+'''
+
+
+def runtimeinfo(last_config_time, success):
+    """A /api/v1/status/runtimeinfo body, in the form of Prometheus v3.16.0's."""
+    return ('{"status":"success","data":{"startTime":"2026-12-16T10:00:00.123456789Z","CWD":"/prometheus",'
+            '"hostname":"ip-10-0-0-10","serverTime":"2026-12-16T10:05:00.5Z","reloadConfigSuccess":%s,'
+            '"lastConfigTime":"%s","corruptionCount":0,"goroutineCount":90,"GOMAXPROCS":2,'
+            '"GOMEMLIMIT":3700000000,"GOGC":"75","GODEBUG":"","storageRetention":"15d or 12800MiB"}}\n'
+            % ("true" if success else "false", last_config_time))
+
+
+def write(path, text):
+    with open(path, "w") as f:
+        f.write(text)
+
+
+class ReloadPrometheusTest(unittest.TestCase):
+    """reload_prometheus_load_rules with stub docker and curl first on PATH."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.bin = os.path.join(self.dir, "bin")
+        os.mkdir(self.bin)
+        for name, text in (("docker", DOCKER), ("curl", CURL)):
+            write(os.path.join(self.bin, name), text)
+            os.chmod(os.path.join(self.bin, name), 0o755)
+        self.stub("status", "running")
+        self.stub("restarts", "0")
+        self.stub("ready", "")
+        self.stub("runtimeinfo-before", runtimeinfo("2026-12-16T10:00:00Z", True))
+
+    def stub(self, name, text):
+        write(os.path.join(self.dir, name), text + ("" if text.endswith("\n") or not text else "\n"))
+
+    def reload(self):
+        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], STUB=self.dir)
+        return subprocess.run(
+            ["bash", "-c", '. "$1/installer/common.sh" && reload_prometheus_load_rules', "_", q.REPO],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=env)
+
+    def docker_calls(self, verb):
+        path = os.path.join(self.dir, "docker.log")
+        calls = q.read(path).split("\n")[:-1] if os.path.exists(path) else []
+        return [call for call in calls if call.split(" ", 1)[0] == verb]
+
+    def test_reload(self):
+        self.stub("runtimeinfo-after", runtimeinfo("2026-12-16T10:05:01Z", True))
+        result = self.reload()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.docker_calls("kill"), ["kill -s HUP prometheus"])
+        self.assertEqual(self.docker_calls("restart"), [])
+        self.assertEqual(result.stdout, "[monitoring-install] Prometheus reloaded its configuration (SIGHUP), "
+                                        "without a restart\n"
+                                        "[monitoring-install] Prometheus loaded the cluster_cost recording rules\n")
+
+    def test_a_rejected_configuration_is_fatal(self):
+        # Prometheus keeps the previous configuration and its load time.
+        self.stub("runtimeinfo-after", runtimeinfo("2026-12-16T10:00:00Z", False))
+        result = self.reload()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.docker_calls("kill"), ["kill -s HUP prometheus"])
+        self.assertEqual(self.docker_calls("restart"), [])
+        self.assertIn("[monitoring-install][ERROR] Prometheus rejected the new configuration and keeps running the "
+                      "previous one; see 'docker logs prometheus'", result.stderr)
+
+    def test_a_restarting_container_is_fatal(self):
+        os.remove(os.path.join(self.dir, "ready"))
+        self.stub("status", "restarting")
+        self.stub("restarts", "3")
+        result = self.reload()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.docker_calls("kill"), [])
+        self.assertEqual(self.docker_calls("restart"), [])
+        self.assertIn("[monitoring-install][ERROR] Prometheus is not up (restarting/3; RestartCount was 3)",
+                      result.stderr)
+
+
+class InstallChangedTest(unittest.TestCase):
+    """install_changed <mode> <src> <dst> on temp files."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.src = os.path.join(self.dir, "src")
+        self.dst = os.path.join(self.dir, "dst")
+        write(self.src, "new\n")
+
+    def install_changed(self, mode):
+        return subprocess.run(
+            ["bash", "-c", '. "$1/installer/common.sh" && install_changed "$2" "$3" "$4"', "_", q.REPO,
+             mode, self.src, self.dst],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+
+    def test_installs_a_missing_or_different_file(self):
+        for label, content, mode in (("missing", None, None), ("other content", "old\n", 0o755),
+                                     ("other mode", "new\n", 0o644)):
+            with self.subTest(dst=label):
+                if os.path.exists(self.dst):
+                    os.remove(self.dst)
+                if content is not None:
+                    write(self.dst, content)
+                    os.chmod(self.dst, mode)
+                result = self.install_changed("0755")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(q.read(self.dst), "new\n")
+                self.assertEqual(stat.S_IMODE(os.stat(self.dst).st_mode), 0o755)
+
+    def test_keeps_an_identical_file(self):
+        write(self.dst, "new\n")
+        os.chmod(self.dst, 0o755)
+        os.utime(self.dst, (1000000000, 1000000000))
+        before = os.stat(self.dst)
+        result = self.install_changed("0755")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        after = os.stat(self.dst)
+        self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+
+
+class StaticTest(unittest.TestCase):
+
+    def test_no_docker_restart(self):
+        for path in (COMMON_SH, INSTALL_SH):
+            with self.subTest(path=os.path.relpath(path, q.REPO)):
+                self.assertEqual([line for line in q.read(path).split("\n") if "docker restart" in line], [])
+
+    def test_install_sh_reloads_prometheus_once(self):
+        lines = [line.strip() for line in q.read(INSTALL_SH).split("\n")]
+        self.assertEqual(lines.count("reload_prometheus_load_rules"), 1)
+        self.assertNotIn("restart_prometheus_load_rules", q.read(INSTALL_SH) + q.read(COMMON_SH))
+
+    def test_slurm_exporter_restarts_only_when_changed_or_inactive(self):
+        lines = [line.strip() for line in shell_function(q.read(COMMON_SH), "install_slurm_exporter").split("\n")]
+        installs = [i for i, line in enumerate(lines) if line.startswith("if install_changed ")]
+        self.assertEqual(len(installs), 2)
+        for i in installs:
+            self.assertIn("changed=1", lines[i:i + 3])
+        restarts = [i for i, line in enumerate(lines) if re.search(r"systemctl\s+restart\s+slurm_exporter", line)]
+        self.assertEqual(len(restarts), 1)
+        self.assertEqual(lines[restarts[0] - 1:restarts[0] + 1], [
+            'if [[ "${changed}" == 1 ]] || ! systemctl is-active --quiet slurm_exporter; then',
+            "systemctl restart slurm_exporter"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -33,8 +33,13 @@ services:
       - 'AWS_CONFIG_FILE=/etc/aws-parallelcluster-monitoring/aws/config'
       - 'AWS_SHARED_CREDENTIALS_FILE=/nonexistent'
     volumes:
-      - '__MONITORING_HOME__/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml'
-      - '__MONITORING_HOME__/prometheus/rules:/etc/prometheus/rules:ro'
+      # The install tree's prometheus directory, not prometheus.yml alone:
+      # tar and sed -i replace the file with a new inode, which a
+      # single-file bind mount doesn't follow, so the installer's reload
+      # (SIGHUP) would read the old file. The image's /etc/prometheus holds
+      # only prometheus.yml, and the rule files keep their
+      # /etc/prometheus/rules/... paths.
+      - '__MONITORING_HOME__/prometheus:/etc/prometheus:ro'
       - 'prometheus-data:/prometheus'
       - '/run/prometheus-ec2-creds:/run/prometheus-ec2-creds:ro'
       - '/etc/aws-parallelcluster-monitoring/aws:/etc/aws-parallelcluster-monitoring/aws:ro'

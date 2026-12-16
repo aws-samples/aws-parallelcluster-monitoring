@@ -148,8 +148,8 @@ case "${PLATFORM_NODE_TYPE}" in
             sed -i "s|__PC_CLUSTER_NAME__|${PLATFORM_CLUSTER_NAME}|g" "${MONITORING_HOME}/prometheus/prometheus.yml"
             # Slurm metrics: slurmctld's native metrics when it serves them,
             # the Slurm exporter otherwise (docs/slurm-metrics.md). Written
-            # before the stack starts; re-runs load it at the Prometheus
-            # restart at the end.
+            # before the stack starts; re-runs load it when Prometheus
+            # reloads at the end.
             detect_slurm_metrics_source
             set_slurm_scrape_jobs "${MONITORING_HOME}/prometheus/prometheus.yml" \
                 "${MONITORING_HOME}/prometheus/scrape-slurm-${SLURM_METRICS_SOURCE}.yml" || {
@@ -398,12 +398,13 @@ except Exception:
             fi
         fi
 
-        # Cluster cost collector (systemd timer, every 60 s). Prometheus is
-        # restarted last so that it loads rules/cost.yml and the Pushgateway
-        # drop rule; a failure there leaves every collector installed.
+        # Cluster cost collector (systemd timer, every 60 s). Prometheus
+        # reloads its configuration last (SIGHUP, no restart) so that it
+        # loads rules/cost.yml and the Pushgateway drop rule; a failure there
+        # leaves every collector installed.
         delete_legacy_cost_push_group
         install_cost_collector
-        restart_prometheus_load_rules
+        reload_prometheus_load_rules
         ;;
 
     compute)

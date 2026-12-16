@@ -13,8 +13,8 @@
 #                test file; promtool check rules on the dashboards' queries
 #   compose      docker compose config on the rendered compose files, and
 #                the head node's listen addresses, Grafana's Unix socket,
-#                credential-group grants and how the containers that call
-#                AWS get credentials
+#                Prometheus's configuration mount, credential-group grants
+#                and how the containers that call AWS get credentials
 #   nginx        nginx -T on nginx/conf.d, and check-nginx-proxy.py on its
 #                output: every proxy_pass target is the listen address or
 #                the Unix socket of a service in the rendered compose/head.yml
@@ -86,8 +86,8 @@ check_prometheus() {
     local -a promtool tests
     image="$(image_of prometheus)"
     echo "== promtool from ${image}"
-    # The configs load their rule files from /etc/prometheus/rules, where
-    # compose/head.yml mounts prometheus/rules.
+    # The configs load their rule files from /etc/prometheus/rules:
+    # compose/head.yml mounts the prometheus directory at /etc/prometheus.
     promtool=(docker run --rm --network none --user "$(id -u):$(id -g)"
               -v "${PWD}:/repo:ro" -v "${TMP}:/tmp/ci:ro"
               -v "${PWD}/prometheus/rules:/etc/prometheus/rules:ro"
@@ -189,6 +189,11 @@ check_compose() {
     # shellcheck disable=SC2016  # the $ are the entrypoint's, for jq to compare
     expect head "grafana removes a stale socket, then starts as its image does" \
         '.services.grafana.entrypoint == ["/bin/sh","-c","rm -f \"$${GF_SERVER_SOCKET:?}\" && exec /run.sh \"$$@\"","grafana-entrypoint"]'
+    # A directory, not prometheus.yml alone: the installer's reload must see
+    # the files that tar and sed -i replace.
+    expect head "prometheus reads the install tree's prometheus directory, read-only" \
+        '[.services.prometheus.volumes[] | select(.target | startswith("/etc/prometheus")) | {source, target, read_only}]
+         == [{"source":"/opt/aws-parallelcluster-monitoring/prometheus","target":"/etc/prometheus","read_only":true}]'
     expect head "cloudwatch-exporter is published on 127.0.0.1:9106 only, off the host network" \
         '(.services["cloudwatch-exporter"].ports | map({host_ip, target, published})) == [{"host_ip":"127.0.0.1","target":9106,"published":"9106"}] and .services["cloudwatch-exporter"].network_mode == null'
     expect head "only cloudwatch-exporter, grafana and prometheus get the credentials group" \
