@@ -168,6 +168,86 @@ Compute nodes need nothing.
 - **Reloading Prometheus by hand:** use the new command under Fixed. It
   prints a line, and exits with status 1 when it signals nothing.
 
+### Validation
+
+This release was validated live on 2026-12-17 in us-east-1, on
+ParallelCluster 3.16.3, on three new Amazon Linux 2023 clusters, each with
+a c6i.large head node, `Imds.Secured: true` and no compute node:
+- a cluster with CloudWatch logs off, with this release installed at
+  creation;
+- a cluster with CloudWatch logs off, created with v3.4.2 and upgraded in
+  place;
+- a cluster with CloudWatch logs on, with this release installed at
+  creation, then v3.4.2's upgrade command, then this release's.
+
+The commands under Fixed ran as printed, by the cluster's default user,
+with the branch under test in place of vNEXT in the upgrade command. These
+checks passed:
+- **The issue, on v3.4.2,** as described under Fixed: the Check command
+  printed `[monitoring-install] Cluster Logs dashboard wired to NONE`, each
+  of the 7 Cluster Logs queries failed through Grafana with
+  `ResourceNotFoundException: Log group 'NONE' does not exist`, and the
+  dashboard rendered with 7 error badges.
+- **The upgrade from v3.4.2** of that running head node finished without
+  an error in 11 seconds. The Check command then printed the `WARN` line.
+  Grafana deleted the dashboard within seconds: polled every 2 seconds, it
+  answered 404 4 seconds after its file was first seen gone. Grafana then
+  listed 12 dashboards, and a link to Cluster Logs opened "Dashboard not
+  found". No container was recreated: all six kept their IDs and start
+  times. nginx reloaded with a new certificate, and Prometheus reloaded.
+- **The fresh install with logs off:** the Check command printed the
+  `WARN` line, and Grafana had 12 dashboards, without Cluster Logs.
+- **Logs on.** The fresh install, then v3.4.2's upgrade command, then this
+  release's left the same dashboard file each time, wired to the cluster's
+  log group with an ARN in the `aws` partition, and the Check command
+  printed the `wired to` line with that group. In each state Grafana had
+  13 dashboards, and the 7 Cluster Logs queries succeeded through Grafana,
+  with log lines on the 5 panels whose logs exist without a compute node.
+- **The reload by hand**, as the README prints it:
+  - With Prometheus running, typed in an interactive shell and run from a
+    script, it printed `Sent SIGHUP to Prometheus (pid …)`, and Prometheus
+    loaded its configuration again without a restart. The check command
+    printed `"reloadConfigSuccess":true` and the new time. After a reboot,
+    Docker started Prometheus again. The command also worked on v3.4.2,
+    before the upgrade.
+  - With a configuration that Prometheus rejected, Prometheus kept running,
+    and the check printed `"reloadConfigSuccess":false` with the earlier
+    time.
+  - With the container stopped by `docker stop`, typed and from a script,
+    it printed
+    `The prometheus container is not running: nothing was signaled` and
+    exited with status 1. The shell and the script went on, and a process
+    in the script's process group got no signal.
+  - v3.4.2's command, run the same way with the container stopped, ended
+    with SIGHUP when typed, and the shell went on. Run from a script, it
+    ended the script, and the process in the script's process group got
+    SIGHUP.
+- **Dashboards.** Signed in as admin through nginx with a session cookie,
+  every dashboard rendered without an error after the fix: 12 on the two
+  clusters with logs off, and 13 on the cluster with logs on.
+- **No regression.** v3.4.2's Verify commands printed what v3.4.2's
+  Security entry describes, on all three clusters. On the upgraded cluster,
+  the fifth printed the same start times before and after the upgrade, and
+  again more than an hour after the first run, after a rotation. The
+  landing page, the redirect from `http://`, Grafana's health and login
+  pages, `/prometheus/` and `/pushgateway/` (200 on the node and through
+  SSM port forwarding, 403 through the node's private IP) and
+  `/slurmexporter/` (nginx's 404) gave the same results before and after
+  the upgrade, and on the two other clusters.
+
+Validation found no defect in this release.
+
+Not validated live: AWS PCS, whose login node doesn't run the changed
+installer code, has no Cluster Logs dashboard, and runs the same
+prometheus container that the reload command signals; Ubuntu, RHEL and
+Rocky Linux head nodes, though the unit tests run the reload command under
+dash, Ubuntu's `sh`; the AWS GovCloud (US) and China Regions, which the
+unit tests cover; ParallelCluster 3.14 and 3.15; upgrades from releases
+before v3.4.2; the reload command with a PID that isn't Prometheus's,
+which the unit tests cover; a compute node, so the slurmd and computemgtd
+panels had no logs to show; and GPU nodes and the compute node images,
+which this release doesn't change.
+
 ## v3.4.2 — 2026-12-17
 
 Security fix. On head and login nodes, Grafana, Prometheus and
