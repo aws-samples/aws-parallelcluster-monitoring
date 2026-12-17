@@ -4,11 +4,16 @@
 
 Bug fixes. On ParallelCluster clusters with CloudWatch logs off, the
 installer now leaves out the Cluster Logs dashboard, whose 7 panels failed
-there, and an upgrade removes it from Grafana. Every release from v2.9 to
-v3.4.2 is affected. A new command reloads Prometheus by hand, in place of
-the one in v3.4.2's Upgrade notes, which could signal other processes when
-the prometheus container was stopped. Upgrade the head node of clusters
-with CloudWatch logs off. Other nodes need nothing.
+there, and an upgrade removes it from Grafana. In AWS GovCloud (US) and the
+China Regions, the dashboard's log group ARN now names the Region's
+partition. Every release from v2.9 to v3.4.2 is affected. A new command
+reloads Prometheus by hand, in place of the one in v3.4.2's Upgrade notes,
+which could signal other processes when the prometheus container was
+stopped. Upgrade the head node of clusters with CloudWatch logs off, and of
+clusters with logs on in AWS GovCloud (US) or the China Regions. Other head
+and login nodes on v3.4.2 need nothing. Head and login nodes on v3.4.1 or
+earlier need the upgrade anyway, for the security fixes of later releases.
+Compute nodes need nothing.
 
 ### Fixed
 
@@ -26,9 +31,11 @@ with CloudWatch logs off. Other nodes need nothing.
     - In v2.9 to v2.11, the panels failed on clusters with logs on too,
       until v2.12 filled in the region of each query.
   - **Who.** The head nodes of ParallelCluster clusters with CloudWatch
-    logs off. ParallelCluster turns these logs on by default. AWS PCS login
-    nodes have no Cluster Logs dashboard, and compute nodes and RES
-    desktops run no Grafana.
+    logs off. ParallelCluster turns these logs on by default. Also the head
+    nodes of clusters with logs on in AWS GovCloud (US) and the China
+    Regions, if the installer wired their dashboard to an ARN in the `aws`
+    partition. AWS PCS login nodes have no Cluster Logs dashboard, and
+    compute nodes and RES desktops run no Grafana.
   - **The fix.**
     - When the cluster has no log group, the installer takes its existing
       path for that case: it logs
@@ -50,8 +57,9 @@ with CloudWatch logs off. Other nodes need nothing.
     ```
 
     As on every run, nginx reloads with a new self-signed certificate, and
-    Prometheus reloads. No container is recreated. `latest` resolves to
-    vNEXT once it is released.
+    Prometheus reloads. From v3.4.2, no container is recreated. From v3.4.1
+    or earlier, see Upgrade notes. `latest` resolves to vNEXT once it is
+    released.
   - **Check**, on the head node:
 
     ```bash
@@ -142,14 +150,21 @@ with CloudWatch logs off. Other nodes need nothing.
   on the head node. It removes the Cluster Logs dashboard, and Grafana
   deletes it within seconds. Links and bookmarks to it then open Grafana's
   "Dashboard not found" page.
-- **Other head and login nodes, AWS PCS included:** the upgrade is
-  optional. Apart from what every run does, it changes nothing: nginx
+- **Clusters with CloudWatch logs on in AWS GovCloud (US) or the China
+  Regions:** run the upgrade under Fixed on the head node. The ARN of the
+  log group in the Cluster Logs dashboard then names the Region's
+  partition.
+- **Other head and login nodes on v3.4.2, AWS PCS included:** the upgrade
+  is optional. Apart from what every run does, it changes nothing: nginx
   reloads with a new self-signed certificate, which browsers ask you to
   accept again, and Prometheus reloads. No container is recreated. Compute
   nodes need nothing.
-- **Clusters with CloudWatch logs on in AWS GovCloud (US) or the China
-  Regions:** the ARN of the log group in the Cluster Logs dashboard now
-  names the Region's partition.
+- **Head and login nodes on v3.4.1 or earlier, AWS PCS included:** run the
+  upgrade command under Fixed on them, for the security fixes of later
+  releases, such as v3.4.2's. The Upgrade notes of each release in between
+  apply too. For example, the upgrade from v3.4.1 recreates four
+  containers, and `/grafana/` answers 502 for a few seconds, as v3.4.2's
+  Upgrade notes describe.
 - **Reloading Prometheus by hand:** use the new command under Fixed. It
   prints a line, and exits with status 1 when it signals nothing.
 
