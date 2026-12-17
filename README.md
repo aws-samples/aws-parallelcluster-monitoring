@@ -777,6 +777,42 @@ also prints the line
 the install log, so after such a re-run the log still names the previous
 cap: read `storageRetention` instead.
 
+### Reloading Prometheus by hand
+
+Prometheus reads `prometheus.yml` and its rule files when it starts and when
+it reloads its configuration, and every installer run reloads it. After you
+change these files yourself in `/opt/aws-parallelcluster-monitoring/prometheus/`
+on the head or login node, reload Prometheus with this command. It doesn't
+restart the container:
+
+```bash
+sudo sh -c 'if pid="$(docker inspect -f "{{.State.Pid}}" prometheus)" &&
+        [ "$(cat "/proc/${pid}/comm" 2>/dev/null)" = prometheus ]; then
+    kill -s HUP "${pid}" && echo "Sent SIGHUP to Prometheus (pid ${pid})"
+else
+    echo "The prometheus container is not running: nothing was signaled" >&2
+    exit 1
+fi'
+```
+
+It sends SIGHUP only to the process that Docker reports for the `prometheus`
+container, and only when that process is Prometheus. When the container isn't
+running, it signals nothing, prints
+`The prometheus container is not running: nothing was signaled` and exits with
+status 1. Don't use `docker kill -s HUP prometheus`: Docker then records the
+container as stopped by hand and doesn't start it again at the next boot.
+
+To check the reload:
+
+```bash
+curl -s http://127.0.0.1:9090/api/v1/status/runtimeinfo | grep -o -e '"reloadConfigSuccess":[a-z]*' -e '"lastConfigTime":"[^"]*"'
+```
+
+It prints `"reloadConfigSuccess":true` and, in `lastConfigTime`, the time of
+the last successful load, in UTC. When Prometheus rejects the new
+configuration, it keeps running the previous one, and the check prints
+`"reloadConfigSuccess":false`.
+
 ### Offline boot from a custom AMI
 
 With `--offline`, a ParallelCluster compute node on a custom AMI built with
