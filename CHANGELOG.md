@@ -1,5 +1,158 @@
 # Changelog
 
+## vNEXT — YYYY-MM-DD
+
+Bug fixes. On ParallelCluster clusters with CloudWatch logs off, the
+installer now leaves out the Cluster Logs dashboard, whose 7 panels failed
+there, and an upgrade removes it from Grafana. Every release from v2.9 to
+v3.4.2 is affected. A new command reloads Prometheus by hand, in place of
+the one in v3.4.2's Upgrade notes, which could signal other processes when
+the prometheus container was stopped. Upgrade the head node of clusters
+with CloudWatch logs off. Other nodes need nothing.
+
+### Fixed
+
+- **The Cluster Logs dashboard showed 7 errors on clusters with CloudWatch
+  logs off.** With `Monitoring/Logs/CloudWatch/Enabled: false`,
+  ParallelCluster writes the log group name `NONE` and
+  `cw_logging_enabled` `false` to `/etc/chef/dna.json`. The installer took
+  `NONE` for a log group and logged
+  `Cluster Logs dashboard wired to NONE`. Each of the dashboard's 7 panels
+  then failed with
+  `ResourceNotFoundException: Log group 'NONE' does not exist`.
+  - **Affected releases.** v2.9 to v3.4.2:
+    - v2.7 and v2.8 had the same test in the installer, but didn't install
+      the dashboard on ParallelCluster.
+    - In v2.9 to v2.11, the panels failed on clusters with logs on too,
+      until v2.12 filled in the region of each query.
+  - **Who.** The head nodes of ParallelCluster clusters with CloudWatch
+    logs off. ParallelCluster turns these logs on by default. AWS PCS login
+    nodes have no Cluster Logs dashboard, and compute nodes and RES
+    desktops run no Grafana.
+  - **The fix.**
+    - When the cluster has no log group, the installer takes its existing
+      path for that case: it logs
+      `WARN: could not resolve PC log group (logging disabled?); removing Logs dashboard`
+      and removes the dashboard's file. Grafana then deletes the dashboard
+      within seconds.
+    - With logs on, the dashboard stays wired to the cluster's log group,
+      as before.
+    - Also, the log group's ARN now names the partition of the head node's
+      role, which `aws sts get-caller-identity` returns. That call needs no
+      IAM permission. The ARN used to name the `aws` partition in every
+      Region, which is wrong in AWS GovCloud (US) and the China Regions.
+  - **Upgrade.** Run this release's installer on the head node:
+
+    ```bash
+    tmp="$(mktemp)" &&
+        curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+        sudo bash "${tmp}" vNEXT
+    ```
+
+    As on every run, nginx reloads with a new self-signed certificate, and
+    Prometheus reloads. No container is recreated. `latest` resolves to
+    vNEXT once it is released.
+  - **Check**, on the head node:
+
+    ```bash
+    sudo grep -E '^\[monitoring-install\] (Cluster Logs dashboard wired to |WARN: could not resolve PC log group)' /var/log/parallelcluster-monitoring-install.log
+    ```
+
+    It prints:
+    - with logs off,
+      `[monitoring-install] WARN: could not resolve PC log group (logging disabled?); removing Logs dashboard`;
+    - with logs on,
+      `[monitoring-install] Cluster Logs dashboard wired to /aws/parallelcluster/<cluster>-<timestamp>`;
+    - on an affected v3.4.2 node,
+      `[monitoring-install] Cluster Logs dashboard wired to NONE`.
+
+    Grafana's dashboard list then shows Cluster Logs only on clusters with
+    logs on.
+- **The reload by hand in v3.4.2's Upgrade notes could signal other
+  processes.** The command, `sudo kill -s HUP "$(sudo docker inspect …)"`,
+  sends SIGHUP to the PID that `docker inspect` prints. For a stopped
+  container, that PID is `0`, and `kill -s HUP 0` signals every process in
+  the command's process group. Typed in a shell, it ends only that command.
+  Run from a script, it can end the script and its other processes.
+  - **Affected.** v3.4.2's Upgrade notes. No release's installer runs this
+    command.
+  - **Who.** Anyone who runs it while the prometheus container is stopped,
+    on a ParallelCluster head node or an AWS PCS login node.
+  - **The fix.** Reload Prometheus with this command instead. The README
+    now gives it too, in
+    [Reloading Prometheus by hand](README.md#reloading-prometheus-by-hand),
+    and it also works on v3.4.2:
+
+    ```bash
+    sudo sh -c 'if pid="$(docker inspect -f "{{.State.Pid}}" prometheus)" &&
+            [ "$(cat "/proc/${pid}/comm" 2>/dev/null)" = prometheus ]; then
+        kill -s HUP "${pid}" && echo "Sent SIGHUP to Prometheus (pid ${pid})"
+    else
+        echo "The prometheus container is not running: nothing was signaled" >&2
+        exit 1
+    fi'
+    ```
+
+    It sends SIGHUP only to the process that Docker reports for the
+    `prometheus` container, and only when that process is Prometheus. When
+    the container isn't running, it signals nothing, prints
+    `The prometheus container is not running: nothing was signaled` and
+    exits with status 1. Don't use `docker kill -s HUP`: Docker then
+    records the container as stopped by hand and doesn't start it again at
+    the next boot.
+  - **Check:**
+
+    ```bash
+    curl -s http://127.0.0.1:9090/api/v1/status/runtimeinfo | grep -o -e '"reloadConfigSuccess":[a-z]*' -e '"lastConfigTime":"[^"]*"'
+    ```
+
+    It prints `"reloadConfigSuccess":true` and, in `lastConfigTime`, the
+    time of the last successful load, in UTC.
+
+### Added
+
+- **Unit tests.** `cost/tests/test_logs_dashboard.py` runs the installer's
+  `pc_log_group_name` and `configure_logs_dashboard` with bash on temp
+  files and a stub `aws`. The dashboard is wired with logs on, in the
+  `aws`, `aws-us-gov` and `aws-cn` partitions, and removed with logs off,
+  without an answer from STS and with an invalid `dna.json`. The tests also
+  check that `install.sh` runs `configure_logs_dashboard` on
+  ParallelCluster only.
+  `cost/tests/test_manual_reload.py` checks that every reload by hand in
+  README.md, the docs and this section is the command under Fixed, byte
+  for byte, and that no block runs `docker kill`. It runs the command from
+  a script, with stubs of sudo and docker: the command signals only
+  Prometheus, and with a stopped container, no container or the PID of
+  another process, it signals nothing and exits with status 1. With the
+  same stubs and a stopped container, v3.4.2's command ends the script.
+
+### Documentation
+
+- README: the Features list, the Dashboards table and the dashboard list
+  say that Cluster Logs needs CloudWatch logs on. A new section,
+  [Reloading Prometheus by hand](README.md#reloading-prometheus-by-hand),
+  gives the command under Fixed, and the pinning note uses vNEXT.
+- `parallelcluster-setup/pcluster.yaml` pins vNEXT instead of v3.4.2.
+
+### Upgrade notes
+
+- **New clusters:** use `latest`, or pin `vNEXT` in both the Script URL and
+  Args, as `parallelcluster-setup/pcluster.yaml` does.
+- **Running clusters with CloudWatch logs off:** run the upgrade under Fixed
+  on the head node. It removes the Cluster Logs dashboard, and Grafana
+  deletes it within seconds. Links and bookmarks to it then open Grafana's
+  "Dashboard not found" page.
+- **Other head and login nodes, AWS PCS included:** the upgrade is
+  optional. Apart from what every run does, it changes nothing: nginx
+  reloads with a new self-signed certificate, which browsers ask you to
+  accept again, and Prometheus reloads. No container is recreated. Compute
+  nodes need nothing.
+- **Clusters with CloudWatch logs on in AWS GovCloud (US) or the China
+  Regions:** the ARN of the log group in the Cluster Logs dashboard now
+  names the Region's partition.
+- **Reloading Prometheus by hand:** use the new command under Fixed. It
+  prints a line, and exits with status 1 when it signals nothing.
+
 ## v3.4.2 — 2026-12-17
 
 Security fix. On head and login nodes, Grafana, Prometheus and

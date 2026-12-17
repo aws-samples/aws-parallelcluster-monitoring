@@ -164,6 +164,9 @@ class DocsTest(unittest.TestCase):
         self.assertEqual([block for block in blocks if ".State.Pid" in block], [RELOAD])
         self.assertEqual([block for block in blocks if "runtimeinfo" in block], [CHECK])
 
+    def test_the_changelog_gives_the_command_above_v342(self):
+        self.assertIn(RELOAD, fenced_blocks(changelog_parts()[0]))
+
     def test_no_docker_kill(self):
         # docker kill, with any signal, makes Docker treat the container as
         # stopped by hand: restart: unless-stopped then no longer starts it.

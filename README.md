@@ -24,7 +24,7 @@ cluster for rightsizing.
 - **Amazon RES desktop monitoring**: monitor Research and Engineering Studio VDI desktops (CPU, RAM, GPU) for rightsizing, on the same stack — opt-in, discovered by `res:EnvironmentName` tag
 - **Cost tracking**: estimated cost per hour, this month and projected, by component, queue, instance type and Spot vs On-Demand; idle cost, and per-user and per-account estimates
 - **Job mapping**: see which Slurm jobs run on which nodes
-- **Log search in Grafana**: CloudWatch Logs (slurmctld, slurmd, cluster daemons, bootstrap) browsable from a dashboard (ParallelCluster)
+- **Log search in Grafana**: CloudWatch Logs (slurmctld, slurmd, cluster daemons, bootstrap) browsable from a dashboard (ParallelCluster, with CloudWatch logs on)
 - **Works with `Imds.Secured=true`**: no IMDS workarounds needed
 
 ## Dashboards
@@ -44,7 +44,7 @@ cluster for rightsizing.
 | **Login Node List** | PCS | Login nodes table with click-through to node details |
 | **Cluster Costs** | Both | Estimated cost per hour, this month and projected, by component, queue, instance type and Spot vs On-Demand. Idle cost, and per-user and per-account estimates |
 | **Storage (FSx + EFS)** | Both | FSx Lustre throughput, IOPS, capacity, CPU/disk utilization; EFS throughput, IO limit, connections, storage |
-| **Cluster Logs** | ParallelCluster | Searchable CloudWatch Logs (slurmctld, slurmd, clustermgtd, computemgtd, cfn-init, cloud-init) with log-group picker and text filter |
+| **Cluster Logs** | ParallelCluster, with CloudWatch logs on | Searchable CloudWatch Logs (slurmctld, slurmd, clustermgtd, computemgtd, cfn-init, cloud-init) with log-group picker and text filter |
 
 
 ## Screenshots
@@ -58,7 +58,8 @@ the most-used dashboards.
 ### Dashboard list
 All dashboards available in Grafana. On PCS the **Login Node List** replaces
 **HeadNode Details**; GPU dashboards (List + Details) are available on both
-platforms.
+platforms. On ParallelCluster with CloudWatch logs off, there is no
+**Cluster Logs** dashboard.
 
 ![Dashboard list](docs/screenshots/dashboard-list.png)
 
@@ -147,7 +148,7 @@ Scheduling:
 > **Pinning a version.** Put the same release tag in the Script URL
 > (`…/aws-parallelcluster-monitoring/<tag>/post-install.sh`) and in `Args`,
 > as [parallelcluster-setup/pcluster.yaml](parallelcluster-setup/pcluster.yaml)
-> does with `v3.4.2`, so the script and the tree it installs come from one
+> does with `vNEXT`, so the script and the tree it installs come from one
 > release. Pin `v3.4.2` or later: earlier releases have the issues that the
 > `v3.4.2` and `v3.4.1` sections of [CHANGELOG.md](CHANGELOG.md) describe. On AWS PCS,
 > do the same in the
