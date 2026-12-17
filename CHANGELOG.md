@@ -1,6 +1,6 @@
 # Changelog
 
-## vNEXT — YYYY-MM-DD
+## v3.4.2 — 2026-12-17
 
 Security fix. On head and login nodes, Grafana, Prometheus and
 cloudwatch-exporter no longer restart about once an hour when the instance
@@ -75,12 +75,12 @@ need nothing.
 
     ```bash
     tmp="$(mktemp)" &&
-        curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-        sudo bash "${tmp}" vNEXT
+        curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.4.2/post-install.sh -o "${tmp}" &&
+        sudo bash "${tmp}" v3.4.2
     ```
 
     It recreates four containers, and `/grafana/` answers 502 for a few
-    seconds (see Upgrade notes). `latest` resolves to vNEXT once it is
+    seconds (see Upgrade notes). `latest` resolves to v3.4.2 once it is
     released.
   - **No manual fix.** Stopping the restarts alone would break the stack:
     the containers would keep credentials that expire about 6 hours later,
@@ -112,8 +112,8 @@ need nothing.
        an hour later or more, after the next rotation: it prints the same
        times.
   - **Clusters pinned to an older tag.** Earlier tags are not changed: the
-    fix is in vNEXT and later.
-    1. Move the pin to vNEXT, in the Script URL and in Args (on AWS PCS, in
+    fix is in v3.4.2 and later.
+    1. Move the pin to v3.4.2, in the Script URL and in Args (on AWS PCS, in
        the node lifecycle action or the user data), and run the upgrade
        above on the running head or login node.
     2. If the pin must stay, the exposure stays: let only trusted accounts
@@ -207,19 +207,19 @@ need nothing.
   trusts on head and login nodes. The architecture diagram shows Grafana's
   socket, two sections say that the installer reloads Prometheus, the
   Cognito section no longer says that Grafana's CloudWatch plugin reads
-  the credentials file, and the pinning note uses vNEXT and says to pin
-  vNEXT or later.
+  the credentials file, and the pinning note uses v3.4.2 and says to pin
+  v3.4.2 or later.
 - `docs/imds-secured-design.md` describes `credential_process` as the
   chosen design, why the config file is on persistent disk and why the
   credentials keep IMDS's expiry time, and adds a note for maintainers on
   the files that a container reads only when it starts.
 - `docs/cost-estimates.md`: the installer reloads Prometheus, with no
   scrape gap.
-- `parallelcluster-setup/pcluster.yaml` pins vNEXT instead of v3.4.1.
+- `parallelcluster-setup/pcluster.yaml` pins v3.4.2 instead of v3.4.1.
 
 ### Upgrade notes
 
-- **New clusters:** use `latest`, or pin `vNEXT` in both the Script URL and
+- **New clusters:** use `latest`, or pin `v3.4.2` in both the Script URL and
   Args, as in `parallelcluster-setup/pcluster.yaml`.
 - **Running clusters:** run the upgrade under Security on the
   ParallelCluster head node or the AWS PCS login node. It recreates the
