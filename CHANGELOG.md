@@ -245,8 +245,12 @@ need nothing.
   now, for example `sudo docker restart cloudwatch-exporter`. Dashboards
   still reload on their own. Prometheus reloads with
   `sudo kill -s HUP "$(sudo docker inspect -f '{{.State.Pid}}' prometheus)"`.
-  Don't use `docker kill -s HUP`: Docker then records the container as
-  stopped by hand and doesn't start it again at the next boot.
+  Run it only while the prometheus container is running: for a stopped
+  container, `docker inspect` prints `0` as the PID, and `kill -s HUP 0`
+  signals the process group that the command runs in instead of
+  Prometheus. Don't use `docker kill -s HUP`: Docker then records the
+  container as stopped by hand and doesn't start it again at the next
+  boot.
 - **The three containers read credentials through `credential_process`.**
   New files: `/etc/aws-parallelcluster-monitoring/aws/config`, and
   `/run/prometheus-ec2-creds/process.json`, `0640 root:monitoring-creds`.
@@ -276,6 +280,113 @@ need nothing.
   applies to ParallelCluster without native Slurm metrics.
 - **`refresh-ec2-credentials.sh` refuses an incomplete answer from IMDS.**
   It exits with status 1 and keeps the last good files.
+
+### Validation
+
+This release was validated live on 2026-12-16 and 2026-12-17 in us-east-1,
+on ParallelCluster 3.16.3, on three head nodes with `Imds.Secured: true`:
+- a new Amazon Linux 2023 cluster with this release installed at creation,
+  on the Slurm exporter path;
+- an Amazon Linux 2023 cluster created with v3.4.1, on native metrics
+  (`MetricsType=metrics/openmetrics`), and upgraded in place;
+- a RHEL 9.9 head node with SELinux enforcing and no compute node.
+
+The two Amazon Linux clusters ran Slurm 25.11.8, with a c6i.large head
+node, one static c6i.large compute node and CloudWatch logs on. On both,
+an account without sudo and outside the `docker` group watched the
+listening sockets by reading `/proc/net`, and bound nothing. These checks
+passed:
+- **The fresh install** finished without an error. Grafana listened on no
+  TCP port and served HTTP only on its socket, in a directory that only
+  root and uid 472 can write. The watching account could connect to the
+  socket, but couldn't write in its directory or read the credentials
+  files. nginx served `/grafana/` through the socket on the head node, to
+  the compute node and through SSM port forwarding. The Verify commands
+  under Security, run by the cluster's default user, printed what Security
+  describes.
+- **The upgrade from v3.4.1**, with the upgrade command under Security, run
+  by the cluster's default user on the running head node, finished without
+  an error. The new nginx proxied `/grafana/` to the socket before the old
+  Grafana stopped, and from then on nothing proxied to 127.0.0.1:3000 and
+  nothing listened there. `/grafana/` answered 502 for about 8 seconds,
+  until the new Grafana listened on its socket. Each port that was free
+  during the upgrade belonged to a container that it recreated: 80 and 443
+  for at most 0.29 s, 9090 for at most 1.16 s and 9106 for at most 0.62 s.
+  The upgrade ran twice, each time from v3.4.1.
+- **Credential rotations.** With nobody acting, the instance role's key
+  changed 8 times on the new cluster in 6 h 47 min of observation, and once
+  on the upgraded cluster after its upgrade. No port or socket of the stack
+  was free in these periods, and Docker logged no container stop, start or
+  restart. EC2 service discovery, Grafana's CloudWatch data source, the
+  Cluster Logs queries and cloudwatch-exporter worked afterwards. The fifth
+  Verify command, run again more than an hour later and after a rotation,
+  printed the same start times.
+- **The key's expiry.** The key that the three containers loaded when they
+  started expired about 6.5 hours after launch, with nothing restarted. In
+  the 30 minutes around the expiry, EC2 service discovery had no failure
+  and cloudwatch-exporter no scrape error. 15 minutes after it, Grafana's
+  CloudWatch data source and the 7 Cluster Logs queries succeeded. So each
+  of the three had loaded a new key from `process.json` without a restart.
+- **Dashboards and the admin password.** Signed in as admin through nginx
+  with a session cookie, all 13 dashboards rendered without an error. After
+  a new admin password was put in SSM Parameter Store,
+  `grafana-password-refresh.service` applied it: the new password signed
+  in, and the old one got 401.
+- **No regression.** On the upgraded cluster, the landing page, the
+  redirect from `http://`, Grafana's health and login pages, `/prometheus/`
+  and `/pushgateway/` (200 on the node and through SSM port forwarding, 403
+  from the compute node), `/slurmexporter/` (nginx's 404), the 13
+  dashboards, the data sources and the Prometheus targets gave the same
+  results before and after the upgrade. Only Grafana's listener, the four
+  recreated containers and the certificate changed. The new cluster's
+  client paths gave the same results.
+- **An installer re-run** on the new cluster: no port or socket of the
+  stack was free, Compose recreated nothing, Prometheus reloaded its
+  configuration without a restart, and the Slurm exporter wasn't
+  restarted.
+- **The reload by hand.** The Upgrade notes' command to reload Prometheus,
+  run by the cluster's default user, reloaded it without a restart, and
+  Docker started Prometheus again at the next boot.
+- **Reboots with the final code.** After a reboot of each head node, every
+  container came back, Prometheus included, and Grafana listened on its
+  socket again, in the directory that the tmpfiles.d entry creates at boot.
+  On the two Amazon Linux clusters, the three containers reached AWS within
+  about 3 minutes of boot.
+- **Both Slurm paths.** The installer took the Slurm exporter path on the
+  new cluster and native metrics on the upgraded one. Every Prometheus
+  target was up on both, except port 9400 on the compute nodes, which have
+  no GPU.
+- **SELinux.** The RHEL 9 image ships with SELinux disabled, so it was set
+  to enforcing, with a full relabel, before the install. `getenforce`
+  printed `Enforcing` before the install and after the last check. The
+  fresh install, which also installed Docker CE 29.10.2, finished without
+  an error. Grafana created its socket in its bind mount, and nginx reached
+  it: the health endpoint, the login page, an admin sign-in and 12
+  dashboards without an error. The thirteenth, Cluster Logs, fails on a
+  ParallelCluster cluster with CloudWatch logs off, as this one has. That
+  defect predates this release, which doesn't change it. The kernel logged
+  no SELinux denial for the stack from the install's start to the last
+  check, or after either of two reboots: the only denials were the image's
+  four at boot, from `systemd-modules-load`. No denial scan covers the
+  re-run with the final code, which finished without an error.
+
+Validation found one defect before the release. The installer reloaded
+Prometheus with `docker kill -s HUP`, which makes Docker record the
+container as stopped by hand, so Docker didn't start Prometheus again at
+the next boot. The installer now signals Prometheus's process (see
+Changed). These checks ran again with the final code: the upgrade from
+v3.4.1, installer re-runs on the new cluster and on the RHEL 9 node, the
+reload by hand, and the reboots. The other checks ran with the code before
+that fix, whose installer differs from the final one only in that reload.
+
+Not validated live: AWS PCS, whose login node takes the same installer
+code, files and credential path as a ParallelCluster head node; RHEL 10,
+Rocky Linux 10 and Ubuntu, so SELinux ran on RHEL 9 only and AppArmor not
+at all; Docker with SELinux labeling turned on, which the installer
+doesn't do; upgrades from releases before v3.4.1; a sign-in through Amazon
+Cognito; the Upgrade notes' example
+`sudo docker restart cloudwatch-exporter`; and GPU nodes and the compute
+node images, which this release doesn't change.
 
 ## v3.4.1 — 2026-12-15
 
