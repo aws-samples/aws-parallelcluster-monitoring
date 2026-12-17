@@ -578,6 +578,65 @@ add_res_scrape_job() {
 }
 
 # ---------------------------------------------------------------------------
+# Print the cluster's CloudWatch log group, from ParallelCluster's dna.json:
+#   pc_log_group_name /etc/chef/dna.json
+# ParallelCluster writes cluster.log_group_name and cluster.cw_logging_enabled
+# there. With Monitoring/Logs/CloudWatch/Enabled: false, it writes "NONE" and
+# "false", and the cluster has no log group. So the name is printed only when
+# the file parses as JSON, the name is a string other than NONE that matches
+# [A-Za-z0-9_./#-]{1,512}, the characters of a CloudWatch Logs group name, and
+# cw_logging_enabled isn't "false". A dna.json without cw_logging_enabled
+# counts as logs on. The character set also keeps |, & and \ out of the sed
+# replacements of configure_logs_dashboard. Otherwise nothing is printed.
+# Always returns 0.
+# ---------------------------------------------------------------------------
+pc_log_group_name() {
+    python3 -c 'import json, re, sys
+try:
+    c = json.load(open(sys.argv[1])).get("cluster", {})
+    n = c.get("log_group_name", "")
+    if (isinstance(n, str) and n != "NONE" and re.fullmatch(r"[A-Za-z0-9_./#-]{1,512}", n)
+            and str(c.get("cw_logging_enabled", "")).lower() != "false"):
+        print(n)
+except Exception:
+    pass' "$1" 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------------------
+# Wire the Cluster Logs dashboard to the cluster's log group, or remove it
+# when the cluster has none:
+#   configure_logs_dashboard <logs.json> /etc/chef/dna.json
+# Each Logs panel query names the log group, its ARN and the region. The ARN
+# is arn:<partition>:logs:<region>:<account>:log-group:<name>:*, with the
+# partition (aws, aws-us-gov, aws-cn) and the account taken from the ARN that
+# `aws sts get-caller-identity` returns, a call that needs no IAM permission.
+# Earlier releases always wrote the aws partition, which names no log group
+# in AWS GovCloud (US) or the China Regions. When pc_log_group_name
+# prints nothing, or STS gives no valid partition and account, the file is
+# removed. Grafana provisions the dashboards from files, with
+# disableDeletion: false (grafana/dashboards/dashboards.yml), so it deletes
+# the dashboard within seconds of the file's removal, without a restart. An
+# upgrade thus also removes a dashboard that an earlier release wired to NONE.
+# ---------------------------------------------------------------------------
+configure_logs_dashboard() {
+    local dash="$1" dna="$2" lg_name caller partition="" acct_id="" lg_arn
+    lg_name="$(pc_log_group_name "${dna}")"
+    caller="$(aws sts get-caller-identity --query Arn --output text 2>/dev/null)" || caller=""
+    IFS=: read -r _ partition _ _ acct_id _ <<<"${caller}"
+    if [[ -n "${lg_name}" && "${partition}" =~ ^aws(-[a-z]+)*$ && "${acct_id}" =~ ^[0-9]{12}$ ]]; then
+        lg_arn="arn:${partition}:logs:${PLATFORM_REGION}:${acct_id}:log-group:${lg_name}:*"
+        sed -i "s|__LOG_GROUP_NAME__|${lg_name}|g" "${dash}"
+        sed -i "s|__LOG_GROUP_ARN__|${lg_arn}|g"   "${dash}"
+        # Each Logs panel query names its region too.
+        sed -i "s/__AWS_REGION__/${PLATFORM_REGION}/g" "${dash}"
+        log "Cluster Logs dashboard wired to ${lg_name}"
+    else
+        log "WARN: could not resolve PC log group (logging disabled?); removing Logs dashboard"
+        rm -f "${dash}"
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # Print the size cap on Prometheus data (storage.tsdb.retention.size in
 # prometheus.yml). Prometheus deletes its oldest blocks once the data reaches
 # the cap, or once they are 15 days old. The first source that gives a value

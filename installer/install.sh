@@ -208,38 +208,12 @@ case "${PLATFORM_NODE_TYPE}" in
         rm -rf "${MONITORING_HOME}/grafana/dashboards/pcs" \
                "${MONITORING_HOME}/grafana/dashboards/pcluster"
 
-        # Cluster Logs dashboard (ParallelCluster only): substitute the
-        # CloudWatch log group name + ARN and the region so the Logs panels
-        # resolve.
-        # PC writes the cluster log group into /etc/chef/dna.json as
-        # cluster.log_group_name (it carries a creation-timestamp suffix,
-        # so it can't be hardcoded). The Grafana CloudWatch logs query
-        # requires the log group ARN, which we derive from name + region +
-        # account id (from STS). If logging is disabled or the file is
-        # absent, drop the Logs dashboard so it doesn't ship broken.
+        # Cluster Logs dashboard (ParallelCluster only): wired to the
+        # cluster's CloudWatch log group, or removed when the cluster has
+        # none (configure_logs_dashboard in common.sh).
         logs_dash="${MONITORING_HOME}/grafana/dashboards/logs.json"
         if [[ "${PLATFORM}" == "parallelcluster" && -f "${logs_dash}" ]]; then
-            lg_name=""
-            if [[ -r /etc/chef/dna.json ]]; then
-                lg_name=$(python3 -c 'import json,sys
-try:
-    d=json.load(open("/etc/chef/dna.json"))
-    print(d.get("cluster",{}).get("log_group_name",""))
-except Exception:
-    pass' 2>/dev/null || echo "")
-            fi
-            acct_id=$(aws sts get-caller-identity --query Account --output text 2>/dev/null || echo "")
-            if [[ -n "${lg_name}" && -n "${acct_id}" ]]; then
-                lg_arn="arn:aws:logs:${PLATFORM_REGION}:${acct_id}:log-group:${lg_name}:*"
-                sed -i "s|__LOG_GROUP_NAME__|${lg_name}|g" "${logs_dash}"
-                sed -i "s|__LOG_GROUP_ARN__|${lg_arn}|g"   "${logs_dash}"
-                # Each Logs panel query names its region too.
-                sed -i "s/__AWS_REGION__/${PLATFORM_REGION}/g" "${logs_dash}"
-                log "Cluster Logs dashboard wired to ${lg_name}"
-            else
-                log "WARN: could not resolve PC log group (logging disabled?); removing Logs dashboard"
-                rm -f "${logs_dash}"
-            fi
+            configure_logs_dashboard "${logs_dash}" /etc/chef/dna.json
         fi
 
         # Self-signed TLS cert for nginx.
