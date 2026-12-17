@@ -148,7 +148,7 @@ Scheduling:
 > **Pinning a version.** Put the same release tag in the Script URL
 > (`…/aws-parallelcluster-monitoring/<tag>/post-install.sh`) and in `Args`,
 > as [parallelcluster-setup/pcluster.yaml](parallelcluster-setup/pcluster.yaml)
-> does with `vNEXT`, so the script and the tree it installs come from one
+> does with `v3.4.3`, so the script and the tree it installs come from one
 > release. Pin `v3.4.2` or later: earlier releases have the issues that the
 > `v3.4.2` and `v3.4.1` sections of [CHANGELOG.md](CHANGELOG.md) describe. On AWS PCS,
 > do the same in the

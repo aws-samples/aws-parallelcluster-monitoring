@@ -1,6 +1,6 @@
 # Changelog
 
-## vNEXT — YYYY-MM-DD
+## v3.4.3 — 2026-12-17
 
 Bug fixes. On ParallelCluster clusters with CloudWatch logs off, the
 installer now leaves out the Cluster Logs dashboard, whose 7 panels failed
@@ -52,13 +52,13 @@ Compute nodes need nothing.
 
     ```bash
     tmp="$(mktemp)" &&
-        curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-        sudo bash "${tmp}" vNEXT
+        curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.4.3/post-install.sh -o "${tmp}" &&
+        sudo bash "${tmp}" v3.4.3
     ```
 
     As on every run, nginx reloads with a new self-signed certificate, and
     Prometheus reloads. From v3.4.2, no container is recreated. From v3.4.1
-    or earlier, see Upgrade notes. `latest` resolves to vNEXT once it is
+    or earlier, see Upgrade notes. `latest` resolves to v3.4.3 once it is
     released.
   - **Check**, on the head node:
 
@@ -139,12 +139,12 @@ Compute nodes need nothing.
 - README: the Features list, the Dashboards table and the dashboard list
   say that Cluster Logs needs CloudWatch logs on. A new section,
   [Reloading Prometheus by hand](README.md#reloading-prometheus-by-hand),
-  gives the command under Fixed, and the pinning note uses vNEXT.
-- `parallelcluster-setup/pcluster.yaml` pins vNEXT instead of v3.4.2.
+  gives the command under Fixed, and the pinning note uses v3.4.3.
+- `parallelcluster-setup/pcluster.yaml` pins v3.4.3 instead of v3.4.2.
 
 ### Upgrade notes
 
-- **New clusters:** use `latest`, or pin `vNEXT` in both the Script URL and
+- **New clusters:** use `latest`, or pin `v3.4.3` in both the Script URL and
   Args, as `parallelcluster-setup/pcluster.yaml` does.
 - **Running clusters with CloudWatch logs off:** run the upgrade under Fixed
   on the head node. It removes the Cluster Logs dashboard, and Grafana
@@ -181,7 +181,7 @@ a c6i.large head node, `Imds.Secured: true` and no compute node:
   creation, then v3.4.2's upgrade command, then this release's.
 
 The commands under Fixed ran as printed, by the cluster's default user,
-with the branch under test in place of vNEXT in the upgrade command. These
+with the branch under test in place of v3.4.3 in the upgrade command. These
 checks passed:
 - **The issue, on v3.4.2,** as described under Fixed: the Check command
   printed `[monitoring-install] Cluster Logs dashboard wired to NONE`, each
