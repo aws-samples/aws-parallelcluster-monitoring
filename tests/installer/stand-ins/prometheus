@@ -1,0 +1,18 @@
+#!/bin/bash
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Stand-in for the main process of the prometheus container, in the
+# installer harness. The docker stub starts it when "compose up" starts the
+# head stack, and prints its PID for
+# "docker inspect -f {{.State.Pid}} prometheus". It is a script named
+# prometheus, so /proc/<pid>/comm says prometheus, which the installer checks
+# before it sends SIGHUP. Each SIGHUP adds a line to /w/state/prometheus-hups;
+# the curl stub derives lastConfigTime from the number of lines, as
+# Prometheus sets it at each successful reload. It calls /usr/bin/sleep, not
+# the stub sleep.
+S=/w/state
+trap 'echo hup >> "${S}/prometheus-hups"' HUP
+echo "$$" > "${S}/prometheus.pid"
+while :; do /usr/bin/sleep 0.1; done

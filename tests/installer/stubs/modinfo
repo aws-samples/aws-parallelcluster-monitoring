@@ -1,0 +1,12 @@
+#!/bin/bash
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Stub modinfo of the installer harness. A container runs the host's kernel
+# and has no modules of its own, so installer/os/rhel10.sh's check for the
+# running kernel's netfilter modules can't be answered here. Report the
+# module as present, so that rhel10.sh skips the kernel-modules-extra
+# install. Records "modinfo <args>" in /w/state/modinfo-calls.
+echo "modinfo $*" >> /w/state/modinfo-calls
+exit 0

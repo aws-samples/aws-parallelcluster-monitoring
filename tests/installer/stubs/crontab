@@ -1,0 +1,20 @@
+#!/bin/bash
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Stub crontab of the installer harness.
+#   crontab -   appends stdin to /w/state/crontab-input and keeps it as the
+#               current crontab (/w/state/crontab). Like the real command,
+#               it replaces the current crontab only after it read all of
+#               stdin, so "crontab -l | ... | crontab -" sees the old one.
+#   crontab -l  prints the current crontab, or exits 1 when there is none
+case "${1:-}" in
+    -l) [[ -f /w/state/crontab ]] || exit 1
+        cat /w/state/crontab ;;
+    -)  t="$(mktemp /w/state/crontab.XXXXXX)"
+        cat > "${t}"
+        cat "${t}" >> /w/state/crontab-input
+        mv -f "${t}" /w/state/crontab ;;
+esac
+exit 0

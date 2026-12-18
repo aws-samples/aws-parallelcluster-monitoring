@@ -1,0 +1,9 @@
+#!/bin/bash
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Stub sleep of the installer harness: records "sleep <args>" in
+# /w/state/sleep-calls and returns at once, so that retry loops don't wait.
+echo "sleep $*" >> /w/state/sleep-calls
+exit 0

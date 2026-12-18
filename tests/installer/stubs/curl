@@ -1,0 +1,211 @@
+#!/bin/bash
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Stub curl of the installer harness. It stands in for GitHub, IMDS and the
+# services of the stack on 127.0.0.1. Every call is recorded in
+# /w/state/curl-calls as
+#   curl <METHOD> <URL> rc=<exit status>
+#
+# Switches (files in /w/state):
+#   offline-network        every URL that isn't http(s)://127.0.0.1 or IMDS
+#                          exits 7, as on a host without a route out. Checked
+#                          before every answer below.
+#   latest-down            https://github.com/*/releases/latest exits 7
+#   native-metrics         slurmctld serves its own metrics on port 6820
+#   rotated-credentials    IMDS gives the role's second key
+#   imds-credentials-down  IMDS doesn't answer for the role's credentials
+#
+# Answers:
+#   https://api.github.com/*       exit 7: the harness never offers the
+#                                  rate-limited REST API
+#   https://github.com/<slug>/releases/latest
+#                                  302 to .../releases/tag/localtest;
+#                                  -w '%{redirect_url}' prints that URL
+#   .../archive/refs/tags/localtest.tar.gz
+#                                  the tree under test (/w/tree.tar.gz)
+#   .../archive/refs/heads/*       404
+#   the URL in /w/state/compose-url
+#                                  the Compose binary that installer/common.sh
+#                                  pins, from /cache
+#   the URL in /w/state/slurm-exporter-url
+#                                  the Slurm exporter tarball that
+#                                  installer/common.sh pins, from /cache
+#   Docker's and NVIDIA's repositories, any other Compose download
+#                                  the real curl
+#   IMDS                           a token, the role localtest-role and its
+#                                  credentials (the key ASIAKEYONE, or
+#                                  ASIAKEYTWO with rotated-credentials), the
+#                                  instance type and ID, the Region, and the
+#                                  instance tags of the role in
+#                                  /w/state/role: pcs-login has the launch
+#                                  template's tags, pcs-compute and pcs-gpu
+#                                  the aws:pcs:* tags, the other roles none
+#   https://127.0.0.1/             the landing page of the installed tree,
+#                                  as nginx serves it
+#   http://127.0.0.1:9090/-/ready  "Prometheus Server is Ready."
+#   http://127.0.0.1:9090/api/v1/status/runtimeinfo
+#                                  a body in Prometheus's form, whose
+#                                  lastConfigTime moves on by one second for
+#                                  each SIGHUP that the stand-in of the
+#                                  prometheus container got
+#   http://127.0.0.1:9090/api/v1/rules
+#                                  a rules answer with the group cluster_cost
+#   http://127.0.0.1:6820/metrics/jobs
+#                                  with native-metrics, a slurm_jobs series;
+#                                  else exit 7 (nothing listens there)
+#   -X DELETE http://127.0.0.1:9091/metrics/job/cost
+#                                  exit 0
+#   anything else                  404 (exit 22, as curl -f does)
+#
+# -o FILE receives the body. -w FORMAT is printed after it, with
+# %{http_code}, %{redirect_url} and %{url_effective} expanded. Like curl, the
+# stub prints no error message with -s, unless -S is given too.
+set -u
+S=/w/state
+orig=("$@")
+out="" url="" method=GET wfmt="" silent=0 show_error=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -o|--output)    out="${2:-}"; shift 2 ;;
+        -X|--request)   method="${2:-}"; shift 2 ;;
+        -w|--write-out) wfmt="${2:-}"; shift 2 ;;
+        -m|--max-time)  shift 2 ;;
+        -H|--header|-d|--data|--data-binary|--connect-timeout) shift 2 ;;
+        --silent)       silent=1; shift ;;
+        --show-error)   show_error=1; shift ;;
+        http://*|https://*) url="$1"; shift ;;
+        --*)            shift ;;
+        -*)
+            # Short options in one word, such as -fsSL.
+            [[ "$1" == *s* ]] && silent=1
+            [[ "$1" == *S* ]] && show_error=1
+            shift ;;
+        *) shift ;;
+    esac
+done
+# shellcheck disable=SC2329  # the EXIT trap calls it
+record() { echo "curl ${method} ${url} rc=$?" >> "${S}/curl-calls"; }
+trap record EXIT
+
+code=200 redirect=""
+write_out() { # the -w output, after the body
+    [[ -n "${wfmt}" ]] || return 0
+    local w="${wfmt}"
+    w="${w//%\{http_code\}/${code}}"
+    w="${w//%\{redirect_url\}/${redirect}}"
+    w="${w//%\{url_effective\}/${url}}"
+    printf '%b' "${w}"
+}
+error() { # error <message>: curl's error message, unless -s without -S
+    if [[ "${silent}" == 0 || "${show_error}" == 1 ]]; then echo "curl: $*" >&2; fi
+}
+# Like curl, exit 23 when the output file can't be written.
+emit() { if [[ -n "${out}" ]]; then cat > "${out}" || exit 23; else cat; fi; }
+not_found() {
+    code=404
+    error "(22) The requested URL returned error: 404 (stub: ${url})"
+    write_out
+    exit 22
+}
+no_route() {
+    local host="${url#*://}"
+    host="${host%%/*}"
+    code=000
+    error "(7) Failed to connect to ${host} port 443 after 0 ms: Couldn't connect to server (stub)"
+    write_out
+    exit 7
+}
+real_curl() { /usr/bin/curl "${orig[@]}"; exit $?; }
+
+case "${url}" in
+    http://127.0.0.1[:/]*|https://127.0.0.1[:/]*|http://169.254.169.254/*) ;;
+    *) [[ -f "${S}/offline-network" ]] && no_route ;;
+esac
+
+role="$(cat "${S}/role" 2>/dev/null || echo pc-compute)"
+compose_url="$(cat "${S}/compose-url" 2>/dev/null)" || compose_url=""
+slurm_exporter_url="$(cat "${S}/slurm-exporter-url" 2>/dev/null)" || slurm_exporter_url=""
+imds=http://169.254.169.254/latest
+case "${url}" in
+    "")
+        not_found ;;
+    https://api.github.com/*)
+        no_route ;;
+    https://github.com/*/releases/latest)
+        [[ -f "${S}/latest-down" ]] && no_route
+        slug="${url#https://github.com/}"
+        slug="${slug%/releases/latest}"
+        code=302 redirect="https://github.com/${slug}/releases/tag/localtest"
+        : | emit ;;
+    https://github.com/*/archive/refs/tags/localtest.tar.gz)
+        emit < /w/tree.tar.gz ;;
+    https://github.com/*/archive/refs/heads/*)
+        not_found ;;
+    "${compose_url}")
+        emit < /cache/docker-compose-linux-x86_64 ;;
+    "${slurm_exporter_url}")
+        emit < /cache/prometheus-slurm-exporter_linux_amd64.tar.gz ;;
+    https://download.docker.com/*|https://nvidia.github.io/*|https://github.com/docker/compose/releases/download/*)
+        real_curl ;;
+    "${imds}/api/token")
+        printf 'stub-imds-token' | emit ;;
+    "${imds}/meta-data/iam/security-credentials/")
+        printf 'localtest-role' | emit ;;
+    "${imds}/meta-data/iam/security-credentials/localtest-role")
+        [[ -f "${S}/imds-credentials-down" ]] && no_route
+        key=ASIAKEYONE
+        [[ -f "${S}/rotated-credentials" ]] && key=ASIAKEYTWO
+        printf '{"Code":"Success","AccessKeyId":"%s","SecretAccessKey":"stub-secret-of-%s","Token":"stub-token-of-%s","Expiration":"2030-01-01T00:00:00Z"}' \
+            "${key}" "${key}" "${key}" | emit ;;
+    "${imds}/meta-data/instance-type")
+        printf 'c5.xlarge' | emit ;;
+    "${imds}/meta-data/instance-id")
+        printf 'i-0123456789abcdef0' | emit ;;
+    "${imds}/meta-data/placement/region")
+        printf 'us-east-1' | emit ;;
+    # PCS tags. Login nodes are launched outside PCS and carry the
+    # monitoring-role and pcs-cluster-id tags from the launch template;
+    # compute nodes carry the aws:pcs:* tags that PCS sets.
+    "${imds}/meta-data/tags/instance")
+        case "${role}" in
+            pcs-login) printf 'Name\nmonitoring-role\npcs-cluster-id' | emit ;;
+            pcs-*)     printf 'aws:pcs:cluster-id\naws:pcs:compute-node-group-id' | emit ;;
+            *)         not_found ;;
+        esac ;;
+    "${imds}/meta-data/tags/instance/pcs-cluster-id")
+        [[ "${role}" == pcs-login ]] || not_found
+        printf 'pcs_localtest0001' | emit ;;
+    "${imds}/meta-data/tags/instance/monitoring-role")
+        [[ "${role}" == pcs-login ]] || not_found
+        printf 'login' | emit ;;
+    "${imds}/meta-data/tags/instance/aws:pcs:cluster-id")
+        [[ "${role}" == pcs-compute || "${role}" == pcs-gpu ]] || not_found
+        printf 'pcs_localtest0001' | emit ;;
+    "${imds}/meta-data/tags/instance/aws:pcs:compute-node-group-id")
+        [[ "${role}" == pcs-compute || "${role}" == pcs-gpu ]] || not_found
+        printf 'pcs_ng_localtest01' | emit ;;
+    # No daemon runs the nginx container, so serve the page it would serve.
+    https://127.0.0.1/)
+        emit < /opt/aws-parallelcluster-monitoring/www/index.html ;;
+    # Nor the prometheus container: answer as it would.
+    http://127.0.0.1:9090/-/ready)
+        printf 'Prometheus Server is Ready.\n' | emit ;;
+    http://127.0.0.1:9090/api/v1/status/runtimeinfo)
+        hups="$(wc -l < "${S}/prometheus-hups" 2>/dev/null)" || hups=0
+        printf '{"status":"success","data":{"startTime":"2026-01-01T00:00:00.123456789Z","CWD":"/prometheus","hostname":"localtest","serverTime":"2026-01-01T01:00:00.5Z","reloadConfigSuccess":true,"lastConfigTime":"%s","corruptionCount":0,"goroutineCount":90,"GOMAXPROCS":2,"GOMEMLIMIT":3700000000,"GOGC":"75","GODEBUG":"","storageRetention":"15d or 12800MiB"}}\n' \
+            "$(date -u -d "@$((1767225600 + hups))" +%FT%TZ)" | emit ;;
+    http://127.0.0.1:6820/metrics/jobs)
+        [[ -f "${S}/native-metrics" ]] || no_route
+        printf '# HELP slurm_jobs Total number of jobs\n# TYPE slurm_jobs gauge\nslurm_jobs 3\n' | emit ;;
+    http://127.0.0.1:9090/api/v1/rules)
+        printf '%s' '{"status":"success","data":{"groups":[{"name":"cluster_cost"}]}}' | emit ;;
+    http://127.0.0.1:9091/metrics/job/cost)
+        [[ "${method}" == DELETE ]] || not_found
+        : | emit ;;
+    *)
+        not_found ;;
+esac
+write_out
+exit 0

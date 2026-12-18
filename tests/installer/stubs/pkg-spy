@@ -1,0 +1,21 @@
+#!/bin/bash
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Package-manager spy of the installer harness. inside.sh links it as dnf,
+# yum and apt-get, for the ones that the image has. It records the call in
+# /w/state/pkg-calls, then runs the real command. With the switch
+# /w/state/offline-network it fails after recording the call, as a package
+# manager does when it can't reach its repositories.
+name="${0##*/}"
+echo "${name} $*" >> /w/state/pkg-calls
+if [[ -f /w/state/offline-network ]]; then
+    echo "${name}: cannot reach the package repositories (stub: offline-network)" >&2
+    exit 1
+fi
+for d in /usr/sbin /usr/bin /sbin /bin; do
+    [[ -x "${d}/${name}" ]] && exec "${d}/${name}" "$@"
+done
+echo "pkg-spy: ${name}: command not found" >&2
+exit 127

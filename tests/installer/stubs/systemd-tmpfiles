@@ -1,0 +1,28 @@
+#!/bin/bash
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Stub systemd-tmpfiles of the installer harness (the containers have no
+# systemd). Records "systemd-tmpfiles <args>" in /w/state/tmpfiles-calls.
+#   --create FILE...  for every "d <path> <mode> <user> <group> <age>" line
+#                     of each file, creates the directory with that mode,
+#                     owner and group, and corrects them on one that exists,
+#                     as systemd-tmpfiles does. Any other line type fails:
+#                     the stub doesn't know it.
+#   anything else     exit 1
+echo "systemd-tmpfiles $*" >> /w/state/tmpfiles-calls
+[[ "${1:-}" == --create ]] || { echo "stub systemd-tmpfiles: only --create is supported" >&2; exit 1; }
+shift
+[[ $# -gt 0 ]] || { echo "stub systemd-tmpfiles: --create needs a file" >&2; exit 1; }
+for conf in "$@"; do
+    [[ -r "${conf}" ]] || { echo "stub systemd-tmpfiles: ${conf}: not readable" >&2; exit 1; }
+    while read -r kind path mode user group _; do
+        case "${kind}" in
+            ''|'#'*) continue ;;
+            d) /usr/bin/install -d -m "${mode}" -o "${user}" -g "${group}" "${path}" || exit 1 ;;
+            *) echo "stub systemd-tmpfiles: ${conf}: unknown line type '${kind}'" >&2; exit 1 ;;
+        esac
+    done < "${conf}"
+done
+exit 0

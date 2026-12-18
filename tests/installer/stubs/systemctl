@@ -1,0 +1,48 @@
+#!/bin/bash
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Stub systemctl of the installer harness (the containers have no systemd).
+# Records "systemctl <args>" in /w/state/systemctl-calls, and keeps the units
+# that a call started in /w/state/active-units and the ones that it enabled
+# in /w/state/enabled-units (names without ".service"):
+#   start, restart, enable --now   the units become active (enable: enabled)
+#   stop, disable --now            the units stop being active (disable: enabled)
+#   is-active [--quiet] UNIT...    0 when every unit is active, else 3
+#   is-enabled [--quiet] UNIT...   0 when every unit is enabled, else 1
+#   show ...                       prints nothing (no such unit)
+#   anything else                  exit 0
+# When slurm-snapshot.timer becomes active, the stub writes an empty
+# /var/lib/aws-parallelcluster-monitoring/slurm-snapshot/snapshot.json, in
+# place of the timer's first run, which the installer waits for.
+S=/w/state
+echo "systemctl $*" >> "${S}/systemctl-calls"
+verb="" now=0 units=()
+for a in "$@"; do
+    case "${a}" in
+        --now) now=1 ;;
+        -*) ;;
+        *) if [[ -z "${verb}" ]]; then verb="${a}"; else units+=("${a%.service}"); fi ;;
+    esac
+done
+touch "${S}/active-units" "${S}/enabled-units"
+add() { grep -qxF -- "$2" "${S}/$1" || echo "$2" >> "${S}/$1"; }
+drop() { grep -vxF -- "$2" "${S}/$1" > "${S}/$1.new" || true; mv -f "${S}/$1.new" "${S}/$1"; }
+has() { grep -qxF -- "$2" "${S}/$1"; }
+activate() {
+    add active-units "$1"
+    if [[ "$1" == slurm-snapshot.timer ]]; then
+        mkdir -p /var/lib/aws-parallelcluster-monitoring/slurm-snapshot
+        : > /var/lib/aws-parallelcluster-monitoring/slurm-snapshot/snapshot.json
+    fi
+}
+case "${verb}" in
+    start|restart) for u in "${units[@]}"; do activate "${u}"; done ;;
+    enable) for u in "${units[@]}"; do add enabled-units "${u}"; [[ "${now}" == 1 ]] && activate "${u}"; done ;;
+    stop) for u in "${units[@]}"; do drop active-units "${u}"; done ;;
+    disable) for u in "${units[@]}"; do drop enabled-units "${u}"; [[ "${now}" == 1 ]] && drop active-units "${u}"; done ;;
+    is-active) for u in "${units[@]}"; do has active-units "${u}" || exit 3; done ;;
+    is-enabled) for u in "${units[@]}"; do has enabled-units "${u}" || exit 1; done ;;
+esac
+exit 0

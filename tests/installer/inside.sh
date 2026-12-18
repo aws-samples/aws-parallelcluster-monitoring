@@ -1,0 +1,1602 @@
+#!/bin/bash
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Runs inside the container that run.sh starts. It sets the node up as the
+# role says, runs the scenario, and prints one "PASS|FAIL [group] <check>"
+# line per check, plus "# info: ..." lines. Exit status: 0 when every check
+# passes, 1 otherwise, 2 on a setup error ("SETUP-ERROR ...").
+#
+# ROLE and SCENARIO come from run.sh. /t is tests/installer (read-only),
+# /cache holds the Compose binary and the Slurm exporter tarball that the
+# installer downloads (read-only), and /w is the run's work directory:
+#   tree.tar.gz    the tree under test. The curl stub serves it as the
+#                  tarball of the tag localtest, which releases/latest
+#                  redirects to.
+#   state/         the stubs' switches and call records (see stubs/*)
+#   <label>.out, <label>.err, <label>-install.log
+#                  what each run of post-install.sh or install.sh printed,
+#                  and its install log
+#   rendered/      the prometheus.yml that the installer rendered, saved
+#                  after an install, next to the tree's rules: run.sh runs
+#                  promtool on each
+#
+# Roles:
+#   pc-head, pc-compute, pc-gpu
+#       AWS ParallelCluster. /etc/parallelcluster/cfnconfig names the node
+#       type (HeadNode, ComputeFleet), the cluster localtest and the user,
+#       and /etc/chef/dna.json the cluster's log group. No instance tags.
+#       pc-gpu has /dev/nvidia0.
+#   pcs-login, pcs-compute, pcs-gpu
+#       AWS PCS with a launch template. The identity comes from the instance
+#       tags in IMDS: pcs-cluster-id and monitoring-role=login on the login
+#       node, the aws:pcs:* tags on compute nodes. pcs-gpu has /dev/nvidia0.
+#   pcsla-login, pcsla-compute
+#       AWS PCS in standard configuration. post-install.sh runs as a node
+#       lifecycle action: PCS_CLUSTER_ID and PCS_COMPUTE_NODE_GROUP_ID in the
+#       environment, no instance tags, and on pcsla-login the documented
+#       '--role login' first in the arguments.
+#   res-desktop
+#       An Amazon RES desktop: no instance tags, and RES_ENVIRONMENT_NAME=res-a
+#       in the environment.
+#
+# After every install on a head or login role, the role's checks include how
+# the installer starts and reloads the stack (stack_checks): nginx starts
+# before the rest, nginx and Prometheus reload without a restart, no
+# container is restarted, killed, stopped or removed, and the node has
+# Grafana's socket directory, the containers' AWS configuration and
+# credentials, and the Slurm snapshot. Neither the Cognito client secret nor
+# the Grafana admin password may be in any output.
+#
+# Scenarios. "Pre-baked runtime" (state/fake-runtime): the docker stub
+# answers as Docker and the Compose plugin do on an AMI that has them, so the
+# installer skips the OS bootstrap, and the run needs no network.
+#   default              Any role. First boot with the real OS bootstrap
+#                        (dnf, yum or apt-get, Docker, the Compose plugin, and
+#                        the NVIDIA Container Toolkit on the gpu roles), then
+#                        a post-install.sh re-run through the fast path.
+#                        Needs the network.
+#   prebaked             Any role but the gpu ones. Pre-baked runtime. A first
+#                        boot and a post-install.sh re-run, both through the
+#                        fast path: the role's checks after each, and no
+#                        package-manager call. On the re-run of pcsla-compute
+#                        the role comes from the identity that the first run
+#                        saved.
+#   res-twice            pc-head, pcs-login, pcsla-login. Pre-baked runtime.
+#                        A first boot without RES, then install.sh re-runs
+#                        with RES_ENVIRONMENT_NAME=res-a, =res-b and without
+#                        it, then a post-install.sh re-run with res-b. After
+#                        each run: the number of res_instances jobs and the
+#                        name they filter on. The run without the variable
+#                        keeps the job on ParallelCluster, where
+#                        prometheus.yml is edited in place, and drops it on
+#                        PCS, where every run starts again from
+#                        prometheus-pcs.yml.
+#   latest-redirect      Any role. Pre-baked runtime. post-install.sh latest
+#                        resolves the tag from the releases/latest redirect
+#                        and installs it, with no REST API or branch request.
+#   latest-unresolvable  Any role. As latest-redirect, with state/latest-down:
+#                        the install fails with the lookup error after 3
+#                        attempts, requests no tarball and leaves /opt alone.
+#                        Then the same with --compute-failure=continue: kept
+#                        (rc 0, WARN line) on pc-compute, whose cfnconfig names
+#                        the node; fatal elsewhere.
+#   fail-late            Any role but the gpu ones. Pre-baked runtime, with
+#                        state/fail-compose-up: the installer fails after it
+#                        identified the node. Without --compute-failure=continue
+#                        the exit status is non-zero. With it, compute roles
+#                        exit 0 (role from the node-type file) with the banner,
+#                        the log tail, the WARN line and a logger call, and
+#                        the head and login roles and res-desktop exit
+#                        non-zero with the 'compute nodes only' line.
+#                        A kept failure writes the failure record
+#                        (/var/lib/prometheus/node-exporter/monitoring_install.prom,
+#                        component node-exporter: the stub runs no container),
+#                        and a re-run without the stub switch succeeds and
+#                        deletes it.
+#   fail-early           pc-compute, pcs-compute, pcsla-compute, pc-head,
+#                        res-desktop. Pre-baked runtime, ref nosuchref
+#                        (tarball 404): the failure comes before the
+#                        installer runs. pc-compute with the option exits 0
+#                        (role from cfnconfig, component download); every
+#                        other role stays non-zero.
+#   fail-dcgm            pc-gpu. Pre-baked runtime, the default GPU path (the
+#                        real NVIDIA toolkit install, so it needs the network),
+#                        with state/fail-dcgm-start: Compose fails because
+#                        dcgm-exporter can't start, while node-exporter runs.
+#                        Fatal without the option; with it, kept, and the
+#                        record names dcgm-exporter only; a re-run without
+#                        the switch deletes the record.
+#   opts                 pc-compute (on al2 it runs under bash 4.2).
+#                        Pre-baked runtime. Argument parsing: no arguments, an
+#                        empty ref, a third positional (WARN), options before
+#                        the ref, --role in every position, and unknown
+#                        options and sizes (exit 2, nothing fetched).
+#   retention            pc-head, pcs-login, pcsla-login. Pre-baked runtime.
+#                        The size cap on Prometheus data: the first boot
+#                        renders the default (a quarter of /var/lib/docker's
+#                        file system, in MiB); PROMETHEUS_RETENTION_SIZE=20GB
+#                        on an install.sh re-run renders 20GB and saves it; a
+#                        re-run without it and a post-install.sh re-run keep
+#                        20GB; --prometheus-retention-size=16GB renders 16GB;
+#                        20G in install.sh's environment fails before compose
+#                        up; 20G on a post-install.sh run (option or
+#                        environment) exits 2 before any download, and the
+#                        installed tree, /usr/local/bin and the rendered files
+#                        stay as they were; removing prometheus.env and
+#                        re-running restores the default.
+#   logs                 pc-head. Pre-baked runtime. The Cluster Logs
+#                        dashboard, in four installs: in the aws-us-gov
+#                        partition (its 7 Logs panels name the log group's ARN
+#                        in that partition, and none names the aws
+#                        partition); with CloudWatch logs off (NONE and
+#                        "false" in dna.json: the dashboard is not installed);
+#                        with logs on in the aws partition; and with STS down
+#                        (not installed).
+#   credentials          pc-head, pcs-login, pcsla-login. Pre-baked runtime.
+#                        The containers' AWS credentials. After the boot,
+#                        process.json holds the role's key. After the key
+#                        rotates, refresh-ec2-credentials.sh writes the new
+#                        key and calls neither docker nor systemctl. With
+#                        IMDS down, it fails and leaves the file as it was.
+#   slurm-metrics        pc-head. Pre-baked runtime. The Slurm metrics source:
+#                        the Slurm exporter at the first boot; an install.sh
+#                        re-run that doesn't restart it; native metrics once
+#                        slurmctld serves them (state/native-metrics: five
+#                        slurm_openmetrics jobs, and the exporter's unit and
+#                        binary are removed); and the exporter again once it
+#                        no longer does.
+#
+# --offline and the AMI bake marker. bake, offline-boot and baked-default
+# run the AMI build component
+# (parallelcluster-setup/build-custom-ami-component.sh) as EC2 Image Builder
+# does, with the real OS install (and the NVIDIA toolkit on pc-gpu), so they
+# need the network, like default. The other offline-* scenarios stage the
+# baked state without the network (stage_bake: the tree in /opt and the
+# marker in the format that bake checks), with the pre-baked runtime. Every
+# offline boot runs with state/offline-network: curl to anything but
+# 127.0.0.1 and IMDS, dnf, yum, apt-get and compose pull all fail and are
+# recorded.
+#   bake                 pc-compute, pc-gpu. A bake whose image pre-pull fails
+#                        (state/fail-compose-pull) fails and leaves no marker;
+#                        then a bake with latest writes .ami-bake, mode 0644,
+#                        with the resolved tag, as the last line before
+#                        'Custom AMI pre-installation complete'.
+#   offline-boot         pc-compute, pc-gpu. A bake (MONITORING_REF=localtest),
+#                        then post-install.sh --offline and localtest --offline:
+#                        rc 0, no curl or package-manager call, no pull,
+#                        compose up -d --pull never; on pc-gpu, nvidia-ctk
+#                        runtime configure and a Docker restart. Compose
+#                        accepts that command line.
+#   baked-default        pc-compute, pc-gpu. A bake, then post-install.sh
+#                        localtest without --offline: it downloads the tree,
+#                        removes the marker, runs the compose command without
+#                        --pull and, on pc-gpu, the toolkit's package-manager
+#                        install. A later --offline run finds no marker.
+#   offline-no-marker    pc-compute. --offline with no tree, with a tree from a
+#                        default run (no marker) and with a marker but no
+#                        installer: each fails before any download, naming
+#                        the missing file.
+#   offline-latest       pc-compute. Staged bake. 'latest --offline' and
+#                        '--offline latest' fail with the latest message.
+#   offline-mismatch     pc-compute. Staged bake. 'v9.9 --offline' fails with
+#                        the version message.
+#   offline-head         pc-head. Staged bake. --offline fails in the installer
+#                        with 'compute nodes only', also with
+#                        --compute-failure=continue.
+#   offline-runtime-down pc-compute. Staged bake, state/runtime-down. --offline
+#                        fails before the OS bootstrap: no package-manager call.
+#                        With --compute-failure=continue it exits 0 with the
+#                        WARN line (an installer refusal kept on compute).
+#   offline-gpu-no-toolkit
+#                        pc-gpu. Staged bake, no nvidia-ctk. --offline fails at
+#                        the toolkit check, with no download.
+#   offline-continue     pc-compute. No marker. '--offline
+#                        --compute-failure=continue' exits 0 with the WARN line.
+#
+set -uo pipefail
+
+S=/w/state
+LOG=/var/log/parallelcluster-monitoring-install.log
+TREE=/opt/aws-parallelcluster-monitoring
+SLUG=aws-samples/aws-parallelcluster-monitoring
+fails=0
+
+pass() { echo "PASS $*"; }
+fail() { echo "FAIL $*"; fails=$((fails + 1)); }
+finish() { local rc=$?; chown -R "${HOST_UID:-0}:${HOST_GID:-0}" /w 2>/dev/null || true; exit "${rc}"; }
+trap finish EXIT
+setup_error() { echo "SETUP-ERROR $*"; exit 2; }
+
+check() { # check <label> <command...>; PASS when the command succeeds
+    local label="$1"
+    shift
+    if "$@" >/dev/null 2>&1; then pass "${label}"; else fail "${label}"; fi
+}
+check_not() { # check_not <label> <command...>; PASS when the command fails
+    local label="$1"
+    shift
+    if "$@" >/dev/null 2>&1; then fail "${label}"; else pass "${label}"; fi
+}
+check_eq() { # check_eq <label> <got> <want>
+    if [[ "$2" == "$3" ]]; then pass "$1: $2"; else fail "$1: $2 (want $3)"; fi
+}
+has_line() { grep -q -x -F -- "$1" "$2" 2>/dev/null; }   # has_line <whole line> <file>
+has_text() { grep -q -F -- "$1" "$2" 2>/dev/null; }      # has_text <fixed string> <file>
+count_text() { grep -c -F -- "$1" "$2" 2>/dev/null || true; }
+ends_done() { [[ "$(tail -n 1 "$1" 2>/dev/null)" == "[monitoring-install] Done." ]]; }
+failure_reason() { # failure_reason <file...>; the first line naming the reason
+    # Prefer the message itself over the bash -x trace line that precedes it.
+    local all
+    all="$(grep -h -E 'ERROR|Unsupported OS|invalid user|FAILED' "$@" 2>/dev/null)"
+    { grep -v -E '^\++ ' <<<"${all}"; printf '%s\n' "${all}"; } | grep -m1 .
+}
+check_rc() { # check_rc <label> <rc> <captured file...>
+    local label="$1" rc="$2"
+    shift 2
+    if [[ "${rc}" == 0 ]]; then
+        pass "${label} rc: 0"
+    else
+        fail "${label} rc: ${rc} (want 0)"
+        echo "# info: failure: $(failure_reason "$@" "${LOG}")"
+    fi
+}
+compose_config() { docker compose -f "$1" config -q; }   # through the stub
+# The size cap on Prometheus data. The anchor comment stays in prometheus.yml
+# by design.
+ENVF=/etc/aws-parallelcluster-monitoring/prometheus.env
+# The record of a failure kept by --compute-failure=continue.
+FAILURE_PROM=/var/lib/prometheus/node-exporter/monitoring_install.prom
+DELETED_LINE="[monitoring-install] Deleted ${FAILURE_PROM}: the failure that an earlier install kept is over"
+# tree_digest <dir>: paths, types, modes, owners, mtimes and file contents.
+tree_digest() {
+    { find "$1" -printf '%P %y %m %u %g %T@\n' | LC_ALL=C sort
+      find "$1" -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum; } | sha256sum | cut -d' ' -f1
+}
+RETENTION_ANCHOR_RE='^ *size: [^ ]+ +# __PROMETHEUS_RETENTION_SIZE__$'
+placeholder_left() { grep -q -E '__[A-Z][A-Z_]*__' <<<"$(grep -v -E "${RETENTION_ANCHOR_RE}" "$1")"; }
+retention_size() { # the value on the anchored size line of the rendered prometheus.yml
+    sed -n -E 's/^ *size: ([^ ]+) +# __PROMETHEUS_RETENTION_SIZE__$/\1/p' "${TREE}/prometheus/prometheus.yml"
+}
+retention_time() { sed -n -E 's/^      time: ([^ ]+)$/\1/p' "${TREE}/prometheus/prometheus.yml"; }
+
+# post_install <label> <args...>: runs post-install.sh as the node does.
+# stdout and stderr go to /w/<label>.out and /w/<label>.err, the install log
+# is copied to /w/<label>-install.log, and rc holds the exit status.
+# The pcsla-* roles run it as a PCS node lifecycle action does: with
+# PCS_CLUSTER_ID and PCS_COMPUTE_NODE_GROUP_ID in the environment, and on
+# pcsla-login with the README's '--role login' first. res-desktop passes
+# RES_ENVIRONMENT_NAME, as the README's RES step 2 says to.
+post_install() {
+    local label="$1"
+    shift
+    rm -f "${LOG}"
+    case "${ROLE}" in
+        pcsla-login)
+            PCS_CLUSTER_ID="${PCS_CLUSTER}" PCS_COMPUTE_NODE_GROUP_ID="${LA_GROUP}" \
+                bash /w/post-install.sh --role login "$@" > "/w/${label}.out" 2> "/w/${label}.err" ;;
+        pcsla-compute)
+            PCS_CLUSTER_ID="${PCS_CLUSTER}" PCS_COMPUTE_NODE_GROUP_ID="${LA_GROUP}" \
+                bash /w/post-install.sh "$@" > "/w/${label}.out" 2> "/w/${label}.err" ;;
+        res-desktop)
+            RES_ENVIRONMENT_NAME=res-a bash /w/post-install.sh "$@" > "/w/${label}.out" 2> "/w/${label}.err" ;;
+        *)
+            bash /w/post-install.sh "$@" > "/w/${label}.out" 2> "/w/${label}.err" ;;
+    esac
+    rc=$?
+    if [[ -f "${LOG}" ]]; then cp -f "${LOG}" "/w/${label}-install.log"; fi
+}
+# installer <label>: re-runs install.sh in place, as the README shows
+# (sudo [RES_ENVIRONMENT_NAME=...] bash .../installer/install.sh). Output in
+# /w/<label>.out, rc holds the exit status.
+installer() {
+    bash "${TREE}/installer/install.sh" > "/w/$1.out" 2>&1
+    rc=$?
+}
+# save_config <label>: keeps the rendered prometheus.yml for run.sh's promtool.
+save_config() {
+    mkdir -p /w/rendered
+    [[ -d /w/rendered/rules ]] || cp -r "${TREE}/prometheus/rules" /w/rendered/rules
+    cp -f "${TREE}/prometheus/prometheus.yml" "/w/rendered/$1.yml"
+}
+
+# shellcheck disable=SC1091
+. /etc/os-release
+echo "# container: ${PRETTY_NAME:-${ID} ${VERSION_ID}}, bash ${BASH_VERSION}, role ${ROLE}, scenario ${SCENARIO}"
+
+case "${ROLE}" in
+    pc-head)     platform=parallelcluster node_type=head ;;
+    pc-compute)  platform=parallelcluster node_type=compute ;;
+    pc-gpu)      platform=parallelcluster node_type=compute ;;
+    pcs-login)   platform=pcs node_type=login ;;
+    pcs-compute) platform=pcs node_type=compute ;;
+    pcs-gpu)     platform=pcs node_type=compute ;;
+    pcsla-login)   platform=pcs node_type=login ;;
+    pcsla-compute) platform=pcs node_type=compute ;;
+    res-desktop)   platform=res node_type=compute ;;
+    *) setup_error "unknown role ${ROLE}" ;;
+esac
+# The lifecycle action's environment (pcsla-*): the cluster and this node's
+# compute node group, as the PCS agent exports them.
+PCS_CLUSTER=pcs_localtest0001
+LA_GROUP=pcs_ng_lacpu0001
+LA_ROLE_SOURCE=default
+if [[ "${ROLE}" == pcsla-login ]]; then LA_GROUP=pcs_ng_lalogin01 LA_ROLE_SOURCE=--role; fi
+monitoring_node=0
+[[ "${node_type}" == head || "${node_type}" == login ]] && monitoring_node=1
+
+case "${SCENARIO}" in
+    default) fake_runtime=0 ;;
+    res-twice)
+        [[ "${monitoring_node}" == 1 ]] || setup_error "res-twice needs a head or login role"
+        fake_runtime=1 ;;
+    latest-redirect|latest-unresolvable) fake_runtime=1 ;;
+    prebaked)
+        [[ "${ROLE}" != *-gpu ]] || setup_error "prebaked doesn't take the gpu roles"
+        fake_runtime=1 ;;
+    logs|credentials|slurm-metrics)
+        [[ "${ROLE}" == pc-head || ( "${SCENARIO}" == credentials && "${monitoring_node}" == 1 ) ]] \
+            || setup_error "${SCENARIO} needs pc-head (credentials: a head or login role)"
+        fake_runtime=1 ;;
+    fail-late)
+        [[ "${ROLE}" != *-gpu ]] || setup_error "fail-late doesn't take the gpu roles"
+        fake_runtime=1 ;;
+    fail-dcgm)
+        [[ "${ROLE}" == pc-gpu ]] || setup_error "fail-dcgm needs pc-gpu"
+        fake_runtime=1 ;;
+    fail-early)
+        [[ "${ROLE}" == pc-compute || "${ROLE}" == pcs-compute || "${ROLE}" == pc-head \
+           || "${ROLE}" == pcsla-compute || "${ROLE}" == res-desktop ]] \
+            || setup_error "fail-early needs pc-compute, pcs-compute, pc-head, pcsla-compute or res-desktop"
+        fake_runtime=1 ;;
+    opts)
+        [[ "${ROLE}" == pc-compute ]] || setup_error "opts needs pc-compute"
+        fake_runtime=1 ;;
+    retention)
+        [[ "${monitoring_node}" == 1 ]] || setup_error "retention needs a head or login role"
+        fake_runtime=1 ;;
+    bake|offline-boot|baked-default)
+        [[ "${ROLE}" == pc-compute || "${ROLE}" == pc-gpu ]] || setup_error "${SCENARIO} needs pc-compute or pc-gpu"
+        fake_runtime=0 ;;
+    offline-no-marker|offline-latest|offline-mismatch|offline-runtime-down|offline-continue)
+        [[ "${ROLE}" == pc-compute ]] || setup_error "${SCENARIO} needs pc-compute"
+        fake_runtime=1 ;;
+    offline-head)
+        [[ "${ROLE}" == pc-head ]] || setup_error "offline-head needs pc-head"
+        fake_runtime=1 ;;
+    offline-gpu-no-toolkit)
+        [[ "${ROLE}" == pc-gpu ]] || setup_error "offline-gpu-no-toolkit needs pc-gpu"
+        fake_runtime=1 ;;
+    *) setup_error "unknown scenario ${SCENARIO}" ;;
+esac
+# The compute compose file of this role.
+compute_compose=compute.yml
+[[ "${ROLE}" == *-gpu ]] && compute_compose=compute.gpu.yml
+
+# ---------------------------------------------------------------------------
+# Setup. The prepared image (prepare.sh) has what the EC2 images have and the
+# installer expects. With the real bootstrap it has no docker, jq or bc: the
+# bootstrap installs them. With the pre-baked runtime, head and login roles
+# need the image that has jq and bc, which the fast path would otherwise
+# install.
+# ---------------------------------------------------------------------------
+PREPARED=/usr/local/libexec/monitoring-installer-test/prepared
+[[ -r "${PREPARED}" ]] || setup_error "this is not a prepared image: start the run with run.sh"
+if [[ "${fake_runtime}" == 1 && "${monitoring_node}" == 1 ]]; then
+    command -v jq >/dev/null 2>&1 || setup_error "the prepared image has no jq: this run needs the head flavor"
+elif command -v jq >/dev/null 2>&1; then
+    setup_error "the prepared image has jq: this run needs the base flavor"
+fi
+
+case "${ID}" in
+    amzn|rhel) user=ec2-user ;;
+    rocky)     user=rocky ;;
+    ubuntu)    user=ubuntu ;;
+esac
+id "${user}" >/dev/null 2>&1 || useradd -m "${user}"
+
+# Expected OS script, hard-coded (not taken from pick_os_script).
+case "${ID}:${VERSION_ID}" in
+    rhel:10*|rocky:10*) expected=rhel10.sh ;;
+    rhel:9*|rocky:9*)   expected=rhel9.sh ;;
+    ubuntu:26.04)       expected=ubuntu26.sh ;;
+    ubuntu:24.04)       expected=ubuntu24.sh ;;
+    ubuntu:22.04)       expected=ubuntu22.sh ;;
+    amzn:2023)          expected=alinux2023.sh ;;
+    amzn:2)             expected=alinux2.sh ;;
+    *) setup_error "no expected OS script for ${ID}:${VERSION_ID}" ;;
+esac
+echo "# info: user ${user}, expected OS script ${expected}, runtime $([[ ${fake_runtime} == 1 ]] && echo pre-baked || echo 'real bootstrap')"
+
+# What a node with systemd has: the unit and tmpfiles.d directories.
+mkdir -p /etc/systemd/system /etc/tmpfiles.d /var/lib/docker
+# The default cap install.sh must render: the stub docker names
+# /var/lib/docker as the Docker root; df here is the real one.
+docker_root_bytes="$(df -P -B1 /var/lib/docker | awk 'NR==2 {print $2}')"
+DEFAULT_CAP="$((docker_root_bytes / 4 / 1048576))MB"
+echo "# info: /var/lib/docker file system: ${docker_root_bytes} bytes, default cap ${DEFAULT_CAP}"
+case "${ROLE}" in
+    pc-*)
+        # ParallelCluster: cfnconfig, and the cluster's log group in dna.json
+        # (the Cluster Logs dashboard).
+        cfn_node_type=ComputeFleet
+        [[ "${ROLE}" == pc-head ]] && cfn_node_type=HeadNode
+        mkdir -p /etc/parallelcluster /etc/chef
+        cat > /etc/parallelcluster/cfnconfig <<CFN
+stack_name=localtest
+cfn_node_type=${cfn_node_type}
+cfn_cluster_user=${user}
+cfn_region=us-east-1
+CFN
+        echo '{"cluster": {"log_group_name": "/aws/parallelcluster/localtest-202611270000"}}' > /etc/chef/dna.json
+        ;;
+esac
+# The curl stub serves the IMDS instance tags of this role (none on pc-*).
+echo "${ROLE}" > "${S}/role"
+# GPU node: has_nvidia_gpu accepts /dev/nvidia0 (the host has no NVIDIA PCI device).
+[[ "${ROLE}" == *-gpu ]] && touch /dev/nvidia0
+[[ "${fake_runtime}" == 1 ]] && touch "${S}/fake-runtime"
+# The docker stub runs this binary for "docker compose ... config".
+install -D -m 0755 /cache/docker-compose-linux-x86_64 /usr/local/libexec/monitoring-installer-test/docker-compose \
+    || setup_error "could not install the Compose binary"
+
+# ParallelCluster and the PCS user data download post-install.sh on their
+# own; take it from the tree.
+tar -xzf /w/tree.tar.gz -O tree/post-install.sh > /w/post-install.sh \
+    || setup_error "no post-install.sh in the tree"
+# EC2 Image Builder downloads the AMI build component the same way.
+tar -xzf /w/tree.tar.gz -O tree/parallelcluster-setup/build-custom-ami-component.sh > /w/component.sh \
+    || setup_error "no parallelcluster-setup/build-custom-ami-component.sh in the tree"
+
+# The package-manager spy stands in front of the package managers that the
+# image has, and only those: amazon-linux-extras, for one, runs dnf when it
+# finds one on PATH.
+SPIES=/usr/local/libexec/monitoring-installer-test/spies
+mkdir -p "${SPIES}"
+for pm in dnf yum apt-get; do
+    if command -v "${pm}" >/dev/null 2>&1; then ln -sf /t/stubs/pkg-spy "${SPIES}/${pm}"; fi
+done
+export PATH="${SPIES}:/t/stubs:${PATH}"
+: > "${S}/pkg-calls"
+
+# first_line <fixed string> <file>: the number of the first line that is
+# exactly the string, or nothing.
+first_line() { grep -n -x -F -- "$1" "$2" 2>/dev/null | head -n 1 | cut -d: -f1; }
+# same_content <file> <file>: both are readable and hold the same bytes.
+same_content() { [[ -r "$1" && -r "$2" && "$(sha256sum < "$1")" == "$(sha256sum < "$2")" ]]; }
+GRAFANA_SOCKET_DIR=/run/aws-parallelcluster-monitoring/grafana
+CREDS_DIR=/run/prometheus-ec2-creds
+SNAPSHOT_ENV=/etc/aws-parallelcluster-monitoring/slurm-snapshot.env
+# Checks of the head and login stack after an install (log in ${LOG}): how
+# the installer starts nginx, reloads nginx and Prometheus, and what it
+# leaves on the node for Grafana's socket, the containers' AWS credentials
+# and the Slurm snapshot.
+stack_checks() {
+    local up_nginx up_all reload calls="${S}/docker-calls"
+    up_nginx="$(first_line "docker compose -f ${TREE}/compose/head.yml -p monitoring-head up -d nginx" "${calls}")"
+    up_all="$(first_line "docker compose -f ${TREE}/compose/head.yml -p monitoring-head up -d" "${calls}")"
+    reload="$(first_line "docker exec nginx nginx -s reload" "${calls}")"
+    check "[${node_type}] docker-calls: 'up -d nginx' comes before the 'up -d' of the whole stack" \
+        test -n "${up_nginx}" -a -n "${up_all}" -a "${up_nginx:-0}" -lt "${up_all:-0}"
+    check "[${node_type}] docker-calls: 'exec nginx nginx -s reload' comes after the stack's 'up -d'" \
+        test -n "${reload}" -a "${reload:-0}" -gt "${up_all:-0}"
+    check "[${node_type}] log has 'nginx reloaded its configuration and certificate'" \
+        has_text '[monitoring-install] nginx reloaded its configuration and certificate' "${LOG}"
+    check "[${node_type}] log has 'Prometheus reloaded its configuration (SIGHUP), without a restart'" \
+        has_text '[monitoring-install] Prometheus reloaded its configuration (SIGHUP), without a restart' "${LOG}"
+    check_not "[${node_type}] docker-calls has no 'docker restart'" grep -q -E '^docker restart( |$)' "${calls}"
+    check_not "[${node_type}] docker-calls has no 'docker kill', 'stop' or 'rm'" grep -q -E '^docker (kill|stop|rm)( |$)' "${calls}"
+    check "[${node_type}] no container was signaled with 'docker kill' (Docker would not start it again at boot)" \
+        test ! -s "${S}/docker-kill"
+    check_eq "[${node_type}] /etc/tmpfiles.d/aws-parallelcluster-monitoring.conf mode" \
+        "$(stat -c %a /etc/tmpfiles.d/aws-parallelcluster-monitoring.conf 2>/dev/null)" 644
+    check_eq "[${node_type}] ${GRAFANA_SOCKET_DIR}: owner, group and mode" \
+        "$(stat -c '%u:%g %a' "${GRAFANA_SOCKET_DIR}" 2>/dev/null)" "472:472 755"
+    check_eq "[${node_type}] ${GRAFANA_SOCKET_DIR%/*}: owner, group and mode" \
+        "$(stat -c '%u:%g %a' "${GRAFANA_SOCKET_DIR%/*}" 2>/dev/null)" "0:0 755"
+    check_eq "[${node_type}] /etc/aws-parallelcluster-monitoring/aws/config: owner, group and mode" \
+        "$(stat -c '%u:%g %a' /etc/aws-parallelcluster-monitoring/aws/config 2>/dev/null)" "0:0 644"
+    check "[${node_type}] /etc/aws-parallelcluster-monitoring/aws/config is compose/aws-config" \
+        same_content "${TREE}/compose/aws-config" /etc/aws-parallelcluster-monitoring/aws/config
+    check_eq "[${node_type}] ${CREDS_DIR}: group and mode" "$(stat -c '%G %a' "${CREDS_DIR}" 2>/dev/null)" "monitoring-creds 750"
+    check_eq "[${node_type}] ${CREDS_DIR}/process.json: group and mode" \
+        "$(stat -c '%G %a' "${CREDS_DIR}/process.json" 2>/dev/null)" "monitoring-creds 640"
+    check "[${node_type}] ${CREDS_DIR}/process.json holds the role's key in the credential_process format" \
+        jq -e '.Version == 1 and (.AccessKeyId | startswith("ASIAKEY")) and (.SessionToken | length > 0) and (.Expiration | length > 0)' "${CREDS_DIR}/process.json"
+    check "[${node_type}] /usr/local/bin/slurm-snapshot is installed" test -x /usr/local/bin/slurm-snapshot
+    check "[${node_type}] systemctl-calls has 'enable --now slurm-snapshot.timer'" \
+        has_line 'systemctl enable --now slurm-snapshot.timer' "${S}/systemctl-calls"
+    check "[${node_type}] ${SNAPSHOT_ENV} names the platform" has_line "PLATFORM=${platform}" "${SNAPSHOT_ENV}"
+    check_not "[${node_type}] log has no 'No Slurm snapshot yet'" has_text 'No Slurm snapshot yet' "${LOG}"
+    check_not "[secrets] the Cognito client secret is in no captured output or install log" \
+        grep -r -q -F --include='*.out' --include='*.err' --include='*.log' -- "$(cat "${S}/canary")" /w "${LOG}"
+    check_not "[secrets] the Grafana admin password is in no captured output or install log" \
+        grep -r -q -F --include='*.out' --include='*.err' --include='*.log' -- "$(cat "${S}/admin-password")" /w "${LOG}"
+}
+# Role checks after a first boot (log in ${LOG}).
+role_checks() {
+    check "[${platform}] log has 'Platform: ${platform}'" has_text "[monitoring-install] Platform: ${platform}" "${LOG}"
+    check "[${platform}] log has 'Node type: ${node_type}'" has_text "[monitoring-install] Node type: ${node_type}" "${LOG}"
+    check_not "[common] log has no '[monitoring-install][ERROR]' line" has_text '[monitoring-install][ERROR]' "${LOG}"
+    if [[ "${ROLE}" == pcsla-* ]]; then
+        check "[pcsla] log has 'PCS identity from node lifecycle action: cluster ${PCS_CLUSTER}, node group ${LA_GROUP}, role ${node_type} (${LA_ROLE_SOURCE})'" \
+            has_text "[monitoring-install] PCS identity from node lifecycle action: cluster ${PCS_CLUSTER}, node group ${LA_GROUP}, role ${node_type} (${LA_ROLE_SOURCE})" "${LOG}"
+    fi
+    local f
+    case "${ROLE}" in
+        pc-head|pcs-login|pcsla-login)
+            if [[ "${ROLE}" == pc-head ]]; then
+                check "[head] prometheus.yml filters on the cluster name localtest" \
+                    has_text "values: ['localtest']" "${TREE}/prometheus/prometheus.yml"
+                check "[head] log has 'Verified SHA-256 of prometheus-slurm-exporter_linux_amd64.tar.gz'" \
+                    has_text 'Verified SHA-256 of prometheus-slurm-exporter_linux_amd64.tar.gz' "${LOG}"
+                check "[head] /usr/bin/prometheus-slurm-exporter is installed" test -x /usr/bin/prometheus-slurm-exporter
+                check "[head] systemctl-calls has 'restart slurm_exporter'" \
+                    has_line 'systemctl restart slurm_exporter' "${S}/systemctl-calls"
+            else
+                check "[login] prometheus.yml has the slurmctld IP 10.0.0.10" \
+                    has_text "'10.0.0.10:6817'" "${TREE}/prometheus/prometheus.yml"
+                check "[login] prometheus.yml has the cluster ID pcs_localtest0001" \
+                    has_text "'pcs_localtest0001'" "${TREE}/prometheus/prometheus.yml"
+            fi
+            for f in prometheus/prometheus.yml cloudwatch-exporter/config.yml \
+                     grafana/datasources/datasource.yml compose/head.yml; do
+                check_not "[${node_type}] no __PLACEHOLDER__ left in ${f} (the retention anchor comment aside)" \
+                    placeholder_left "${TREE}/${f}"
+            done
+            check_eq "[${node_type}] prometheus.yml retention time" "$(retention_time)" 15d
+            if [[ ! -e "${ENVF}" ]]; then
+                check_eq "[${node_type}] prometheus.yml retention size (default: a quarter of the Docker root's file system)" \
+                    "$(retention_size)" "${DEFAULT_CAP}"
+                check "[${node_type}] log has 'Prometheus keeps 15 days of data, or less once it reaches ${DEFAULT_CAP}'" \
+                    has_text "[monitoring-install] Prometheus keeps 15 days of data, or less once it reaches ${DEFAULT_CAP}" "${LOG}"
+            fi
+            check "[${node_type}] docker-calls has 'compose -f …/compose/head.yml -p monitoring-head up -d'" \
+                has_line "docker compose -f ${TREE}/compose/head.yml -p monitoring-head up -d" "${S}/docker-calls"
+            stack_checks
+            check "[${node_type}] compose config -q on compose/head.yml" compose_config "${TREE}/compose/head.yml"
+            check "[${node_type}] log has 'Prometheus loaded the cluster_cost recording rules'" \
+                has_text 'Prometheus loaded the cluster_cost recording rules' "${LOG}"
+            check "[${node_type}] systemctl-calls has 'enable --now cluster-cost.timer'" \
+                has_line 'systemctl enable --now cluster-cost.timer' "${S}/systemctl-calls"
+            check_eq "[${node_type}] install log mode" "$(stat -c %a "${LOG}" 2>/dev/null)" 600
+            check "[${node_type}] /run/grafana-secrets/admin-password holds the stored password" \
+                bash -c "[[ \"\$(sha256sum < /run/grafana-secrets/admin-password)\" == \"\$(sha256sum < '${S}/admin-password')\" ]]"
+            ;;
+        pc-compute|pcs-compute|pcsla-compute|res-desktop)
+            check "[compute] docker-calls has 'compose -f …/compose/compute.yml -p monitoring-compute up -d'" \
+                has_line "docker compose -f ${TREE}/compose/compute.yml -p monitoring-compute up -d" "${S}/docker-calls"
+            check "[compute] compose config -q on compose/compute.yml" compose_config "${TREE}/compose/compute.yml"
+            check_not "[compute] log has no 'NVIDIA GPU detected'" has_text 'NVIDIA GPU detected' "${LOG}"
+            check "[compute] no aws call" test ! -s "${S}/aws-calls"
+            ;;
+        pc-gpu|pcs-gpu)
+            check "[gpu] log has 'NVIDIA GPU detected'" has_text 'NVIDIA GPU detected' "${LOG}"
+            check "[gpu] systemctl-calls has 'restart docker'" has_line 'systemctl restart docker' "${S}/systemctl-calls"
+            check_not "[gpu] compose/compute.gpu.yml has no __MONITORING_HOME__" \
+                has_text '__MONITORING_HOME__' "${TREE}/compose/compute.gpu.yml"
+            check "[gpu] docker-calls has 'compose -f …/compose/compute.gpu.yml -p monitoring-compute up -d'" \
+                has_line "docker compose -f ${TREE}/compose/compute.gpu.yml -p monitoring-compute up -d" "${S}/docker-calls"
+            check "[gpu] compose config -q on compose/compute.gpu.yml" compose_config "${TREE}/compose/compute.gpu.yml"
+            check "[gpu] no aws call" test ! -s "${S}/aws-calls"
+            ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
+# Scenarios
+# ---------------------------------------------------------------------------
+scenario_default() {
+    # Phase 1: first boot, real OS bootstrap.
+    post_install boot localtest
+    check_rc "[boot] first run: post-install" "${rc}" /w/boot.out /w/boot.err
+    check "[boot] first run: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check "[os] log has 'Running OS bootstrap: ${TREE}/installer/os/${expected}'" \
+        has_text "Running OS bootstrap: ${TREE}/installer/os/${expected}" "${LOG}"
+    local dv cv toolkit="n/a" owner
+    dv="$(docker --version 2>/dev/null)"
+    cv="$(docker compose version --short 2>/dev/null)"
+    check "[os] docker --version works" test -n "${dv}"
+    check "[os] docker compose version --short works" test -n "${cv}"
+    echo "# info: docker: ${dv:-none}; compose: ${cv:-none}"
+    check "[os] jq is on PATH" command -v jq
+    check "[os] bc is on PATH" command -v bc
+    owner="$(stat -c %U "${TREE}" 2>/dev/null)"
+    check_eq "[user] owner of the monitoring tree" "${owner:-none}" "${user}"
+    check "[user] ${user} is in the docker group" bash -c "id -nG '${user}' | tr ' ' '\n' | grep -qx docker"
+    role_checks
+    if [[ "${ROLE}" == *-gpu ]]; then
+        toolkit="$(nvidia-ctk --version 2>/dev/null | head -n 1)"
+        check "[gpu] nvidia-ctk --version works" test -n "${toolkit}"
+        check "[gpu] /etc/docker/daemon.json registers the nvidia runtime" jq -e '.runtimes.nvidia' /etc/docker/daemon.json
+        echo "# info: toolkit: ${toolkit:-none}"
+    fi
+    [[ "${monitoring_node}" == 1 ]] && save_config default-boot
+    echo "# info: package-manager calls in the first run: $(wc -l < "${S}/pkg-calls")"
+
+    # Phase 2: re-run through the fast path (Docker and Compose now present).
+    : > "${S}/pkg-calls"
+    post_install rerun localtest
+    check_rc "[rerun] post-install" "${rc}" /w/rerun.out /w/rerun.err
+    check "[rerun] install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check "[rerun] log has 'skipping OS bootstrap (${expected})'" has_text "skipping OS bootstrap (${expected})" "${LOG}"
+    if [[ "${ROLE}" != *-gpu ]]; then
+        # The gpu roles re-run the toolkit's package-manager calls by design.
+        check_eq "[rerun] dnf, yum and apt-get calls" "$(wc -l < "${S}/pkg-calls")" 0
+    fi
+    [[ "${monitoring_node}" == 1 ]] && save_config default-rerun
+}
+
+# res_state <label> <jobs> <name>: the res_instances jobs in prometheus.yml
+# and the RES environment they filter on (two filters per job: 9100, 9400).
+res_state() {
+    local label="$1" want_jobs="$2" want_name="$3" f="${TREE}/prometheus/prometheus.yml" n
+    check_eq "[res] ${label}: res_instances jobs" "$(count_text "job_name: 'res_instances'" "${f}")" "${want_jobs}"
+    check_eq "[res] ${label}: ec2_instances jobs" "$(count_text "job_name: 'ec2_instances'" "${f}")" 1
+    for n in res-a res-b; do
+        if [[ "${n}" == "${want_name}" ]]; then
+            check_eq "[res] ${label}: filters on res:EnvironmentName=${n}" "$(count_text "values: ['${n}']" "${f}")" 2
+        else
+            check_eq "[res] ${label}: filters on res:EnvironmentName=${n}" "$(count_text "values: ['${n}']" "${f}")" 0
+        fi
+    done
+    check_not "[res] ${label}: no __RES_ENVIRONMENT_NAME__ or __AWS_REGION__ left" \
+        grep -q -E '__RES_ENVIRONMENT_NAME__|__AWS_REGION__' "${f}"
+    save_config "res-${label}"
+}
+
+scenario_res_twice() {
+    local kept_jobs=1 kept_name=res-b
+    if [[ "${platform}" == pcs ]]; then kept_jobs=0 kept_name=none; fi
+
+    unset RES_ENVIRONMENT_NAME
+    post_install boot localtest
+    check_rc "[boot] post-install" "${rc}" /w/boot.out /w/boot.err
+    check "[boot] install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check "[boot] log has 'skipping OS bootstrap (${expected})'" has_text "skipping OS bootstrap (${expected})" "${LOG}"
+    role_checks
+    res_state boot 0 none
+
+    export RES_ENVIRONMENT_NAME=res-a
+    installer res-a
+    check_rc "[res] res-a: install.sh" "${rc}" /w/res-a.out
+    check "[res] res-a: output ends with '[monitoring-install] Done.'" ends_done /w/res-a.out
+    check "[res] res-a: output has 'RES discovery enabled for environment: res-a'" \
+        has_text 'RES discovery enabled for environment: res-a' /w/res-a.out
+    res_state res-a 1 res-a
+
+    export RES_ENVIRONMENT_NAME=res-b
+    installer res-b
+    check_rc "[res] res-b: install.sh" "${rc}" /w/res-b.out
+    check "[res] res-b: output ends with '[monitoring-install] Done.'" ends_done /w/res-b.out
+    res_state res-b 1 res-b
+
+    unset RES_ENVIRONMENT_NAME
+    installer none
+    check_rc "[res] no variable: install.sh" "${rc}" /w/none.out
+    check "[res] no variable: output ends with '[monitoring-install] Done.'" ends_done /w/none.out
+    check_not "[res] no variable: output has no 'RES discovery enabled'" has_text 'RES discovery enabled' /w/none.out
+    res_state none "${kept_jobs}" "${kept_name}"
+
+    export RES_ENVIRONMENT_NAME=res-b
+    post_install upgrade localtest
+    unset RES_ENVIRONMENT_NAME
+    check_rc "[res] post-install.sh re-run with res-b" "${rc}" /w/upgrade.out /w/upgrade.err
+    check "[res] post-install.sh re-run: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    res_state upgrade 1 res-b
+}
+
+latest_url="https://github.com/${SLUG}/releases/latest"
+api_and_branch_checks() { # api_and_branch_checks <label>
+    check_not "[latest] $1: no successful api.github.com call" \
+        grep -q -E '^curl [A-Z]+ https://api\.github\.com/.* rc=0$' "${S}/curl-calls"
+    check_not "[latest] $1: no api.github.com request" grep -q -F 'https://api.github.com/' "${S}/curl-calls"
+    check_not "[latest] $1: no refs/heads/ request" grep -q -F '/archive/refs/heads/' "${S}/curl-calls"
+}
+
+scenario_latest_redirect() {
+    post_install latest latest
+    check_rc "[latest] post-install.sh latest" "${rc}" /w/latest.out /w/latest.err
+    check "[latest] output has 'Resolved 'latest' → localtest (${latest_url})'" \
+        has_line "Resolved 'latest' → localtest (${latest_url})" /w/latest.out
+    check "[latest] curl-calls has 'GET ${latest_url} rc=0'" has_line "curl GET ${latest_url} rc=0" "${S}/curl-calls"
+    check "[latest] fetched the tag tarball refs/tags/localtest.tar.gz" \
+        has_line "curl GET https://github.com/${SLUG}/archive/refs/tags/localtest.tar.gz rc=0" "${S}/curl-calls"
+    api_and_branch_checks latest
+    check "[latest] install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    echo "# info: GitHub requests: $(grep -c -E 'https://(api\.)?github\.com/' "${S}/curl-calls" || true)"
+}
+
+scenario_latest_unresolvable() {
+    touch "${S}/latest-down"
+    : > "${S}/sleep-calls"
+    post_install unresolvable latest
+    if [[ "${rc}" != 0 ]]; then pass "[latest] unresolvable: rc ${rc} (want != 0)"; else fail "[latest] unresolvable: rc 0 (want != 0)"; fi
+    check "[latest] unresolvable: stderr has 'ERROR: could not resolve latest from ${latest_url}'" \
+        has_text "ERROR: could not resolve latest from ${latest_url}" /w/unresolvable.err
+    check "[latest] unresolvable: stderr has 'not falling back to another version'" \
+        has_text 'not falling back to another version' /w/unresolvable.err
+    check_eq "[latest] unresolvable: attempts on ${latest_url}" "$(count_text "curl GET ${latest_url} rc=7" "${S}/curl-calls")" 3
+    check_eq "[latest] unresolvable: sleeps between the attempts" "$(tr '\n' ' ' < "${S}/sleep-calls")" "sleep 5 sleep 10 "
+    check_not "[latest] unresolvable: no tarball request" grep -q -F '/archive/' "${S}/curl-calls"
+    api_and_branch_checks unresolvable
+    check "[latest] unresolvable: ${TREE} doesn't exist" test ! -e "${TREE}"
+    check "[latest] unresolvable: no install log" test ! -e "${LOG}"
+    echo "# info: stderr: $(grep -m1 -F 'could not resolve' /w/unresolvable.err || head -n 1 /w/unresolvable.err)"
+
+    # The failed lookup with --compute-failure=continue: the node installs
+    # nothing, and the failure is kept only where the node is known to be a
+    # compute node before any download.
+    : > "${S}/curl-calls"
+    : > "${S}/logger-calls"
+    post_install unresolvable-continue latest --compute-failure=continue
+    if [[ "${ROLE}" == pc-compute || "${ROLE}" == pc-gpu ]]; then
+        expect_kept unresolvable-continue 0 download
+    elif [[ "${platform}" == pcs || "${platform}" == res ]]; then
+        expect_fatal unresolvable-continue 0 "not identified"
+    else
+        expect_fatal unresolvable-continue 0 "${node_type}"
+    fi
+    check "[latest] unresolvable-continue: stderr has 'ERROR: could not resolve latest from ${latest_url}'" \
+        has_text "ERROR: could not resolve latest from ${latest_url}" /w/unresolvable-continue.err
+    check_not "[latest] unresolvable-continue: no tarball request" grep -q -F '/archive/' "${S}/curl-calls"
+    api_and_branch_checks unresolvable-continue
+    check "[latest] unresolvable-continue: ${TREE} doesn't exist" test ! -e "${TREE}"
+}
+
+# ---------------------------------------------------------------------------
+# --compute-failure
+# ---------------------------------------------------------------------------
+BANNER_RULE="============================================================="
+TAIL_LINE="last 80 lines of ${LOG}:"
+warn_line() { # warn_line <rc> <components, ", "-separated> <installer ran: 0|1>: the WARN line of a kept compute failure
+    local see="See ${LOG}."
+    # The line names the install log only when the installer ran.
+    if [[ "${3:-1}" != 1 ]]; then
+        see="The installer didn't run, so ${LOG} doesn't cover this run: see the error that post-install.sh printed before this line."
+    fi
+    echo "WARN: monitoring install failed with exit $1 on this compute node (component: $2); continuing because of --compute-failure=continue. ${FAILURE_PROM} records it as aws_parallelcluster_monitoring_install_failed: Prometheus on the head or login node raises MonitoringInstallFailed while this node's node_exporter answers, and ComputeNodeNotMonitored after 15 minutes when it doesn't. The next install that succeeds deletes the file. ${see}"
+}
+# failure_record <components, ", "-separated>: what FAILURE_PROM must hold.
+failure_record() {
+    local c nl=$'\n'
+    echo "# HELP aws_parallelcluster_monitoring_install_failed The monitoring install failed in this component, and post-install.sh --compute-failure=continue kept the node."
+    echo "# TYPE aws_parallelcluster_monitoring_install_failed gauge"
+    while read -r c; do
+        echo "aws_parallelcluster_monitoring_install_failed{component=\"${c}\"} 1"
+    done <<<"${1//, /${nl}}"
+}
+record_is() { [[ -f "${FAILURE_PROM}" && "$(cat "${FAILURE_PROM}")" == "$(failure_record "$1")" ]]; }
+# record_checks <label> <components>: the record a kept failure writes.
+record_checks() {
+    check "[cf] $1: ${FAILURE_PROM} holds the HELP and TYPE lines and one series per component ($2)" record_is "$2"
+    check_eq "[cf] $1: ${FAILURE_PROM} mode" "$(stat -c %a "${FAILURE_PROM}" 2>/dev/null)" 644
+    check_eq "[cf] $1: temporary files left next to it" "$(find "${FAILURE_PROM%/*}" -name "${FAILURE_PROM##*/}.*" | wc -l)" 0
+}
+# record_cleared <label> <rc> <out> <err>: a later install succeeded and
+# deleted the record.
+record_cleared() {
+    check_rc "[cf] $1: post-install" "$2" "$3" "$4"
+    check "[cf] $1: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check "[cf] $1: ${FAILURE_PROM} is gone" test ! -e "${FAILURE_PROM}"
+    check "[cf] $1: install log has '${DELETED_LINE}'" has_line "${DELETED_LINE}" "${LOG}"
+}
+only_line() { # only_line <role text>
+    echo "--compute-failure=continue applies to compute nodes only (this node: $1); the failure is fatal"
+}
+workdirs_left() { find /tmp -maxdepth 1 -name 'tmp.*' -type d 2>/dev/null | wc -l; }
+check_rc_nonzero() { # check_rc_nonzero <label> <rc>
+    if [[ "$2" != 0 ]]; then pass "$1 rc: $2 (want != 0)"; else fail "$1 rc: 0 (want != 0)"; fi
+}
+# The exit status of the failure itself: the installer's (fail-late) or
+# post-install.sh's own (fail-early), read from the FAILED line.
+failed_rc() { sed -n 's/^monitoring install FAILED with exit \([0-9]*\)$/\1/p' "$1" | head -n 1; }
+
+# expect_kept <label> <installer ran: 0|1> <components, ", "-separated>:
+# rc 0, banner, tail, WARN, logger, and the failure record.
+expect_kept() {
+    local l="$1" ran="$2" comps="${3:-}" frc
+    local err="/w/${l}.err"
+    check_rc "[cf] ${l}: post-install" "${rc}" "/w/${l}.out" "${err}"
+    frc="$(failed_rc "${err}")"
+    check "[cf] ${l}: stderr has 'monitoring install FAILED with exit <n>' (n=${frc:-none})" test -n "${frc}"
+    check "[cf] ${l}: stderr has the banner rule" has_line "${BANNER_RULE}" "${err}"
+    if [[ "${ran}" == 1 ]]; then
+        check "[cf] ${l}: stderr has '${TAIL_LINE}'" has_line "${TAIL_LINE}" "${err}"
+        check "[cf] ${l}: stderr has the log tail (the install log's last line)" \
+            has_line "$(tail -n 1 "/w/${l}-install.log" 2>/dev/null)" "${err}"
+    else
+        check_not "[cf] ${l}: stderr has no '${TAIL_LINE}' (the installer didn't run)" has_line "${TAIL_LINE}" "${err}"
+    fi
+    check "[cf] ${l}: stderr has the WARN line" has_line "$(warn_line "${frc:-1}" "${comps}" "${ran}")" "${err}"
+    check "[cf] ${l}: logger-calls has the WARN line" \
+        has_line "logger -t aws-parallelcluster-monitoring -p user.warning -- $(warn_line "${frc:-1}" "${comps}" "${ran}")" "${S}/logger-calls"
+    if [[ "${ran}" != 1 ]]; then
+        check_not "[cf] ${l}: the WARN line doesn't send to the install log (the installer didn't run)" has_text "See ${LOG}." "${err}"
+    fi
+    check_not "[cf] ${l}: stderr has no 'compute nodes only' line" has_text 'applies to compute nodes only' "${err}"
+    check_eq "[cf] ${l}: post-install.sh work dirs left in /tmp" "$(workdirs_left)" 0
+    record_checks "${l}" "${comps}"
+}
+# expect_fatal <label> <installer ran: 0|1> [role text]: rc != 0, banner, no
+# WARN, no logger call; with a role text, the 'compute nodes only' line.
+expect_fatal() {
+    local l="$1" ran="$2" who="${3:-}" err="/w/$1.err"
+    check_rc_nonzero "[cf] ${l}: post-install" "${rc}"
+    check "[cf] ${l}: stderr has 'monitoring install FAILED with exit ${rc}'" \
+        has_line "monitoring install FAILED with exit ${rc}" "${err}"
+    if [[ "${ran}" == 1 ]]; then
+        check "[cf] ${l}: stderr has '${TAIL_LINE}'" has_line "${TAIL_LINE}" "${err}"
+    else
+        check_not "[cf] ${l}: stderr has no '${TAIL_LINE}'" has_line "${TAIL_LINE}" "${err}"
+    fi
+    check_not "[cf] ${l}: stderr has no WARN line" has_text 'WARN: monitoring install failed' "${err}"
+    check "[cf] ${l}: no logger call" test ! -s "${S}/logger-calls"
+    if [[ -n "${who}" ]]; then
+        check "[cf] ${l}: stderr has '$(only_line "${who}")'" has_line "$(only_line "${who}")" "${err}"
+    else
+        check_not "[cf] ${l}: stderr has no 'compute nodes only' line" has_text 'applies to compute nodes only' "${err}"
+    fi
+    check_eq "[cf] ${l}: post-install.sh work dirs left in /tmp" "$(workdirs_left)" 0
+    # Every scenario runs its fatal cases before any kept one.
+    check "[cf] ${l}: no ${FAILURE_PROM}" test ! -e "${FAILURE_PROM}"
+}
+
+scenario_fail_late() {
+    touch "${S}/fail-compose-up"
+    : > "${S}/logger-calls"
+    post_install default-policy localtest
+    expect_fatal default-policy 1
+    check "[cf] default-policy: install log has 'Node type: ${node_type}'" \
+        has_text "[monitoring-install] Node type: ${node_type}" /w/default-policy-install.log
+    : > "${S}/logger-calls"
+    post_install continue localtest --compute-failure=continue
+    if [[ "${ROLE}" == res-desktop ]]; then
+        expect_fatal continue 1 "RES desktop"
+    elif [[ "${node_type}" == compute ]]; then
+        expect_kept continue 1 node-exporter
+        check "[cf] continue: stderr has the compose up error" has_text 'stub: fail-compose-up' /w/continue.err
+    else
+        expect_fatal continue 1 "${node_type}"
+    fi
+    echo "# info: continue run: rc ${rc}; $(grep -m1 -E '^WARN:|applies to compute nodes only' /w/continue.err || echo 'no WARN or compute-only line')"
+    # The cause is gone: the next install succeeds and deletes the record.
+    if [[ "${node_type}" == compute && "${ROLE}" != res-desktop ]]; then
+        rm -f "${S}/fail-compose-up"
+        post_install fixed localtest --compute-failure=continue
+        record_cleared fixed "${rc}" /w/fixed.out /w/fixed.err
+    fi
+}
+
+scenario_fail_dcgm() {
+    touch "${S}/fail-dcgm-start"
+    : > "${S}/logger-calls"
+    post_install dcgm-default localtest
+    expect_fatal dcgm-default 1
+    check "[cf] dcgm-default: stderr has the dcgm-exporter start error" has_text 'stub: fail-dcgm-start' /w/dcgm-default.err
+    check "[cf] dcgm-default: the default GPU path ran ('installing nvidia-container-toolkit')" \
+        has_text 'NVIDIA GPU detected — installing nvidia-container-toolkit' /w/dcgm-default-install.log
+    : > "${S}/logger-calls"
+    : > "${S}/docker-calls"
+    post_install dcgm-continue localtest --compute-failure=continue
+    expect_kept dcgm-continue 1 dcgm-exporter
+    check "[cf] dcgm-continue: docker-calls has the compute.gpu.yml compose up" \
+        has_line "docker compose -f ${TREE}/compose/compute.gpu.yml -p monitoring-compute up -d" "${S}/docker-calls"
+    check "[cf] dcgm-continue: docker-calls has 'inspect -f {{.State.Running}} node-exporter'" \
+        has_line 'docker inspect -f {{.State.Running}} node-exporter' "${S}/docker-calls"
+    check "[cf] dcgm-continue: docker-calls has 'inspect -f {{.State.Running}} nvidia-dcgm'" \
+        has_line 'docker inspect -f {{.State.Running}} nvidia-dcgm' "${S}/docker-calls"
+    rm -f "${S}/fail-dcgm-start"
+    : > "${S}/docker-calls"
+    post_install dcgm-fixed localtest --compute-failure=continue
+    record_cleared dcgm-fixed "${rc}" /w/dcgm-fixed.out /w/dcgm-fixed.err
+    check_not "[cf] dcgm-fixed: no inspect call after a compose up that succeeded" grep -q '^docker inspect ' "${S}/docker-calls"
+}
+
+scenario_fail_early() {
+    : > "${S}/logger-calls"
+    local who="${node_type}"
+    [[ "${platform}" == pcs || "${platform}" == res ]] && who="not identified"
+    if [[ "${ROLE}" == pc-compute ]]; then
+        post_install early-default nosuchref
+        expect_fatal early-default 0
+        check "[cf] early-default: stderr has 'ERROR: could not fetch nosuchref'" \
+            has_text 'ERROR: could not fetch nosuchref' /w/early-default.err
+        : > "${S}/logger-calls"
+    fi
+    post_install early-continue nosuchref --compute-failure=continue
+    if [[ "${ROLE}" == pc-compute ]]; then
+        expect_kept early-continue 0 download
+    else
+        expect_fatal early-continue 0 "${who}"
+    fi
+    check "[cf] early-continue: no install log" test ! -e "${LOG}"
+    echo "# info: early-continue run: rc ${rc}; $(grep -m1 -E '^WARN:|applies to compute nodes only' /w/early-continue.err || echo 'no WARN or compute-only line')"
+}
+
+# The options that the unknown-option message lists.
+OPTIONS_LIST="Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline"
+fetched_localtest() { has_line "curl GET https://github.com/${SLUG}/archive/refs/tags/localtest.tar.gz rc=0" "${S}/curl-calls"; }
+# role_refused <label> <value>: --role with a bad value exits 2 before any
+# download, with its message and the usage line.
+role_refused() {
+    check_eq "[opts] $1: rc" "${rc}" 2
+    check "[opts] $1: stderr has \"ERROR: --role must be login or compute, not '$2'\"" \
+        has_line "ERROR: --role must be login or compute, not '$2'" "/w/$1.err"
+    check "[opts] $1: stderr has 'Usage: post-install.sh [ref] [repo_slug] [options]. ${OPTIONS_LIST}'" \
+        has_line "Usage: post-install.sh [ref] [repo_slug] [options]. ${OPTIONS_LIST}" "/w/$1.err"
+    check "[opts] $1: no curl call" test ! -s "${S}/curl-calls"
+}
+# --role: '--role X' and '--role=X' anywhere, the value not counted as a
+# positional argument.
+opts_role() {
+    : > "${S}/curl-calls"
+    post_install role-two --role compute localtest --compute-failure=continue
+    check_rc "[opts] '--role compute localtest --compute-failure=continue'" "${rc}" /w/role-two.out /w/role-two.err
+    check "[opts] role-two: fetched localtest (the role's value isn't the version)" fetched_localtest
+    check_not "[opts] role-two: no 'ignoring extra argument' WARN" has_text 'ignoring extra argument' /w/role-two.err
+    check "[opts] role-two: install log ends with Done." ends_done "${LOG}"
+    : > "${S}/curl-calls"
+    post_install role-eq localtest --role=compute
+    check_rc "[opts] 'localtest --role=compute'" "${rc}" /w/role-eq.out /w/role-eq.err
+    check "[opts] role-eq: fetched localtest" fetched_localtest
+    : > "${S}/curl-calls"
+    post_install role-last localtest "${SLUG}" --role compute
+    check_rc "[opts] 'localtest <slug> --role compute'" "${rc}" /w/role-last.out /w/role-last.err
+    check_not "[opts] role-last: no 'ignoring extra argument' WARN (the value isn't a third positional)" \
+        has_text 'ignoring extra argument' /w/role-last.err
+    check "[opts] role-last: fetched localtest from ${SLUG}" fetched_localtest
+    : > "${S}/curl-calls"
+    post_install role-missing --role
+    role_refused role-missing ""
+    post_install role-bad --role admin localtest
+    role_refused role-bad admin
+    post_install role-eq-bad localtest --role=head
+    role_refused role-eq-bad head
+    post_install role-option --role --offline
+    role_refused role-option --offline
+}
+scenario_opts() {
+    local err
+    : > "${S}/curl-calls"
+    : > "${S}/logger-calls"
+    for opt in --bogus --compute-failure=maybe --compute-failure --prometheus-retention-size= --prometheus-retention-size --offline=yes; do
+        post_install unknown localtest "${opt}"
+        err=/w/unknown.err
+        check_eq "[opts] '${opt}': rc" "${rc}" 2
+        check "[opts] '${opt}': stderr has \"ERROR: unknown option '${opt}'. ${OPTIONS_LIST}\"" \
+            has_line "ERROR: unknown option '${opt}'. ${OPTIONS_LIST}" "${err}"
+    done
+    # A size that isn't valid stops post-install.sh on every node, this
+    # compute node included, before any download.
+    post_install badsize localtest --prometheus-retention-size=20G
+    check_eq "[opts] '--prometheus-retention-size=20G': rc" "${rc}" 2
+    check "[opts] '--prometheus-retention-size=20G': stderr has 'ERROR: ${bad_msg}'" \
+        has_line "ERROR: ${bad_msg}" /w/badsize.err
+    PROMETHEUS_RETENTION_SIZE=0GB post_install badsize-env localtest
+    check_eq "[opts] PROMETHEUS_RETENTION_SIZE=0GB: rc" "${rc}" 2
+    check "[opts] PROMETHEUS_RETENTION_SIZE=0GB: stderr names '0GB'" \
+        has_line "ERROR: Invalid Prometheus retention size '0GB': use a whole number followed by B, KB, MB, GB, TB, PB or EB, for example 20GB" /w/badsize-env.err
+    check "[opts] unknown options: no curl call" test ! -s "${S}/curl-calls"
+    check "[opts] unknown options: ${TREE} doesn't exist" test ! -e "${TREE}"
+    check "[opts] unknown options: no install log" test ! -e "${LOG}"
+    check_eq "[opts] unknown options: work dirs left in /tmp" "$(workdirs_left)" 0
+
+    post_install noargs
+    check_rc "[opts] no arguments" "${rc}" /w/noargs.out /w/noargs.err
+    check "[opts] no arguments: resolved latest" has_line "Resolved 'latest' → localtest (${latest_url})" /w/noargs.out
+    check "[opts] no arguments: install log ends with Done." ends_done "${LOG}"
+
+    post_install empty ""
+    check_rc "[opts] empty ref" "${rc}" /w/empty.out /w/empty.err
+    check "[opts] empty ref: resolved latest" has_line "Resolved 'latest' → localtest (${latest_url})" /w/empty.out
+    check "[opts] empty ref: install log ends with Done." ends_done "${LOG}"
+
+    : > "${S}/curl-calls"
+    post_install third localtest "" extra
+    check_rc "[opts] third positional" "${rc}" /w/third.out /w/third.err
+    check "[opts] third positional: stderr has \"WARN: ignoring extra argument 'extra'\"" \
+        has_line "WARN: ignoring extra argument 'extra'" /w/third.err
+    check "[opts] third positional: empty repo_slug fetches from ${SLUG}" \
+        has_line "curl GET https://github.com/${SLUG}/archive/refs/tags/localtest.tar.gz rc=0" "${S}/curl-calls"
+    check_not "[opts] third positional: no latest lookup" has_text '/releases/latest' "${S}/curl-calls"
+    check "[opts] third positional: install log ends with Done." ends_done "${LOG}"
+
+    : > "${S}/curl-calls"
+    post_install optfirst --compute-failure=continue localtest
+    check_rc "[opts] option before the ref" "${rc}" /w/optfirst.out /w/optfirst.err
+    check "[opts] option before the ref: fetched localtest" \
+        has_line "curl GET https://github.com/${SLUG}/archive/refs/tags/localtest.tar.gz rc=0" "${S}/curl-calls"
+    check_not "[opts] option before the ref: no WARN or banner on success" grep -q -E 'WARN|FAILED' /w/optfirst.err
+    check "[opts] option before the ref: install log ends with Done." ends_done "${LOG}"
+
+    post_install failopt localtest --compute-failure=fail
+    check_rc "[opts] --compute-failure=fail" "${rc}" /w/failopt.out /w/failopt.err
+    check "[opts] no logger call on success" test ! -s "${S}/logger-calls"
+    check_eq "[opts] work dirs left in /tmp after the successful runs" "$(workdirs_left)" 0
+    opts_role
+    check_eq "[opts] work dirs left in /tmp after the --role runs" "$(workdirs_left)" 0
+}
+
+# ---------------------------------------------------------------------------
+# --prometheus-retention-size / PROMETHEUS_RETENTION_SIZE
+# ---------------------------------------------------------------------------
+# cap_state <label> <want size> <want saved value|none> [output file]
+cap_state() {
+    local l="$1" want="$2" saved="$3" out="${4:-${LOG}}"
+    check_eq "[retention] ${l}: rendered size" "$(retention_size)" "${want}"
+    check_eq "[retention] ${l}: rendered time" "$(retention_time)" 15d
+    check_eq "[retention] ${l}: anchored size lines" "$(grep -c -E "${RETENTION_ANCHOR_RE}" "${TREE}/prometheus/prometheus.yml" || true)" 1
+    check "[retention] ${l}: output has 'Prometheus keeps 15 days of data, or less once it reaches ${want}'" \
+        has_text "[monitoring-install] Prometheus keeps 15 days of data, or less once it reaches ${want}" "${out}"
+    if [[ "${saved}" == none ]]; then
+        check "[retention] ${l}: no ${ENVF}" test ! -e "${ENVF}"
+    else
+        check_eq "[retention] ${l}: ${ENVF}" "$(cat "${ENVF}" 2>/dev/null)" "PROMETHEUS_RETENTION_SIZE=${saved}"
+        check_eq "[retention] ${l}: ${ENVF} mode" "$(stat -c %a "${ENVF}" 2>/dev/null)" 644
+    fi
+    check_not "[retention] ${l}: no warning about a missing retention size line" has_text 'has no retention size line' "${out}"
+    save_config "retention-${l}"
+}
+# Nothing reached compose up or a Prometheus restart since docker-calls was emptied.
+no_stack_change() {
+    check_not "[retention] $1: no 'compose … up' call" grep -q -E '^docker compose .* up( |$)' "${S}/docker-calls"
+    check_not "[retention] $1: no 'docker restart' call" grep -q -E '^docker restart ' "${S}/docker-calls"
+}
+bad_msg="Invalid Prometheus retention size '20G': use a whole number followed by B, KB, MB, GB, TB, PB or EB, for example 20GB"
+# refused_before_download <label> [env] <args...>: post-install.sh with 20G,
+# as the option or with 'env' as PROMETHEUS_RETENTION_SIZE, exits 2
+# before any download, and the node is as the last good run left it: the
+# tree with its rendered files, /usr/local/bin, prometheus.env, the stack.
+refused_before_download() {
+    local l="$1" tree_before bin_before f
+    shift
+    tree_before="$(tree_digest "${TREE}")"
+    bin_before="$(tree_digest /usr/local/bin)"
+    : > "${S}/curl-calls"
+    : > "${S}/docker-calls"
+    if [[ "$1" == env ]]; then
+        shift
+        PROMETHEUS_RETENTION_SIZE=20G post_install "${l}" "$@"
+    else
+        post_install "${l}" "$@"
+    fi
+    check_eq "[retention] ${l}: post-install.sh rc" "${rc}" 2
+    check "[retention] ${l}: stderr has 'ERROR: ${bad_msg}'" has_line "ERROR: ${bad_msg}" "/w/${l}.err"
+    check_not "[retention] ${l}: no FAILED banner (it stops before the EXIT trap is set)" has_text 'monitoring install FAILED' "/w/${l}.err"
+    check "[retention] ${l}: no curl call (nothing downloaded)" test ! -s "${S}/curl-calls"
+    check "[retention] ${l}: no install log written" test ! -e "${LOG}"
+    check_eq "[retention] ${l}: ${TREE} unchanged (paths, modes, owners, mtimes, contents)" "$(tree_digest "${TREE}")" "${tree_before}"
+    check_eq "[retention] ${l}: /usr/local/bin unchanged" "$(tree_digest /usr/local/bin)" "${bin_before}"
+    check_eq "[retention] ${l}: rendered size unchanged" "$(retention_size)" 16GB
+    for f in prometheus/prometheus.yml cloudwatch-exporter/config.yml \
+             grafana/datasources/datasource.yml compose/head.yml; do
+        check_not "[retention] ${l}: ${f} still rendered (no __PLACEHOLDER__ but the anchor)" placeholder_left "${TREE}/${f}"
+    done
+    check_eq "[retention] ${l}: ${ENVF} unchanged" "$(cat "${ENVF}" 2>/dev/null)" "PROMETHEUS_RETENTION_SIZE=16GB"
+    check_eq "[retention] ${l}: work dirs left in /tmp" "$(workdirs_left)" 0
+    no_stack_change "${l}"
+}
+scenario_retention() {
+    unset PROMETHEUS_RETENTION_SIZE
+    post_install boot localtest
+    check_rc "[retention] boot: post-install" "${rc}" /w/boot.out /w/boot.err
+    check "[retention] boot: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    role_checks
+    cap_state boot "${DEFAULT_CAP}" none
+
+    PROMETHEUS_RETENTION_SIZE=20GB installer env20
+    check_rc "[retention] env20: install.sh" "${rc}" /w/env20.out
+    check "[retention] env20: output ends with '[monitoring-install] Done.'" ends_done /w/env20.out
+    cap_state env20 20GB 20GB /w/env20.out
+
+    installer keep
+    check_rc "[retention] keep: install.sh without the variable" "${rc}" /w/keep.out
+    cap_state keep 20GB 20GB /w/keep.out
+
+    post_install reextract localtest
+    check_rc "[retention] reextract: post-install.sh re-run" "${rc}" /w/reextract.out /w/reextract.err
+    check "[retention] reextract: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    cap_state reextract 20GB 20GB
+
+    post_install opt16 localtest --prometheus-retention-size=16GB
+    check_rc "[retention] opt16: post-install.sh --prometheus-retention-size=16GB" "${rc}" /w/opt16.out /w/opt16.err
+    check "[retention] opt16: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    cap_state opt16 16GB 16GB
+
+    : > "${S}/docker-calls"
+    PROMETHEUS_RETENTION_SIZE=20G installer bad-env
+    check_rc_nonzero "[retention] bad-env: install.sh with PROMETHEUS_RETENTION_SIZE=20G" "${rc}"
+    check "[retention] bad-env: output has '[monitoring-install][ERROR] ${bad_msg}'" \
+        has_line "[monitoring-install][ERROR] ${bad_msg}" /w/bad-env.out
+    check_eq "[retention] bad-env: ${ENVF} unchanged" "$(cat "${ENVF}" 2>/dev/null)" "PROMETHEUS_RETENTION_SIZE=16GB"
+    check_eq "[retention] bad-env: rendered size unchanged" "$(retention_size)" 16GB
+    no_stack_change bad-env
+
+    : > "${S}/docker-calls"
+    refused_before_download bad-opt localtest --prometheus-retention-size=20G
+    refused_before_download bad-env-post-install env localtest
+
+    rm -f "${ENVF}"
+    installer reset
+    check_rc "[retention] reset: install.sh after removing ${ENVF}" "${rc}" /w/reset.out
+    check "[retention] reset: output ends with '[monitoring-install] Done.'" ends_done /w/reset.out
+    cap_state reset "${DEFAULT_CAP}" none /w/reset.out
+}
+
+# ---------------------------------------------------------------------------
+# --offline and the AMI bake marker
+# ---------------------------------------------------------------------------
+MARKER="${TREE}/.ami-bake"
+want_marker() { printf 'MONITORING_REF=localtest\nMONITORING_REPO_SLUG=%s\n' "${SLUG}"; }
+# The marker holds exactly want_marker's bytes.
+marker_as_baked() { [[ -r "${MARKER}" && "$(sha256sum < "${MARKER}")" == "$(want_marker | sha256sum)" ]]; }
+no_marker_msg() { # no_marker_msg <missing file>
+    echo "ERROR: offline mode needs the monitoring tree that parallelcluster-setup/build-ami.sh bakes into the AMI; $1 not found"
+}
+OFFLINE_LINE="Offline mode: using localtest baked into this AMI (${TREE}); no download"
+OFFLINE_LOG="[monitoring-install] Offline mode: using the AMI's container runtime and images; no downloads, package installs or image pulls"
+LATEST_MSG="ERROR: offline mode can't resolve latest (it needs GitHub); this AMI holds localtest: pass that version or none"
+MISMATCH_MSG="ERROR: Args ask for v9.9, but this AMI holds localtest: rebuild the AMI or change Args"
+HEAD_MSG="[monitoring-install][ERROR] Offline mode (--offline) supports compute nodes only, and this is a head node. Remove --offline from this node's arguments"
+RUNTIME_MSG="[monitoring-install][ERROR] Offline mode: Docker and the Docker Compose plugin aren't usable on this node, and offline mode doesn't install them. Use an AMI built with parallelcluster-setup/build-ami.sh"
+TOOLKIT_MSG="[monitoring-install][ERROR] Offline mode: the NVIDIA Container Toolkit isn't installed on this GPU node. Use an AMI built with parallelcluster-setup/build-ami.sh --type gpu"
+COMPOSE_UP_LINE="docker compose -f ${TREE}/compose/${compute_compose} -p monitoring-compute up -d"
+reset_calls() { : > "${S}/curl-calls"; : > "${S}/pkg-calls"; : > "${S}/docker-calls"; : > "${S}/systemctl-calls"; }
+
+# bake <label> [VAR=value...]: runs the AMI build component as EC2 Image
+# Builder does (root, bash), with the given environment. Output in
+# /w/<label>.out and /w/<label>.err; rc holds the exit status.
+bake() {
+    local label="$1"
+    shift
+    env "$@" bash /w/component.sh > "/w/${label}.out" 2> "/w/${label}.err"
+    rc=$?
+}
+# bake_checks <label>: the bake succeeded and wrote the marker last.
+bake_checks() {
+    local l="$1"
+    check_rc "[bake] ${l}: component" "${rc}" "/w/${l}.out" "/w/${l}.err"
+    check_eq "[bake] ${l}: last output line" "$(tail -n 1 "/w/${l}.out")" "[monitoring-install] Custom AMI pre-installation complete"
+    check_eq "[bake] ${l}: the line before it" "$(tail -n 2 "/w/${l}.out" | head -n 1)" \
+        "[monitoring-install] Wrote the bake marker ${MARKER}: MONITORING_REF=localtest"
+    check "[bake] ${l}: ${MARKER} is exactly 'MONITORING_REF=localtest' and 'MONITORING_REPO_SLUG=${SLUG}'" \
+        marker_as_baked
+    check_eq "[bake] ${l}: ${MARKER} mode" "$(stat -c %a "${MARKER}" 2>/dev/null)" 644
+    check "[bake] ${l}: docker-calls has the image pre-pull 'compose -f …/compose/${compute_compose} pull'" \
+        has_line "docker compose -f ${TREE}/compose/${compute_compose} pull" "${S}/docker-calls"
+    check "[bake] ${l}: the real Docker CLI is installed" test -x /usr/bin/docker
+    check "[bake] ${l}: the Compose plugin is installed" test -x /usr/libexec/docker/cli-plugins/docker-compose
+    if [[ "${ROLE}" == pc-gpu ]]; then
+        check "[bake] ${l}: nvidia-ctk is installed" command -v nvidia-ctk
+        check_not "[bake] ${l}: /etc/docker/daemon.json has no nvidia runtime (the component doesn't configure it)" \
+            jq -e '.runtimes.nvidia' /etc/docker/daemon.json
+    fi
+}
+# stage_bake: the state an AMI from build-ami.sh leaves, without the network:
+# the tree in ${TREE} and the marker in the format bake checks. With
+# state/fake-runtime, the docker stub stands in for the baked runtime.
+stage_bake() {
+    mkdir -p "${TREE}"
+    tar -xzf /w/tree.tar.gz -C "${TREE}" --strip-components 1 || setup_error "could not stage the tree in ${TREE}"
+    want_marker > "${MARKER}"
+    chmod 0644 "${MARKER}"
+}
+# expect_refused_early <label> <message>: post-install.sh refused --offline
+# before the installer ran.
+expect_refused_early() {
+    local l="$1" msg="$2" err="/w/$1.err"
+    check_rc_nonzero "[offline] ${l}: post-install" "${rc}"
+    check "[offline] ${l}: stderr has '${msg}'" has_line "${msg}" "${err}"
+    check "[offline] ${l}: stderr has 'monitoring install FAILED with exit ${rc}'" \
+        has_line "monitoring install FAILED with exit ${rc}" "${err}"
+    check_not "[offline] ${l}: stderr has no '${TAIL_LINE}' (the installer didn't run)" has_line "${TAIL_LINE}" "${err}"
+    check "[offline] ${l}: no install log" test ! -e "${LOG}"
+    check "[offline] ${l}: no curl call" test ! -s "${S}/curl-calls"
+    check "[offline] ${l}: no dnf, yum or apt-get call" test ! -s "${S}/pkg-calls"
+    check_eq "[offline] ${l}: work dirs left in /tmp" "$(workdirs_left)" 0
+}
+# expect_refused_late <label> <message>: installer/install.sh refused it.
+expect_refused_late() {
+    local l="$1" msg="$2" err="/w/$1.err"
+    check_rc_nonzero "[offline] ${l}: post-install" "${rc}"
+    check "[offline] ${l}: output has '${OFFLINE_LINE}'" has_line "${OFFLINE_LINE}" "/w/${l}.out"
+    check "[offline] ${l}: install log has '${msg}'" has_line "${msg}" "/w/${l}-install.log"
+    check "[offline] ${l}: stderr has 'monitoring install FAILED with exit ${rc}'" \
+        has_line "monitoring install FAILED with exit ${rc}" "${err}"
+    check "[offline] ${l}: stderr has '${TAIL_LINE}'" has_line "${TAIL_LINE}" "${err}"
+    check "[offline] ${l}: no curl call" test ! -s "${S}/curl-calls"
+    check "[offline] ${l}: no dnf, yum or apt-get call" test ! -s "${S}/pkg-calls"
+    check_not "[offline] ${l}: no 'compose … up' call" grep -q -E '^docker compose .* up( |$)' "${S}/docker-calls"
+    check_eq "[offline] ${l}: work dirs left in /tmp" "$(workdirs_left)" 0
+}
+# offline_boot_checks <label>: a successful offline boot on a baked AMI.
+offline_boot_checks() {
+    local l="$1"
+    check_rc "[offline] ${l}: post-install" "${rc}" "/w/${l}.out" "/w/${l}.err"
+    check "[offline] ${l}: output has '${OFFLINE_LINE}'" has_line "${OFFLINE_LINE}" "/w/${l}.out"
+    check "[offline] ${l}: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check "[offline] ${l}: log has '${OFFLINE_LOG}'" has_line "${OFFLINE_LOG}" "${LOG}"
+    check "[offline] ${l}: log has 'skipping OS bootstrap (${expected})'" has_text "skipping OS bootstrap (${expected})" "${LOG}"
+    check "[offline] ${l}: no curl call" test ! -s "${S}/curl-calls"
+    check "[offline] ${l}: no dnf, yum or apt-get call" test ! -s "${S}/pkg-calls"
+    check_not "[offline] ${l}: the trace runs no curl, dnf, yum or apt-get" grep -q -E '^\++ (curl|dnf|yum|apt-get) ' "${LOG}"
+    check "[offline] ${l}: docker-calls has '${COMPOSE_UP_LINE} --pull never'" \
+        has_line "${COMPOSE_UP_LINE} --pull never" "${S}/docker-calls"
+    check_eq "[offline] ${l}: compose up calls" "$(grep -c -E '^docker compose .* up( |$)' "${S}/docker-calls" || true)" 1
+    check_not "[offline] ${l}: no pull in docker-calls" grep -q -E '(^| )pull( |$)' "${S}/docker-calls"
+    check "[offline] ${l}: ${MARKER} is unchanged" marker_as_baked
+    check_eq "[offline] ${l}: owner of the monitoring tree" "$(stat -c %U "${TREE}" 2>/dev/null)" "${user}"
+    check "[offline] ${l}: no aws call" test ! -s "${S}/aws-calls"
+    check_eq "[offline] ${l}: work dirs left in /tmp" "$(workdirs_left)" 0
+    if [[ "${ROLE}" == pc-gpu ]]; then
+        check "[offline] ${l}: log has 'NVIDIA GPU detected — offline mode: using the NVIDIA Container Toolkit in the AMI'" \
+            has_text 'NVIDIA GPU detected — offline mode: using the NVIDIA Container Toolkit in the AMI' "${LOG}"
+        check_not "[offline] ${l}: log has no 'installing nvidia-container-toolkit'" has_text 'installing nvidia-container-toolkit' "${LOG}"
+        check "[offline] ${l}: /etc/docker/daemon.json registers the nvidia runtime (nvidia-ctk runtime configure ran)" \
+            jq -e '.runtimes.nvidia' /etc/docker/daemon.json
+        check "[offline] ${l}: systemctl-calls has 'restart docker'" has_line 'systemctl restart docker' "${S}/systemctl-calls"
+        check_not "[offline] ${l}: compose/compute.gpu.yml has no __MONITORING_HOME__" \
+            has_text '__MONITORING_HOME__' "${TREE}/compose/compute.gpu.yml"
+    else
+        check_not "[offline] ${l}: log has no 'NVIDIA GPU detected'" has_text 'NVIDIA GPU detected' "${LOG}"
+        check_not "[offline] ${l}: systemctl-calls has no 'restart docker'" has_line 'systemctl restart docker' "${S}/systemctl-calls"
+    fi
+}
+
+scenario_bake() {
+    touch "${S}/fail-compose-pull"
+    bake bake-fail MONITORING_REF=localtest
+    rm -f "${S}/fail-compose-pull"
+    check_rc_nonzero "[bake] bake-fail: component with a failing image pre-pull" "${rc}"
+    check "[bake] bake-fail: stderr has 'docker compose pull failed for compose/${compute_compose}'" \
+        has_line "[monitoring-install][ERROR] docker compose pull failed for compose/${compute_compose}" /w/bake-fail.err
+    check "[bake] bake-fail: no ${MARKER} (it is written last)" test ! -e "${MARKER}"
+    check "[bake] bake-fail: the tree is in ${TREE}" test -r "${TREE}/installer/install.sh"
+    : > "${S}/docker-calls"
+    bake bake
+    bake_checks bake
+    check "[bake] bake: output has \"[build-ami] Resolved 'latest' -> localtest (${latest_url})\"" \
+        has_line "[build-ami] Resolved 'latest' -> localtest (${latest_url})" /w/bake.out
+    check "[bake] bake: output has '[build-ami] fetched tag localtest'" has_line '[build-ami] fetched tag localtest' /w/bake.out
+    echo "# info: package-manager calls in the two bakes: $(wc -l < "${S}/pkg-calls")"
+}
+
+scenario_offline_boot() {
+    bake bake MONITORING_REF=localtest
+    bake_checks bake
+    touch "${S}/offline-network"
+    reset_calls
+    post_install offline --offline
+    offline_boot_checks offline
+    reset_calls
+    post_install offline-ref localtest --offline
+    offline_boot_checks offline-ref
+    # The pinned Compose parses the offline command line: it only fails to
+    # reach a daemon. A bad --pull value or flag fails before that.
+    local out
+    out="$(DOCKER_HOST=unix:///nonexistent.sock /usr/libexec/docker/cli-plugins/docker-compose \
+        -f "${TREE}/compose/${compute_compose}" -p monitoring-compute up -d --pull never 2>&1)"
+    check "[offline] Compose accepts 'up -d --pull never' (it fails only at the daemon connection)" \
+        grep -q -F 'failed to connect to the docker API' <<<"${out}"
+    echo "# info: compose without a daemon: ${out}"
+}
+
+scenario_baked_default() {
+    bake bake MONITORING_REF=localtest
+    bake_checks bake
+    reset_calls
+    post_install baked localtest
+    check_rc "[baked-default] post-install.sh localtest" "${rc}" /w/baked.out /w/baked.err
+    check "[baked-default] install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check "[baked-default] fetched the tag tarball refs/tags/localtest.tar.gz" \
+        has_line "curl GET https://github.com/${SLUG}/archive/refs/tags/localtest.tar.gz rc=0" "${S}/curl-calls"
+    check "[baked-default] no ${MARKER}: the downloaded tree replaced the baked one" test ! -e "${MARKER}"
+    check "[baked-default] log has 'skipping OS bootstrap (${expected})'" has_text "skipping OS bootstrap (${expected})" "${LOG}"
+    check_not "[baked-default] log has no 'Offline mode'" has_text 'Offline mode' "${LOG}"
+    check "[baked-default] docker-calls has '${COMPOSE_UP_LINE}', the command of v3.0" has_line "${COMPOSE_UP_LINE}" "${S}/docker-calls"
+    check_not "[baked-default] docker-calls has no '--pull never'" has_text '--pull never' "${S}/docker-calls"
+    if [[ "${ROLE}" == pc-gpu ]]; then
+        check "[baked-default] log has 'NVIDIA GPU detected — installing nvidia-container-toolkit'" \
+            has_text 'NVIDIA GPU detected — installing nvidia-container-toolkit' "${LOG}"
+        check "[baked-default] curl-calls has the NVIDIA repository file" \
+            has_text 'https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo rc=0' "${S}/curl-calls"
+        check "[baked-default] pkg-calls has 'dnf -y install nvidia-container-toolkit'" \
+            has_line 'dnf -y install nvidia-container-toolkit' "${S}/pkg-calls"
+        check "[baked-default] systemctl-calls has 'restart docker'" has_line 'systemctl restart docker' "${S}/systemctl-calls"
+    else
+        check_eq "[baked-default] dnf, yum and apt-get calls" "$(wc -l < "${S}/pkg-calls")" 0
+    fi
+    touch "${S}/offline-network"
+    reset_calls
+    post_install after-default --offline
+    expect_refused_early after-default "$(no_marker_msg "${MARKER}")"
+}
+
+scenario_offline_no_marker() {
+    touch "${S}/offline-network"
+    reset_calls
+    post_install no-tree --offline
+    expect_refused_early no-tree "$(no_marker_msg "${MARKER}")"
+    check "[offline] no-tree: ${TREE} doesn't exist" test ! -e "${TREE}"
+    # A tree without the marker: from an AMI of an earlier release, or a
+    # tree that a default run downloaded.
+    rm -f "${S}/offline-network"
+    post_install online localtest
+    check_rc "[offline] online: post-install.sh localtest" "${rc}" /w/online.out /w/online.err
+    check "[offline] online: no ${MARKER}" test ! -e "${MARKER}"
+    touch "${S}/offline-network"
+    reset_calls
+    post_install tree-no-marker --offline
+    expect_refused_early tree-no-marker "$(no_marker_msg "${MARKER}")"
+    want_marker > "${MARKER}"
+    rm -f "${TREE}/installer/install.sh"
+    post_install no-installer --offline
+    expect_refused_early no-installer "$(no_marker_msg "${TREE}/installer/install.sh")"
+}
+
+scenario_offline_latest() {
+    stage_bake
+    touch "${S}/offline-network"
+    reset_calls
+    post_install latest-offline latest --offline
+    expect_refused_early latest-offline "${LATEST_MSG}"
+    check_not "[offline] latest-offline: no 'Resolved' line" has_text "Resolved 'latest'" /w/latest-offline.out
+    post_install latest-first --offline latest
+    expect_refused_early latest-first "${LATEST_MSG}"
+    check "[offline] latest: ${MARKER} is unchanged" marker_as_baked
+}
+
+scenario_offline_mismatch() {
+    stage_bake
+    touch "${S}/offline-network"
+    reset_calls
+    post_install mismatch v9.9 --offline
+    expect_refused_early mismatch "${MISMATCH_MSG}"
+    check "[offline] mismatch: ${MARKER} is unchanged" marker_as_baked
+}
+
+scenario_offline_head() {
+    stage_bake
+    touch "${S}/offline-network"
+    reset_calls
+    : > "${S}/logger-calls"
+    post_install head-offline --offline
+    expect_refused_late head-offline "${HEAD_MSG}"
+    check "[offline] head-offline: install log has 'Node type: head'" \
+        has_text '[monitoring-install] Node type: head' /w/head-offline-install.log
+    post_install head-continue --offline --compute-failure=continue
+    expect_refused_late head-continue "${HEAD_MSG}"
+    check "[offline] head-continue: stderr has '$(only_line head)'" has_line "$(only_line head)" /w/head-continue.err
+    check "[offline] head-continue: no logger call" test ! -s "${S}/logger-calls"
+}
+
+scenario_offline_runtime_down() {
+    stage_bake
+    touch "${S}/offline-network" "${S}/runtime-down"
+    reset_calls
+    post_install runtime-down --offline
+    expect_refused_late runtime-down "${RUNTIME_MSG}"
+    check "[offline] runtime-down: log has '${OFFLINE_LOG}'" has_line "${OFFLINE_LOG}" /w/runtime-down-install.log
+    check_not "[offline] runtime-down: log has no 'Running OS bootstrap'" has_text 'Running OS bootstrap' /w/runtime-down-install.log
+    # An installer refusal on a compute node, kept by --compute-failure=continue.
+    reset_calls
+    : > "${S}/logger-calls"
+    post_install runtime-continue --offline --compute-failure=continue
+    check_rc "[offline] runtime-continue: post-install.sh --offline --compute-failure=continue" "${rc}" \
+        /w/runtime-continue.out /w/runtime-continue.err
+    check "[offline] runtime-continue: stderr has 'monitoring install FAILED with exit 1'" \
+        has_line 'monitoring install FAILED with exit 1' /w/runtime-continue.err
+    check "[offline] runtime-continue: stderr has '${TAIL_LINE}'" has_line "${TAIL_LINE}" /w/runtime-continue.err
+    check "[offline] runtime-continue: stderr has the refusal (log tail)" has_line "${RUNTIME_MSG}" /w/runtime-continue.err
+    check "[offline] runtime-continue: stderr has the WARN line" has_line "$(warn_line 1 container-runtime 1)" /w/runtime-continue.err
+    check "[offline] runtime-continue: logger-calls has the WARN line" \
+        has_line "logger -t aws-parallelcluster-monitoring -p user.warning -- $(warn_line 1 container-runtime 1)" "${S}/logger-calls"
+    record_checks runtime-continue container-runtime
+    check "[offline] runtime-continue: no dnf, yum or apt-get call" test ! -s "${S}/pkg-calls"
+    check "[offline] runtime-continue: no curl call" test ! -s "${S}/curl-calls"
+    check_eq "[offline] runtime-continue: work dirs left in /tmp" "$(workdirs_left)" 0
+}
+
+scenario_offline_gpu_no_toolkit() {
+    command -v nvidia-ctk >/dev/null 2>&1 && setup_error "nvidia-ctk is on PATH; this scenario needs a node without it"
+    stage_bake
+    touch "${S}/offline-network"
+    reset_calls
+    post_install no-toolkit --offline
+    expect_refused_late no-toolkit "${TOOLKIT_MSG}"
+    check "[offline] no-toolkit: log has 'skipping OS bootstrap (${expected})'" \
+        has_text "skipping OS bootstrap (${expected})" /w/no-toolkit-install.log
+    check_not "[offline] no-toolkit: systemctl-calls has no 'restart docker'" has_line 'systemctl restart docker' "${S}/systemctl-calls"
+}
+
+scenario_offline_continue() {
+    touch "${S}/offline-network"
+    reset_calls
+    : > "${S}/logger-calls"
+    post_install cont --offline --compute-failure=continue
+    expect_kept cont 0 baked-tree
+    check "[offline] cont: stderr has '$(no_marker_msg "${MARKER}")'" has_line "$(no_marker_msg "${MARKER}")" /w/cont.err
+    check "[offline] cont: no curl call" test ! -s "${S}/curl-calls"
+    check "[offline] cont: no install log" test ! -e "${LOG}"
+}
+
+# ---------------------------------------------------------------------------
+# The Cluster Logs dashboard (ParallelCluster head node)
+# ---------------------------------------------------------------------------
+LOG_GROUP=/aws/parallelcluster/localtest-202611270000
+LOGS_DASH="${TREE}/grafana/dashboards/logs.json"
+# logs_wired <label> <partition>: the dashboard names the cluster's log
+# group, with the ARN in that partition.
+logs_wired() {
+    local l="$1" arn="arn:$2:logs:us-east-1:123456789012:log-group:${LOG_GROUP}:*"
+    check_rc "[logs] ${l}: post-install" "${rc}" "/w/${l}.out" "/w/${l}.err"
+    check "[logs] ${l}: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check "[logs] ${l}: log has 'Cluster Logs dashboard wired to ${LOG_GROUP}'" \
+        has_text "[monitoring-install] Cluster Logs dashboard wired to ${LOG_GROUP}" "${LOG}"
+    check_eq "[logs] ${l}: panels of logs.json that name ${arn}" "$(count_text "\"arn\": \"${arn}\"" "${LOGS_DASH}")" 7
+    check_eq "[logs] ${l}: panels of logs.json that name the log group" "$(count_text "\"name\": \"${LOG_GROUP}\"" "${LOGS_DASH}")" 7
+    check_not "[logs] ${l}: no __PLACEHOLDER__ left in logs.json" grep -q -E '__[A-Z][A-Z_]*__' "${LOGS_DASH}"
+}
+# logs_removed <label>: the cluster has no log group, or its ARN can't be
+# built: the dashboard is not installed.
+logs_removed() {
+    local l="$1"
+    check_rc "[logs] ${l}: post-install" "${rc}" "/w/${l}.out" "/w/${l}.err"
+    check "[logs] ${l}: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check "[logs] ${l}: logs.json is not installed" test ! -e "${LOGS_DASH}"
+    check_not "[logs] ${l}: log has no 'Cluster Logs dashboard wired to'" has_text 'Cluster Logs dashboard wired to' "${LOG}"
+    check "[logs] ${l}: the other dashboards are installed" test -r "${TREE}/grafana/dashboards/ParallelCluster.json"
+}
+scenario_logs() {
+    # A Region of another partition: the ARN names the partition of the
+    # role's own ARN.
+    echo aws-us-gov > "${S}/partition"
+    post_install gov localtest
+    logs_wired gov aws-us-gov
+    check_not "[logs] gov: logs.json has no arn:aws:logs" has_text 'arn:aws:logs:' "${LOGS_DASH}"
+    rm -f "${S}/partition"
+    # CloudWatch logs off: ParallelCluster writes NONE and "false".
+    echo '{"cluster": {"log_group_name": "NONE", "cw_logging_enabled": "false"}}' > /etc/chef/dna.json
+    post_install off localtest
+    logs_removed off
+    # Logs on, in the aws partition.
+    echo "{\"cluster\": {\"log_group_name\": \"${LOG_GROUP}\", \"cw_logging_enabled\": \"true\"}}" > /etc/chef/dna.json
+    post_install on localtest
+    logs_wired on aws
+    # The partition and the account can't be read.
+    touch "${S}/sts-down"
+    post_install sts-down localtest
+    logs_removed sts-down
+}
+# ---------------------------------------------------------------------------
+# The containers' AWS credentials (head and login nodes)
+# ---------------------------------------------------------------------------
+scenario_credentials() {
+    local p="${CREDS_DIR}/process.json" before
+    post_install boot localtest
+    check_rc "[creds] boot: post-install" "${rc}" /w/boot.out /w/boot.err
+    check "[creds] boot: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    role_checks
+    check_eq "[creds] boot: key in process.json" "$(jq -r .AccessKeyId "${p}" 2>/dev/null)" ASIAKEYONE
+    # The role's key rotates: the timer's next run writes the new key, and
+    # restarts nothing.
+    touch "${S}/rotated-credentials"
+    : > "${S}/docker-calls"
+    : > "${S}/systemctl-calls"
+    /usr/local/bin/refresh-ec2-credentials.sh > /w/rotation.out 2>&1
+    rc=$?
+    check_rc "[creds] rotation: refresh-ec2-credentials.sh" "${rc}" /w/rotation.out
+    check_eq "[creds] rotation: key in process.json" "$(jq -r .AccessKeyId "${p}" 2>/dev/null)" ASIAKEYTWO
+    check_eq "[creds] rotation: process.json group and mode" "$(stat -c '%G %a' "${p}" 2>/dev/null)" "monitoring-creds 640"
+    check_not "[creds] rotation: no 'docker restart', 'kill', 'stop' or 'compose' call" \
+        grep -q -E '^docker (restart|kill|stop|rm|compose)( |$)' "${S}/docker-calls"
+    check "[creds] rotation: no systemctl call" test ! -s "${S}/systemctl-calls"
+    # IMDS doesn't answer: the files of the last good run stay.
+    touch "${S}/imds-credentials-down"
+    before="$(sha256sum < "${p}")"
+    /usr/local/bin/refresh-ec2-credentials.sh > /w/imds-down.out 2>&1
+    rc=$?
+    check_rc_nonzero "[creds] imds-down: refresh-ec2-credentials.sh" "${rc}"
+    check_eq "[creds] imds-down: process.json unchanged" "$(sha256sum < "${p}")" "${before}"
+}
+# ---------------------------------------------------------------------------
+# The Slurm metrics source of a ParallelCluster head node
+# ---------------------------------------------------------------------------
+SLURM_UNIT=/etc/systemd/system/slurm_exporter.service
+SLURM_BIN=/usr/bin/prometheus-slurm-exporter
+# slurm_source <label> <exporter|native> [output file]
+slurm_source() {
+    local l="$1" want="$2" out="${3:-${LOG}}" cfg="${TREE}/prometheus/prometheus.yml"
+    check "[slurm] ${l}: output has 'Slurm metrics source: ${want} ('" has_text "[monitoring-install] Slurm metrics source: ${want} (" "${out}"
+    check "[slurm] ${l}: ${SNAPSHOT_ENV} has SLURM_METRICS_SOURCE=${want}" has_line "SLURM_METRICS_SOURCE=${want}" "${SNAPSHOT_ENV}"
+    if [[ "${want}" == native ]]; then
+        check_eq "[slurm] ${l}: slurm_openmetrics* jobs in prometheus.yml" "$(grep -c -E "^  - job_name: 'slurm_openmetrics" "${cfg}" || true)" 5
+        check_eq "[slurm] ${l}: slurm_exporter jobs in prometheus.yml" "$(count_text "job_name: 'slurm_exporter'" "${cfg}")" 0
+        check "[slurm] ${l}: no Slurm exporter unit or binary" test ! -e "${SLURM_UNIT}" -a ! -e "${SLURM_BIN}"
+    else
+        check_eq "[slurm] ${l}: slurm_exporter jobs in prometheus.yml" "$(count_text "job_name: 'slurm_exporter'" "${cfg}")" 1
+        check_eq "[slurm] ${l}: slurm_openmetrics* jobs in prometheus.yml" "$(grep -c -E "^  - job_name: 'slurm_openmetrics" "${cfg}" || true)" 0
+        check "[slurm] ${l}: the Slurm exporter unit and binary are installed" test -r "${SLURM_UNIT}" -a -x "${SLURM_BIN}"
+    fi
+    check_eq "[slurm] ${l}: BEGIN and END slurm_metrics lines" \
+        "$(grep -c -x -E '  # (BEGIN|END) slurm_metrics' "${cfg}" || true)" 2
+    save_config "slurm-${l}"
+}
+scenario_slurm_metrics() {
+    post_install boot localtest
+    check_rc "[slurm] boot: post-install" "${rc}" /w/boot.out /w/boot.err
+    check "[slurm] boot: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    role_checks
+    slurm_source boot exporter
+    # Nothing changed: the exporter keeps running.
+    : > "${S}/systemctl-calls"
+    installer rerun
+    check_rc "[slurm] rerun: install.sh" "${rc}" /w/rerun.out
+    check "[slurm] rerun: output has 'slurm_exporter runs the installed binary and unit: not restarted'" \
+        has_text '[monitoring-install] slurm_exporter runs the installed binary and unit: not restarted' /w/rerun.out
+    check_not "[slurm] rerun: systemctl-calls has no 'restart slurm_exporter'" has_line 'systemctl restart slurm_exporter' "${S}/systemctl-calls"
+    slurm_source rerun exporter /w/rerun.out
+    # slurmctld now serves its own metrics.
+    touch "${S}/native-metrics"
+    post_install native localtest
+    check_rc "[slurm] native: post-install" "${rc}" /w/native.out /w/native.err
+    check "[slurm] native: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    slurm_source native native
+    check "[slurm] native: log has 'Removed the Slurm exporter'" has_text '[monitoring-install] Removed the Slurm exporter' "${LOG}"
+    check "[slurm] native: systemctl-calls has 'disable --now slurm_exporter.service'" \
+        has_line 'systemctl disable --now slurm_exporter.service' "${S}/systemctl-calls"
+    # And no longer does.
+    rm -f "${S}/native-metrics"
+    post_install back localtest
+    check_rc "[slurm] back: post-install" "${rc}" /w/back.out /w/back.err
+    slurm_source back exporter
+}
+# A node whose AMI has the container runtime: a first boot and a re-run,
+# both through the fast path, with no package-manager call.
+scenario_prebaked() {
+    local phase
+    for phase in boot rerun; do
+        : > "${S}/pkg-calls"
+        post_install "${phase}" localtest
+        check_rc "[${phase}] post-install" "${rc}" "/w/${phase}.out" "/w/${phase}.err"
+        check "[${phase}] install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+        check "[${phase}] log has 'skipping OS bootstrap (${expected})'" has_text "skipping OS bootstrap (${expected})" "${LOG}"
+        check_eq "[${phase}] dnf, yum and apt-get calls" "$(wc -l < "${S}/pkg-calls")" 0
+        check_eq "[${phase}] owner of the monitoring tree" "$(stat -c %U "${TREE}" 2>/dev/null)" "${user}"
+        role_checks
+        [[ "${monitoring_node}" == 1 ]] && save_config "prebaked-${phase}"
+        # A re-run without --role finds the role that the first run saved.
+        [[ "${ROLE}" == pcsla-compute ]] && LA_ROLE_SOURCE="saved identity"
+    done
+    check_eq "[rerun] post-install.sh work dirs left in /tmp" "$(workdirs_left)" 0
+}
+case "${SCENARIO}" in
+    prebaked)               scenario_prebaked ;;
+    logs)                   scenario_logs ;;
+    credentials)            scenario_credentials ;;
+    slurm-metrics)          scenario_slurm_metrics ;;
+    default)                scenario_default ;;
+    res-twice)              scenario_res_twice ;;
+    latest-redirect)        scenario_latest_redirect ;;
+    latest-unresolvable)    scenario_latest_unresolvable ;;
+    fail-late)              scenario_fail_late ;;
+    fail-early)             scenario_fail_early ;;
+    fail-dcgm)              scenario_fail_dcgm ;;
+    opts)                   scenario_opts ;;
+    retention)              scenario_retention ;;
+    bake)                   scenario_bake ;;
+    offline-boot)           scenario_offline_boot ;;
+    baked-default)          scenario_baked_default ;;
+    offline-no-marker)      scenario_offline_no_marker ;;
+    offline-latest)         scenario_offline_latest ;;
+    offline-mismatch)       scenario_offline_mismatch ;;
+    offline-head)           scenario_offline_head ;;
+    offline-runtime-down)   scenario_offline_runtime_down ;;
+    offline-gpu-no-toolkit) scenario_offline_gpu_no_toolkit ;;
+    offline-continue)       scenario_offline_continue ;;
+esac
+
+echo "# ${fails} check(s) failed"
+[[ "${fails}" == 0 ]]

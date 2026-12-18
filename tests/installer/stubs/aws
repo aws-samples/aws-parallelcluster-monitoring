@@ -1,0 +1,104 @@
+#!/bin/bash
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Stub AWS CLI of the installer harness. Records "aws <service> <operation>
+# <parameter name>" in /w/state/aws-calls, and never prints a value that it
+# was given.
+#   ssm get-parameter */admin-password  exit 255 until put-parameter stored
+#                                       one, then that value
+#   ssm get-parameter */cognito         a Cognito parameter whose client
+#                                       secret is the run's canary
+#                                       (/w/state/canary)
+#   ssm put-parameter */admin-password  stores --value in
+#                                       /w/state/admin-password
+#   pcs get-cluster                     the slurmctld address 10.0.0.10
+#   sts get-caller-identity             account 123456789012 and the role
+#                                       localtest, in the partition named in
+#                                       /w/state/partition (default: aws).
+#                                       With the switch /w/state/sts-down,
+#                                       exit 254
+#   anything else                       exit 0
+set -u
+state=/w/state
+svc="${1:-}"
+op="${2:-}"
+name="" value="" query="" overwrite=0 have_value=0
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+    case "${args[i]}" in
+        --name)      name="${args[i+1]:-}" ;;
+        --value)     value="${args[i+1]:-}"; have_value=1 ;;
+        --query)     query="${args[i+1]:-}" ;;
+        --overwrite) overwrite=1 ;;
+    esac
+done
+echo "aws ${svc} ${op} ${name}" >> "${state}/aws-calls"
+
+print_param() { # print_param <value file>; honors --query Parameter.Value
+    if [[ "${query}" == "Parameter.Value" ]]; then
+        cat "$1"; echo
+    else
+        printf '{"Parameter":{"Name":"%s","Type":"SecureString","Value":"%s","Version":1}}\n' \
+            "${name}" "$(sed 's/"/\\"/g' "$1")"
+    fi
+}
+
+case "${svc} ${op}" in
+    "ssm get-parameter")
+        case "${name}" in
+            */admin-password)
+                if [[ ! -s "${state}/admin-password" ]]; then
+                    echo "An error occurred (ParameterNotFound) when calling the GetParameter operation: (stub)" >&2
+                    exit 255
+                fi
+                print_param "${state}/admin-password"
+                ;;
+            */cognito)
+                printf '{"user_pool_id":"us-east-1_x","client_id":"cid","client_secret":"%s","domain":"d","region":"us-east-1"}' \
+                    "$(cat "${state}/canary")" > "${state}/cognito.json"
+                print_param "${state}/cognito.json"
+                ;;
+            *)
+                echo "An error occurred (ParameterNotFound) when calling the GetParameter operation: (stub)" >&2
+                exit 255
+                ;;
+        esac
+        ;;
+    "ssm put-parameter")
+        case "${name}" in
+            */admin-password)
+                if [[ -s "${state}/admin-password" && "${overwrite}" == 0 ]]; then
+                    echo "An error occurred (ParameterAlreadyExists) when calling the PutParameter operation: (stub)" >&2
+                    exit 254
+                fi
+                [[ "${have_value}" == 1 ]] || { echo "stub aws: put-parameter without --value" >&2; exit 252; }
+                printf '%s' "${value}" > "${state}/admin-password"
+                ;;
+        esac
+        echo '{"Version": 1, "Tier": "Standard"}'
+        ;;
+    "pcs get-cluster")
+        # installer/platform/pcs.sh asks for the SLURMCTLD endpoint's private
+        # address.
+        echo "10.0.0.10"
+        ;;
+    "sts get-caller-identity")
+        if [[ -f "${state}/sts-down" ]]; then
+            echo "An error occurred (AccessDenied) when calling the GetCallerIdentity operation: (stub: sts-down)" >&2
+            exit 254
+        fi
+        partition="$(cat "${state}/partition" 2>/dev/null)" || partition=""
+        partition="${partition:-aws}"
+        arn="arn:${partition}:sts::123456789012:assumed-role/localtest/i-0123456789abcdef0"
+        if [[ "${query}" == "Account" ]]; then
+            echo "123456789012"
+        elif [[ "${query}" == "Arn" ]]; then
+            echo "${arn}"
+        else
+            printf '{"UserId":"AROAEXAMPLE:i-0123456789abcdef0","Account":"123456789012","Arn":"%s"}\n' "${arn}"
+        fi
+        ;;
+esac
+exit 0

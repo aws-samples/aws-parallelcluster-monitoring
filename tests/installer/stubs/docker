@@ -1,0 +1,174 @@
+#!/bin/bash
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Stub docker of the installer harness. There is no Docker daemon in the
+# container. Every call is recorded in /w/state/docker-calls as
+# "docker <args>".
+#
+# Switches (files in /w/state):
+#   fake-runtime     act as if Docker 25 and the pinned Compose plugin were
+#                    installed, as on an AMI that has them: install.sh takes
+#                    the fast path from the first boot
+#   runtime-down     info exits 1 (the daemon doesn't answer)
+#   fail-compose-up  compose ... up prints an image pull error and exits 1
+#   fail-dcgm-start  compose ... up prints the NVIDIA runtime hook error that
+#                    stops dcgm-exporter at container start and exits 1;
+#                    node-exporter runs (see inspect)
+#   fail-compose-pull, offline-network
+#                    compose ... pull prints a registry error and exits 1
+#
+# Without fake-runtime, every call exits 127 until the OS bootstrap installs
+# the real CLI (/usr/bin/docker), so install.sh runs the bootstrap. Then:
+#   --version                   the real CLI (fake-runtime: a stub line)
+#   info                        a stub server line; with --format or -f
+#                               '{{.DockerRootDir}}', /var/lib/docker
+#   compose ... version|config  the real CLI (fake-runtime: a stub version
+#                               line, and the pinned Compose binary for
+#                               config)
+#   compose ... up              exit 0, unless fail-compose-up or
+#                               fail-dcgm-start. An up of compose/head.yml
+#                               that includes the prometheus service starts
+#                               the stand-in of the prometheus container's
+#                               process (stand-ins/prometheus), once.
+#   compose ... pull            exit 0, unless fail-compose-pull or
+#                               offline-network (the AMI build's pre-pull)
+#   exec -i                     consumes stdin
+#   inspect -f FORMAT prometheus
+#                               once the stand-in runs: its PID for
+#                               {{.State.Pid}}, 0 for {{.RestartCount}},
+#                               running for {{.State.Status}}, and
+#                               running/0 for both. Before that, exit 1, as
+#                               for a container that doesn't exist.
+#   inspect -f '{{.State.Running}}' <name>
+#                               true for node-exporter under
+#                               fail-dcgm-start, else false (no daemon, so
+#                               no container runs)
+#   kill [-s SIGNAL] <name>     sends the signal to the stand-in when the
+#                               name is prometheus, and adds the name to
+#                               /w/state/docker-kill: Docker records a
+#                               container that "docker kill" signals as
+#                               stopped by hand, and doesn't start it again
+#                               at the next boot
+#   ps                          prints nothing (no container runs)
+#   anything else               exit 0
+S=/w/state
+echo "docker $*" >> "${S}/docker-calls"
+real=""
+for c in /usr/bin/docker /usr/local/bin/docker; do
+    if [[ -x "${c}" ]]; then real="${c}"; break; fi
+done
+# inside.sh installs the pinned Compose binary here.
+harness_compose=/usr/local/libexec/monitoring-installer-test/docker-compose
+if [[ -z "${real}" && ! -f "${S}/fake-runtime" ]]; then
+    echo "docker: command not found (stub: the real CLI is not installed yet)" >&2
+    exit 127
+fi
+standin_pid() {
+    local pid
+    pid="$(cat "${S}/prometheus.pid" 2>/dev/null)" || return 1
+    [[ -n "${pid}" && -d "/proc/${pid}" ]] || return 1
+    echo "${pid}"
+}
+start_standin() {
+    standin_pid >/dev/null && return 0
+    rm -f "${S}/prometheus.pid"
+    # Its stdio is closed, so that the installer's tee doesn't wait for it.
+    /t/stand-ins/prometheus </dev/null >/dev/null 2>&1 &
+    local _
+    for _ in $(seq 1 100); do
+        standin_pid >/dev/null && return 0
+        /usr/bin/sleep 0.05
+    done
+    echo "stub docker: the prometheus stand-in did not start" >&2
+    return 1
+}
+case "${1:-}" in
+    --version)
+        [[ -n "${real}" ]] && exec "${real}" "$@"
+        echo "Docker version 25.0.14, build stub" ;;
+    info)
+        if [[ -f "${S}/runtime-down" ]]; then
+            echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running? (stub: runtime-down)" >&2
+            exit 1
+        fi
+        if [[ " $* " == *"{{.DockerRootDir}}"* ]]; then
+            echo /var/lib/docker
+        else
+            echo "Server Version: 25.0.14 (stub, no daemon in the harness)"
+        fi ;;
+    compose)
+        file="" seen_up=0 services=() skip=0
+        args=("${@:2}")
+        for ((i = 0; i < ${#args[@]}; i++)); do
+            a="${args[i]}"
+            if [[ "${skip}" == 1 ]]; then skip=0; continue; fi
+            case "${a}" in
+                -f) file="${args[i+1]:-}"; skip=1 ;;
+                -p|--pull) skip=1 ;;
+                -*) ;;
+                up) seen_up=1 ;;
+                *) if [[ "${seen_up}" == 1 ]]; then services+=("${a}"); fi ;;
+            esac
+        done
+        for a in "${@:2}"; do
+            case "${a}" in
+                version|config)
+                    [[ -n "${real}" ]] && exec "${real}" "$@"
+                    if [[ "${a}" == config ]]; then exec "${harness_compose}" "${@:2}"; fi
+                    version="$(cat "${S}/compose-version" 2>/dev/null)" || version=""
+                    version="${version:-v0.0.0}"
+                    if [[ " $* " == *" --short "* ]]; then echo "${version#v}"; else echo "Docker Compose version ${version}"; fi
+                    exit 0 ;;
+                up)
+                    if [[ -f "${S}/fail-compose-up" ]]; then
+                        echo "Error response from daemon: Get \"https://quay.io/v2/\": dial tcp: lookup quay.io: no such host (stub: fail-compose-up)" >&2
+                        exit 1
+                    fi
+                    if [[ -f "${S}/fail-dcgm-start" ]]; then
+                        echo "Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: error running prestart hook #0: exit status 1, stdout: , stderr: Auto-detected mode as 'legacy' nvidia-container-cli: initialization error: nvml error: driver not loaded: unknown (stub: fail-dcgm-start)" >&2
+                        exit 1
+                    fi
+                    if [[ "${file}" == */compose/head.yml ]] \
+                        && { [[ ${#services[@]} -eq 0 ]] || [[ " ${services[*]} " == *" prometheus "* ]]; }; then
+                        start_standin || exit 1
+                    fi
+                    exit 0 ;;
+                pull)
+                    if [[ -f "${S}/fail-compose-pull" || -f "${S}/offline-network" ]]; then
+                        echo "Error response from daemon: Get \"https://quay.io/v2/\": dial tcp: lookup quay.io: no such host (stub: compose pull)" >&2
+                        exit 1
+                    fi
+                    exit 0 ;;
+            esac
+        done ;;
+    exec)
+        [[ " $* " == *" -i "* ]] && cat > /dev/null ;;
+    inspect)
+        name="${*: -1}"
+        if [[ " $* " == *" {{.State.Running}} "* ]]; then
+            if [[ -f "${S}/fail-dcgm-start" && "${name}" == node-exporter ]]; then
+                echo true
+            else
+                echo false
+            fi
+        elif [[ "${name}" == prometheus ]]; then
+            pid="$(standin_pid)" || { echo "Error: No such object: prometheus" >&2; exit 1; }
+            case " $* " in
+                *" {{.State.Pid}} "*) echo "${pid}" ;;
+                *" {{.State.Status}}/{{.RestartCount}} "*) echo running/0 ;;
+                *" {{.State.Status}} "*) echo running ;;
+                *" {{.RestartCount}} "*) echo 0 ;;
+            esac
+        fi ;;
+    kill)
+        name="${*: -1}" sig=KILL
+        if [[ "${2:-}" == -s || "${2:-}" == --signal ]]; then sig="${3:-KILL}"; fi
+        echo "${name}" >> "${S}/docker-kill"
+        if [[ "${name}" == prometheus ]] && pid="$(standin_pid)"; then
+            kill -s "${sig#SIG}" "${pid}"
+        fi ;;
+    ps) ;;
+esac
+exit 0

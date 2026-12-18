@@ -1,0 +1,22 @@
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# The container image of each operating system that the installer harness
+# runs in, pinned by digest: <os> <image>:<tag>@sha256:<digest>. Docker pulls
+# by the digest; the tag is for the reader. None comes from Docker Hub.
+#
+# To move an operating system to a newer build, pull its image, read the
+# digest and replace the line:
+#   docker pull public.ecr.aws/amazonlinux/amazonlinux:2023
+#   docker image inspect --format '{{json .RepoDigests}}' public.ecr.aws/amazonlinux/amazonlinux:2023
+# The prepared images (lib.sh) are built again when a line changes.
+al2023 public.ecr.aws/amazonlinux/amazonlinux:2023.12.20261217.0@sha256:fac8d9a44a3e7aa9bdff0457e32af541b2b317fe9673bf6cca3f0fc61f4670db
+al2 public.ecr.aws/amazonlinux/amazonlinux:2.0.20261217.0@sha256:e1a63d2ddd76ef1eff37b50108d54db84be2e8b172f3f52debbdab8757934a58
+ubuntu2204 public.ecr.aws/ubuntu/ubuntu:22.04@sha256:4209ce1ac21c1b5cd9ce7d6e2e575dfc260aa1153edc4bb9bda73f77e3d2ab10
+ubuntu2404 public.ecr.aws/ubuntu/ubuntu:24.04@sha256:f528130bb87ae2c55775462176ce57177008b21d705c54b93964ac915db789fe
+ubuntu2604 public.ecr.aws/ubuntu/ubuntu:26.04@sha256:b9cc851925f944293bc482b65ac026c8aac7cb8deec319604f62bf1d4728a43f
+rhel9 registry.access.redhat.com/ubi9/ubi:9.9-1797496107@sha256:35c93b76060e80aa3c44d2581b35e8d8bc1273e49af5fcb26de3ddf0c8d2c61c
+rhel10 registry.access.redhat.com/ubi10/ubi:10.3-1797496979@sha256:9eb2c13b59afb3323196fce465fdb9a5c36234f6de3cf3c687798f16fe995184
+rocky9 quay.io/rockylinux/rockylinux:9.9@sha256:bb5755f96bec05ff26165e779ec843d7167544be9e50770508f307019a6d05c4
+rocky10 quay.io/rockylinux/rockylinux:10.3@sha256:d24beedc58f79b9e0e9289fedaa4fcbcbe692b1438883a86f177fd7c51053ca8
