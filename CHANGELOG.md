@@ -553,6 +553,131 @@ need nothing.
   `pcs-create.sh` create the IAM policy `PREFIX-compute-nodes` when it
   doesn't exist, and `teardown.sh` deletes it.
 
+### Validation
+This release was validated live on 2026-12-18 in us-east-1, on six clusters
+and an EC2 instance that stood in for an Amazon RES desktop. The
+ParallelCluster head nodes were c6i.large, with `Imds.Secured: true`:
+- ParallelCluster 3.16.3, Amazon Linux 2023, native Slurm metrics,
+  CloudWatch logs on, a static c6i.large compute node and a static
+  g4dn.xlarge GPU node: created with v3.4.3 and upgraded in place;
+- ParallelCluster 3.16.3, RHEL 9.9, native Slurm metrics, no compute node:
+  created with v3.4.3 and upgraded in place;
+- ParallelCluster 3.15.1, Amazon Linux 2, the Slurm exporter path, no
+  compute node: created with v3.4.1 and upgraded in place;
+- AWS PCS, Slurm 26.05, the AWS PCS sample AMI for Amazon Linux 2023, a
+  login node and a static c6i.large compute node: created with v3.4.3 and
+  upgraded in place;
+- ParallelCluster 3.16.3, Amazon Linux 2023, the Slurm exporter path,
+  CloudWatch logs on, a static c6i.large compute node: created with this
+  release from the README's quickstart;
+- ParallelCluster 3.15.1, Amazon Linux 2, the Slurm exporter path, no
+  compute node: created with this release.
+On the three nodes created with v3.4.3, nginx was first set back to 1.30.8
+under the tag `nginx:1.30-alpine`, as on a node installed before
+2026-12-14. The first and the fourth cluster had Amazon RES discovery on.
+Test fixtures served marker series under the five reserved families and
+under other names: a test exporter on port 9400 of the CPU compute nodes
+and on ports 9100 and 9400 of the RES stand-in, two files in
+node_exporter's textfile directory of those compute nodes, and a push to
+the Pushgateway. The commands of this section ran as printed, by the
+cluster's default user on the nodes, and from a workstation for the AWS CLI
+and `pcluster` commands, with the branch under test in place of vNEXT in
+the upgrade command, the placeholders replaced and a prefix added to the
+IAM policies' names. These checks passed:
+- **Series from scrape targets.** Before the upgrade, Prometheus stored
+  every marker series: 37 on the first cluster and 30 on AWS PCS. After it,
+  it kept only what the fix lets pass: from port 9400, the `DCGM_*` marker;
+  from port 9100 and the textfiles, the markers outside the reserved names;
+  from the push, the `node_*` marker and the one under a name of its own,
+  and not the pushed `up`. The fresh install kept the same. Every other
+  target kept every metric name, the GPU node's 42 on port 9400 and the
+  head node's 390 on port 9100 included. Run through Grafana before and
+  after the upgrade, the 424 panel queries of the first cluster and the 337
+  of AWS PCS returned the same series, and none failed.
+- **Same-node targets.** On the RHEL 9.9 head node on v3.4.3, Prometheus
+  tried `[::1]` 16 times in 180 seconds, on ports 6820 and 9106, and 18
+  times in 180 seconds across a restart of its container, also on 9090 and
+  9091. Each attempt was refused, and Prometheus then connected to
+  127.0.0.1. After the upgrade, captures of the same length saw no attempt
+  to `[::1]`. On the four upgraded clusters, the label sets of `up` were
+  the same before and after the upgrade.
+- **nginx.** On the three nodes with 1.30.8, the upgrade recreated the
+  nginx container and no other, and nginx then printed 1.30.9. Probed every
+  0.2 seconds, the landing page and Grafana's health endpoint didn't answer
+  for at most 0.8 seconds. The manual fix, run on the RHEL node on v3.4.3,
+  also recreated only nginx, which then ran 1.30.9. From v3.4.1 the upgrade
+  recreated four containers, as v3.4.2's notes describe.
+- **The queue policy.** On the cluster created from the README, the IAM
+  policy simulator printed `allowed` for the head node's role and
+  `explicitDeny` four times for the queue's role. On its compute node, with
+  the queue's role, a read of either Grafana parameter, and a read by path
+  from `/` or `/parallelcluster`, failed with an explicit deny. On the
+  first cluster, created with v3.4.3's docs, the queue roles printed
+  `allowed`. After the change under step 2, `pcluster update-cluster` ended
+  within 4 minutes, with the compute fleet running and no instance
+  replaced, and both queue roles printed `explicitDeny`. The same reads
+  then failed. On AWS PCS, after the two commands on the compute node
+  group's role, the simulator printed `explicitDeny` four times and the
+  reads failed the same way, by path from `/pcs` too. A queue without `Iam`
+  printed `implicitDeny`. Every compute node with the new policy stayed
+  online in Systems Manager, and answered Run Command and a Session Manager
+  port forward. CloudTrail's event history listed each denied call with the
+  role session that made it. No call read a parameter.
+- **The admin password.** After the two commands under step 4, the journal
+  showed `Admin password updated in Grafana DB`. Through nginx the old
+  password got 401 and the new one 200, and a session signed in before the
+  change was still signed in. On AWS PCS, without the second command, the
+  login node applied a new password 51 seconds after it was put, at the
+  timer's next run.
+- **Amazon RES discovery.** On the RHEL node, on v3.4.3 with discovery on,
+  v3.4.3's own upgrade command removed the `res_instances` job, as Fixed
+  describes. On ParallelCluster and on AWS PCS, this release's upgrade
+  without `RES_ENVIRONMENT_NAME` kept the job, and the Check printed `1`
+  and the name. On AWS PCS, a later installer run without the variable kept
+  the job too. On the new Amazon Linux 2023 cluster, the README's command
+  turned discovery on, and a later upgrade kept it. The commands to turn it
+  off removed the job and the saved name.
+- **Amazon Linux 2.** The upgrade from v3.4.1 and the fresh install
+  finished without an error, and the installer created the account
+  `monitoring-grafana`. With that account removed, v3.4.3's upgrade command
+  failed on the same node with the two messages that Fixed quotes, and this
+  release's upgrade then completed. Grafana's socket directory was
+  `472:472` with mode 755, also after a reboot of each head node. The TLS
+  key had mode 600, where v3.4.1 left 644, and an account outside the
+  `docker` group couldn't read it. No other operating system got the
+  account.
+- **The test harness.** `pc-create.sh --dryrun` passed and gave both queues
+  the compute nodes' policy, which `teardown.sh` then deleted.
+- **No regression.** The Verify commands under Security printed what
+  Security describes on all six clusters, and `0` on v3.4.3. v3.4.2's
+  Verify commands printed what v3.4.2's Security entry describes on all six
+  clusters. On the first cluster and on AWS PCS, the fifth printed the same
+  start times before the upgrade and more than an hour after it, after the
+  instance role's key had changed, the queue policy had been applied and
+  the admin password replaced. v3.4.3's Check commands printed what
+  v3.4.3's notes describe. The landing page, the redirect from `http://`,
+  Grafana's health and login pages, `/prometheus/` and `/pushgateway/` (200
+  on the node and through SSM port forwarding, 403 through the node's
+  private IP) and `/slurmexporter/` (nginx's 404) gave the same results
+  before and after the upgrade, and on the new clusters. Signed in as admin
+  through nginx with a session cookie, every dashboard rendered without an
+  error after the upgrade and on the new clusters: 13 with CloudWatch logs
+  on, 12 on the others.
+Validation found no defect in the stack. A new unit test failed on GitHub's
+runners: it compared the inode numbers of the old and the new TLS key, and
+ext4 gives a freed inode number to the next file created. The test now
+keeps the old key open. No node runs it.
+Not validated live: the Slurm exporter's port 9092 on an operating system
+whose hosts file maps `localhost` to `::1`, which the unit tests cover with
+the other 13 targets; RHEL 10, Rocky Linux 10 and Ubuntu; arm64; a real
+Amazon RES environment, for which an instance with RES's tag stood in; GPU
+nodes on AWS PCS; Amazon Cognito, though the queue role was denied the read
+of its parameter by name; the AWS GovCloud (US) and China Regions, which
+the policy simulator covers; a rule that limits the metadata service on an
+AWS PCS login node; `test-clusters/pcs-create.sh`; ParallelCluster 3.14;
+upgrades from releases other than v3.4.3 and, on Amazon Linux 2, v3.4.1;
+custom AMIs and the offline boot mode; and `MonitoringInstallFailed` from a
+compute node, which the rule tests cover.
 ## v3.4.3 — 2026-12-17
 
 Bug fixes. On ParallelCluster clusters with CloudWatch logs off, the
