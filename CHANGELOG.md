@@ -554,6 +554,7 @@ need nothing.
   doesn't exist, and `teardown.sh` deletes it.
 
 ### Validation
+
 This release was validated live on 2026-12-18 in us-east-1, on six clusters
 and an EC2 instance that stood in for an Amazon RES desktop. The
 ParallelCluster head nodes were c6i.large, with `Imds.Secured: true`:
@@ -572,6 +573,7 @@ ParallelCluster head nodes were c6i.large, with `Imds.Secured: true`:
   release from the README's quickstart;
 - ParallelCluster 3.15.1, Amazon Linux 2, the Slurm exporter path, no
   compute node: created with this release.
+
 On the three nodes created with v3.4.3, nginx was first set back to 1.30.8
 under the tag `nginx:1.30-alpine`, as on a node installed before
 2026-12-14. The first and the fourth cluster had Amazon RES discovery on.
@@ -585,15 +587,18 @@ and `pcluster` commands, with the branch under test in place of vNEXT in
 the upgrade command, the placeholders replaced and a prefix added to the
 IAM policies' names. These checks passed:
 - **Series from scrape targets.** Before the upgrade, Prometheus stored
-  every marker series: 37 on the first cluster and 30 on AWS PCS. After it,
-  it kept only what the fix lets pass: from port 9400, the `DCGM_*` marker;
-  from port 9100 and the textfiles, the markers outside the reserved names;
-  from the push, the `node_*` marker and the one under a name of its own,
-  and not the pushed `up`. The fresh install kept the same. Every other
-  target kept every metric name, the GPU node's 42 on port 9400 and the
-  head node's 390 on port 9100 included. Run through Grafana before and
-  after the upgrade, the 424 panel queries of the first cluster and the 337
-  of AWS PCS returned the same series, and none failed.
+  every marker series except the three that were pushed under
+  `cluster_cost_*`, `slurm_snapshot_*` and `node_textfile_*`, names that
+  v3.4.3's Pushgateway rule already drops: 37 on the first cluster, and 30
+  on AWS PCS, where nothing was pushed. After it, it kept only what the fix
+  lets pass: from port 9400, the `DCGM_*` marker; from port 9100 and the
+  textfiles, the markers outside the reserved names; from the push, the
+  `node_*` marker and the one under a name of its own, and not the pushed
+  `up`. The fresh install kept the same. Every other target kept every
+  metric name, the GPU node's 42 on port 9400 and the head node's 390 on
+  port 9100 included. Run through Grafana before and after the upgrade, the
+  424 panel queries of the first cluster and the 337 of AWS PCS returned
+  the same series, and none failed.
 - **Same-node targets.** On the RHEL 9.9 head node on v3.4.3, Prometheus
   tried `[::1]` 16 times in 180 seconds, on ports 6820 and 9106, and 18
   times in 180 seconds across a restart of its container, also on 9090 and
@@ -663,10 +668,12 @@ IAM policies' names. These checks passed:
   through nginx with a session cookie, every dashboard rendered without an
   error after the upgrade and on the new clusters: 13 with CloudWatch logs
   on, 12 on the others.
+
 Validation found no defect in the stack. A new unit test failed on GitHub's
 runners: it compared the inode numbers of the old and the new TLS key, and
 ext4 gives a freed inode number to the next file created. The test now
 keeps the old key open. No node runs it.
+
 Not validated live: the Slurm exporter's port 9092 on an operating system
 whose hosts file maps `localhost` to `::1`, which the unit tests cover with
 the other 13 targets; RHEL 10, Rocky Linux 10 and Ubuntu; arm64; a real
@@ -678,6 +685,7 @@ AWS PCS login node; `test-clusters/pcs-create.sh`; ParallelCluster 3.14;
 upgrades from releases other than v3.4.3 and, on Amazon Linux 2, v3.4.1;
 custom AMIs and the offline boot mode; and `MonitoringInstallFailed` from a
 compute node, which the rule tests cover.
+
 ## v3.4.3 — 2026-12-17
 
 Bug fixes. On ParallelCluster clusters with CloudWatch logs off, the
