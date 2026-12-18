@@ -5,8 +5,8 @@ fails when a proxy_pass target isn't the listen address or the Unix socket
 of a service in compose/head.yml. These tests run its scan and its table of
 listen addresses on strings and dicts, without Docker. They also run the
 installer's reload_nginx with bash and a stub docker, and check the
-directory of Grafana's socket, which the check can't see, and the image
-pins of compose/*.yml.
+directory of Grafana's socket, which the check can't see, how the installer
+creates it, and the image pins of compose/*.yml.
 """
 import copy
 import glob
@@ -19,9 +19,11 @@ import tempfile
 import unittest
 
 from . import test_queries as q
+from .test_units import shell_function
 
 NGINX_CONF = os.path.join(q.REPO, "nginx", "conf.d", "nginx.conf")
 SCRIPT = os.path.join(q.REPO, ".github", "ci", "check-nginx-proxy.py")
+COMMON_SH = os.path.join(q.REPO, "installer", "common.sh")
 INSTALL_SH = os.path.join(q.REPO, "installer", "install.sh")
 HEAD_YML = os.path.join(q.REPO, "compose", "head.yml")
 TMPFILES = os.path.join(q.REPO, "systemd", "aws-parallelcluster-monitoring-tmpfiles.conf")
@@ -336,6 +338,46 @@ class SocketDirectoryTest(unittest.TestCase):
         self.assertTrue(entrypoint[0].endswith(" && exec /run.sh \"$$@\"', 'grafana-entrypoint']"), entrypoint)
 
 
+# A stub command: logs its name and arguments to $STUB/log, then exits with
+# the status that the test set for this call in $STUB/NAME.rc: the n-th
+# word for the n-th call, the last word after that, 0 without the file.
+STUB_COMMAND = r'''#!/bin/sh
+name="${0##*/}"
+printf '%s %s\n' "$name" "$*" >> "$STUB/log"
+[ -e "$STUB/$name.rc" ] || exit 0
+n="$(grep -c "^$name " "$STUB/log")"
+set -- $(cat "$STUB/$name.rc")
+[ "$n" -le "$#" ] || n="$#"
+eval "exit \${$n}"
+'''
+# getent passwd ID and getent group ID find an entry when the test created
+# $STUB/passwd-ID or $STUB/group-ID.
+STUB_GETENT = r'''#!/bin/sh
+printf 'getent %s\n' "$*" >> "$STUB/log"
+[ -e "$STUB/$1-$2" ] || exit 2
+echo "someone:x:$2:"
+'''
+# stat prints what the test put in $STUB/stat.out.
+STUB_STAT = r'''#!/bin/sh
+printf 'stat %s\n' "$*" >> "$STUB/log"
+cat "$STUB/stat.out"
+'''
+TMPFILES_CONF = "/etc/tmpfiles.d/aws-parallelcluster-monitoring.conf"
+INSTALL_ENTRY = "install -m 0644 %s/systemd/aws-parallelcluster-monitoring-tmpfiles.conf %s" % (q.REPO, TMPFILES_CONF)
+CREATE = "systemd-tmpfiles --create " + TMPFILES_CONF
+PASSWD = "getent passwd 472"
+GROUP = "getent group 472"
+GROUPADD = "groupadd --system --gid 472 monitoring-grafana"
+USERADD = ("useradd --system --uid 472 --gid 472 --no-create-home --home-dir / --shell /sbin/nologin "
+           "--comment Grafana container user, aws-parallelcluster-monitoring monitoring-grafana")
+STAT = "stat -c %u:%g %a " + SOCKET_DIR
+ACCOUNT_CREATED = ("[monitoring-install] Created the local account monitoring-grafana (uid 472, gid 472, no login): "
+                   "this systemd needs an account for the owner of Grafana's socket directory\n")
+READY = "[monitoring-install] Grafana's socket directory %s is ready (uid 472, mode 0755)\n" % SOCKET_DIR
+NOT_CREATED = ("[monitoring-install][ERROR] systemd-tmpfiles could not create %s, the directory of Grafana's "
+               "socket\n" % SOCKET_DIR)
+
+
 def images(text):
     """The image of every service of a compose file. For a reference
     written ${VARIABLE:-default}, the default."""
@@ -344,6 +386,105 @@ def images(text):
         m = re.fullmatch(r"\$\{[A-Z_]+:-(.+)\}", value)
         found.append(m.group(1) if m else value.strip("'\""))
     return found
+
+
+class SocketDirectoryInstallTest(unittest.TestCase):
+    """installer/common.sh's install_grafana_socket_dir, with stubs of
+    install, systemd-tmpfiles, getent, groupadd, useradd and stat first on
+    PATH. systemd 219, on Amazon Linux 2, rejects the entry's numeric owner
+    while uid 472 has no account: v3.4.2 and v3.4.3 stopped there. The
+    installer then creates the account and runs systemd-tmpfiles again.
+    Where systemd-tmpfiles accepts the entry, it creates no account."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.bin = os.path.join(self.dir, "bin")
+        os.mkdir(self.bin)
+        for name, script in (("install", STUB_COMMAND), ("systemd-tmpfiles", STUB_COMMAND),
+                             ("groupadd", STUB_COMMAND), ("useradd", STUB_COMMAND), ("getent", STUB_GETENT),
+                             ("stat", STUB_STAT)):
+            path = os.path.join(self.bin, name)
+            with open(path, "w") as f:
+                f.write(script)
+            os.chmod(path, 0o755)
+        self.put("stat.out", "472:472 755\n")
+
+    def put(self, name, text=""):
+        with open(os.path.join(self.dir, name), "w") as f:
+            f.write(text)
+
+    def install_socket_dir(self):
+        """Run the function. Returns (the result, the stubs' log lines)."""
+        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], STUB=self.dir)
+        result = subprocess.run(
+            ["bash", "-c", '. "$1/installer/common.sh" && MONITORING_HOME="$1" && install_grafana_socket_dir', "_",
+             q.REPO],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=env)
+        return result, q.read(os.path.join(self.dir, "log")).split("\n")[:-1]
+
+    def test_no_account_where_systemd_tmpfiles_accepts_the_entry(self):
+        result, log = self.install_socket_dir()
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, READY, ""))
+        self.assertEqual(log, [INSTALL_ENTRY, CREATE, STAT])
+
+    def test_the_account_is_created_where_systemd_tmpfiles_refuses_the_entry(self):
+        self.put("systemd-tmpfiles.rc", "1 0")
+        result, log = self.install_socket_dir()
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, ACCOUNT_CREATED + READY, ""))
+        self.assertEqual(log, [INSTALL_ENTRY, CREATE, PASSWD, GROUP, GROUPADD, USERADD, CREATE, STAT])
+
+    def test_a_group_with_the_gid_is_used(self):
+        self.put("systemd-tmpfiles.rc", "1 0")
+        self.put("group-472")
+        result, log = self.install_socket_dir()
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, ACCOUNT_CREATED + READY, ""))
+        self.assertEqual(log, [INSTALL_ENTRY, CREATE, PASSWD, GROUP, USERADD, CREATE, STAT])
+
+    def test_a_refusal_with_a_user_472_is_fatal(self):
+        # The entry failed for another reason: no account command runs.
+        self.put("systemd-tmpfiles.rc", "1")
+        self.put("passwd-472")
+        result, log = self.install_socket_dir()
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", NOT_CREATED))
+        self.assertEqual(log, [INSTALL_ENTRY, CREATE, PASSWD])
+
+    def test_an_account_that_cannot_be_created_is_fatal(self):
+        for command, expected in (("groupadd", [GROUPADD]), ("useradd", [GROUPADD, USERADD])):
+            with self.subTest(fails=command):
+                for name in ("log", "groupadd.rc", "useradd.rc"):
+                    if os.path.exists(os.path.join(self.dir, name)):
+                        os.remove(os.path.join(self.dir, name))
+                self.put("systemd-tmpfiles.rc", "1 0")
+                self.put(command + ".rc", "9")
+                result, log = self.install_socket_dir()
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", NOT_CREATED))
+                self.assertEqual(log, [INSTALL_ENTRY, CREATE, PASSWD, GROUP] + expected)
+
+    def test_a_second_refusal_is_fatal(self):
+        self.put("systemd-tmpfiles.rc", "1 1")
+        result, log = self.install_socket_dir()
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (1, ACCOUNT_CREATED, NOT_CREATED))
+        self.assertEqual(log, [INSTALL_ENTRY, CREATE, PASSWD, GROUP, GROUPADD, USERADD, CREATE])
+
+    def test_another_owner_or_mode_is_fatal(self):
+        # Docker creates a missing bind-mount source as root:root.
+        self.put("stat.out", "0:0 755\n")
+        result, log = self.install_socket_dir()
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertEqual(result.stderr, "[monitoring-install][ERROR] %s is not owned by uid 472 with mode 0755, so "
+                         "Grafana can't create its socket there: 0:0 755\n" % SOCKET_DIR)
+        self.assertEqual(log, [INSTALL_ENTRY, CREATE, STAT, STAT])
+
+    def test_the_account_has_grafanas_uid(self):
+        # The uid of Grafana's user in its container, and the owner that the
+        # tmpfiles.d entry names.
+        uid = re.search(r"^GRAFANA_UID=(\d+)$", q.read(COGNITO_SH), re.M).group(1)
+        entry = [line.split() for line in q.read(TMPFILES).split("\n") if line.startswith("d %s " % SOCKET_DIR)]
+        self.assertEqual([fields[3:5] for fields in entry], [[uid, uid]])
+        account = shell_function(q.read(COMMON_SH), "add_grafana_socket_owner")
+        self.assertIn("    local id=%s name=monitoring-grafana\n" % uid, account)
+        self.assertEqual(PASSWD.split()[-1], uid)
 
 
 class ImagePinTest(unittest.TestCase):

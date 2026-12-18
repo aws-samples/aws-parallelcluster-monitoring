@@ -473,6 +473,29 @@ install_aws_config() {
 }
 
 # ---------------------------------------------------------------------------
+# Give uid 472, the owner of Grafana's socket directory, a local account:
+# the system group and user monitoring-grafana, with uid and gid 472, home
+# /, no home directory, the shell /sbin/nologin and a locked password. Only
+# install_grafana_socket_dir calls this, and only where systemd-tmpfiles
+# refuses the directory's entry. Returns 1 when a user already has uid 472,
+# because the entry then failed for another reason, or when the account
+# can't be created. A group that already has gid 472 is used as it is.
+# Nobody can sign in as this account, and it adds no access: Grafana's
+# container already runs as uid 472, which owns Grafana's files on the node
+# by number.
+# ---------------------------------------------------------------------------
+add_grafana_socket_owner() {
+    local id=472 name=monitoring-grafana
+    if getent passwd "${id}" >/dev/null; then
+        return 1
+    fi
+    getent group "${id}" >/dev/null || groupadd --system --gid "${id}" "${name}" || return 1
+    useradd --system --uid "${id}" --gid "${id}" --no-create-home --home-dir / --shell /sbin/nologin \
+        --comment "Grafana container user, aws-parallelcluster-monitoring" "${name}" || return 1
+    log "Created the local account ${name} (uid ${id}, gid ${id}, no login): this systemd needs an account for the owner of Grafana's socket directory"
+}
+
+# ---------------------------------------------------------------------------
 # Create the directory of Grafana's Unix socket, which nginx proxies
 # /grafana/ to: /run/aws-parallelcluster-monitoring/grafana, owned by
 # Grafana's user (uid 472), mode 0755, in a root-owned parent. Only root and
@@ -482,13 +505,26 @@ install_aws_config() {
 # owner and mode of a directory that Docker created (root:root) when it
 # bind-mounted a missing path. Called before the stack starts: Grafana
 # can't start without the directory.
+#
+# The entry names the owner by number. systemd before the versions that
+# accept a numeric owner without an account looks the number up in the user
+# database and rejects the entry: Amazon Linux 2 has systemd 219, which
+# prints "Unknown user '472'". There, and only there, the installer creates
+# the account monitoring-grafana (add_grafana_socket_owner) and runs
+# systemd-tmpfiles again, so the same entry also works at every boot. On
+# every other operating system the first run succeeds, and no account is
+# created.
 # ---------------------------------------------------------------------------
 install_grafana_socket_dir() {
     local dir=/run/aws-parallelcluster-monitoring/grafana
-    install -m 0644 "${MONITORING_HOME}/systemd/aws-parallelcluster-monitoring-tmpfiles.conf" \
-        /etc/tmpfiles.d/aws-parallelcluster-monitoring.conf
-    systemd-tmpfiles --create /etc/tmpfiles.d/aws-parallelcluster-monitoring.conf \
-        || die "systemd-tmpfiles could not create ${dir}, the directory of Grafana's socket"
+    local conf=/etc/tmpfiles.d/aws-parallelcluster-monitoring.conf
+    install -m 0644 "${MONITORING_HOME}/systemd/aws-parallelcluster-monitoring-tmpfiles.conf" "${conf}"
+    if ! systemd-tmpfiles --create "${conf}"; then
+        add_grafana_socket_owner \
+            || die "systemd-tmpfiles could not create ${dir}, the directory of Grafana's socket"
+        systemd-tmpfiles --create "${conf}" \
+            || die "systemd-tmpfiles could not create ${dir}, the directory of Grafana's socket"
+    fi
     [[ "$(stat -c '%u:%g %a' "${dir}")" == "472:472 755" ]] \
         || die "${dir} is not owned by uid 472 with mode 0755, so Grafana can't create its socket there: $(stat -c '%u:%g %a' "${dir}" 2>&1)"
     log "Grafana's socket directory ${dir} is ready (uid 472, mode 0755)"
