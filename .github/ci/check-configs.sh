@@ -14,8 +14,9 @@
 #                test file; promtool check rules on the dashboards' queries
 #   compose      docker compose config on the rendered compose files, and
 #                the head node's listen addresses, Grafana's Unix socket,
-#                Prometheus's configuration mount, credential-group grants
-#                and how the containers that call AWS get credentials
+#                Prometheus's configuration mount, credential-group grants,
+#                how the containers that call AWS get credentials, and the
+#                image pins
 #   nginx        nginx -T on nginx/conf.d, and check-nginx-proxy.py on its
 #                output: every proxy_pass target is the listen address or
 #                the Unix socket of a service in the rendered compose/head.yml
@@ -228,6 +229,19 @@ check_compose() {
                    or (.key | test("^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)$")))] == []'
     expect compute.gpu "the default dcgm-exporter image is pinned by digest" \
         '.services["dcgm-exporter"].image | test("@sha256:[0-9a-f]{64}$")'
+    # Compose pulls an image only when the node doesn't have it. A tag that
+    # moves, as nginx:1.30-alpine did, leaves a node at the image of its
+    # first install through every upgrade. So nginx names its patch release
+    # and its digest, and every image an exact version or a digest: an
+    # upgrade then ends with the images that the release names.
+    expect head "nginx is pinned by patch release and by digest" \
+        '.services.nginx.image | test("^nginx:[0-9]+\\.[0-9]+\\.[0-9]+-alpine@sha256:[0-9a-f]{64}$")'
+    for f in head compute compute.gpu; do
+        expect "${f}" "every image names an exact version or a digest" \
+            '[.services[].image
+              | test(":v?[0-9]+\\.[0-9]+\\.[0-9]+([-.][0-9A-Za-z.-]+)?(@sha256:[0-9a-f]{64})?$") or test("@sha256:[0-9a-f]{64}$")]
+             | length > 0 and all'
+    done
 }
 
 check_nginx() {

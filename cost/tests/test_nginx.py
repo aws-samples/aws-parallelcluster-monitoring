@@ -5,9 +5,11 @@ fails when a proxy_pass target isn't the listen address or the Unix socket
 of a service in compose/head.yml. These tests run its scan and its table of
 listen addresses on strings and dicts, without Docker. They also run the
 installer's reload_nginx with bash and a stub docker, and check the
-directory of Grafana's socket, which the check can't see.
+directory of Grafana's socket, which the check can't see, and the image
+pins of compose/*.yml.
 """
 import copy
+import glob
 import importlib.util
 import os
 import re
@@ -27,6 +29,12 @@ COGNITO_SH = os.path.join(q.REPO, "custom-metrics", "refresh-grafana-cognito.sh"
 SOCKET_DIR = "/run/aws-parallelcluster-monitoring/grafana"
 SOCKET = SOCKET_DIR + "/grafana.sock"
 SOCKET_TARGET = "http://unix:%s:/" % SOCKET
+COMPOSE_FILES = os.path.join(q.REPO, "compose", "*.yml")
+# nginx's image: the patch release and the digest.
+NGINX_PIN_RE = re.compile(r"nginx:\d+\.\d+\.\d+-alpine@sha256:[0-9a-f]{64}")
+# An image reference that ends in a version of three numbers, with or
+# without a suffix and a digest, or in a digest.
+EXACT_IMAGE_RE = re.compile(r".*(:v?\d+\.\d+\.\d+([-.][0-9A-Za-z.-]+)?(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})")
 NOT_A_FORM = "neither http://IP:PORT nor http://unix:PATH:, so it can't be matched to a service of compose/head.yml"
 
 
@@ -326,6 +334,49 @@ class SocketDirectoryTest(unittest.TestCase):
         entrypoint = re.findall(r"^    entrypoint: (.*)$", block, re.M)
         self.assertEqual(len(entrypoint), 1)
         self.assertTrue(entrypoint[0].endswith(" && exec /run.sh \"$$@\"', 'grafana-entrypoint']"), entrypoint)
+
+
+def images(text):
+    """The image of every service of a compose file. For a reference
+    written ${VARIABLE:-default}, the default."""
+    found = []
+    for value in re.findall(r"^\s*image:\s*(\S+)\s*$", q.without_comments(text), re.M):
+        m = re.fullmatch(r"\$\{[A-Z_]+:-(.+)\}", value)
+        found.append(m.group(1) if m else value.strip("'\""))
+    return found
+
+
+class ImagePinTest(unittest.TestCase):
+    """Compose pulls an image only when the node doesn't have it, so a tag
+    that moves leaves a node at the image of its first install through
+    every upgrade: nginx:1.30-alpine stayed at 1.30.8 on nodes installed
+    before 1.30.9. Every image names an exact version, and nginx its digest
+    too, so an upgrade ends with the images that the release names."""
+
+    def test_nginx_is_pinned_by_patch_release_and_digest(self):
+        nginx = re.findall(r"^    image: (\S+)$", service_block(q.read(HEAD_YML), "nginx"), re.M)
+        self.assertEqual(len(nginx), 1)
+        self.assertIsNotNone(NGINX_PIN_RE.fullmatch(nginx[0]), nginx[0])
+
+    def test_every_image_names_an_exact_version(self):
+        found = []
+        for path in sorted(glob.glob(COMPOSE_FILES)):
+            for image in images(q.read(path)):
+                found.append(image)
+                with self.subTest(file=os.path.basename(path), image=image):
+                    self.assertIsNotNone(EXACT_IMAGE_RE.fullmatch(image))
+        # Six on the head node, one on a compute node and two on a GPU node.
+        self.assertEqual(len(found), 9)
+
+    def test_a_moving_tag_fails(self):
+        for image in ("nginx:1.30-alpine", "nginx:latest", "nginx", "nginx:1", "nginx:stable-alpine",
+                      "grafana/grafana:13.3", "localhost:5000/nginx", "prom/prometheus:v3"):
+            with self.subTest(image=image):
+                self.assertIsNone(EXACT_IMAGE_RE.fullmatch(image))
+        # nginx needs the digest as well as the patch release.
+        for image in ("nginx:1.30.9-alpine", "nginx:1.30-alpine@sha256:" + "0" * 64, "nginx@sha256:" + "0" * 64):
+            with self.subTest(image=image):
+                self.assertIsNone(NGINX_PIN_RE.fullmatch(image))
 
 
 class ReloadNginxTest(unittest.TestCase):

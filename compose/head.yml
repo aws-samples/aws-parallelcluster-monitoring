@@ -159,16 +159,21 @@ services:
       - '__MONITORING_HOME__/www:/usr/share/nginx/html'
       # Grafana's socket, read-only: nginx connects to it, and can't replace it.
       - '/run/aws-parallelcluster-monitoring/grafana:/run/aws-parallelcluster-monitoring/grafana:ro'
-    # Stable-branch tag: it follows the 1.30.x patch releases. nginx opens a
-    # new stable branch each April; review this tag then.
-    image: nginx:1.30-alpine
+    # Pinned by patch release and by digest (the image index, which covers
+    # amd64 and arm64). Compose pulls an image only when the node doesn't
+    # have it, so a tag that moves, as 1.30-alpine did, left a node at the
+    # patch release of its first install through every later run. With the
+    # release and the digest in the pin, an upgrade pulls the image that
+    # this release names and recreates the container. Bump both at every
+    # nginx patch release; nginx opens a new stable branch each April.
+    image: nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
 
   cloudwatch-exporter:
     container_name: cloudwatch-exporter
     # Not on the host network: the exporter takes a port but no listen
     # address, so under network_mode: host it would listen on every
     # interface. Published on 127.0.0.1 only; Prometheus scrapes
-    # localhost:9106.
+    # 127.0.0.1:9106.
     ports:
       - '127.0.0.1:9106:9106'
     pid: host
