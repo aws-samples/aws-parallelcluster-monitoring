@@ -4,7 +4,9 @@
 #
 # Usage: pc-create.sh [--dryrun]
 #   --dryrun  Write the configuration and validate it with
-#             `pcluster create-cluster --dryrun true`. Creates nothing.
+#             `pcluster create-cluster --dryrun true`. Creates nothing but
+#             the compute nodes' IAM policy, ${PREFIX}-compute-nodes, which
+#             the validation looks up. teardown.sh deletes it.
 #
 # Runs the pcluster CLI on PATH, or $PCLUSTER. Its version is the version of
 # the cluster it creates.
@@ -40,6 +42,10 @@ SharedStorage:
       FileSystemId: ${FSX_ID}"
 fi
 TAGS_YAML="$(tag_list pc | jq -r '.[] | "  - Key: \(.Key | tojson)\n    Value: \(.Value | tojson)"')"
+# The queues' policy for SSM access. A job can use its node's role, and
+# AmazonSSMManagedInstanceCore would let it read the Grafana admin password
+# and the Cognito settings (iam/README.md, "Compute nodes").
+COMPUTE_POLICY_ARN="$(compute_policy_arn)"
 
 mkdir -p "${STATE}"
 CONFIG="${STATE}/pc-cluster.yaml"
@@ -100,7 +106,7 @@ Scheduling:
             - ${REPO}
       Iam:
         AdditionalIamPolicies:
-          - Policy: arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+          - Policy: ${COMPUTE_POLICY_ARN}
     - Name: gpu
       ComputeResources:
         - Name: g4dnxlarge
@@ -123,7 +129,7 @@ Scheduling:
             - ${REPO}
       Iam:
         AdditionalIamPolicies:
-          - Policy: arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore${SHARED_STORAGE}
+          - Policy: ${COMPUTE_POLICY_ARN}${SHARED_STORAGE}
 Tags:
 ${TAGS_YAML}
 Monitoring:

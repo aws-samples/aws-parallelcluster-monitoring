@@ -57,6 +57,9 @@ PCS_CLUSTER="${PREFIX}-pcs"
 STATE="${TC_DIR}/.state"
 TAG_KEY="aws-parallelcluster-monitoring-test"
 POST_INSTALL_URL="https://raw.githubusercontent.com/${REPO}/${REF}/post-install.sh"
+# The IAM policy that the ParallelCluster queues and the AWS PCS compute nodes
+# get for SSM access: iam/monitoring-compute-node-policy.json.
+COMPUTE_POLICY_NAME="${PREFIX}-compute-nodes"
 
 require() { # require VARIABLE DESCRIPTION
     if [[ -z "${!1}" ]]; then
@@ -82,4 +85,26 @@ tag_list() { # tag_list VALUE
 # The tags as a JSON object (AWS PCS).
 tag_map() { # tag_map VALUE
     tag_list "$1" | jq -c 'map({key: .Key, value: .Value}) | from_entries'
+}
+
+# Print the ARN of the compute nodes' IAM policy, or nothing when the account
+# has no policy of that name. JSON output: with text output, the AWS CLI
+# applies the query to each page of the list by itself.
+find_compute_policy() {
+    aws iam list-policies --scope Local --output json \
+        --query "Policies[?PolicyName=='${COMPUTE_POLICY_NAME}'].Arn" | jq -r '.[0] // empty'
+}
+
+# Print the ARN of the compute nodes' IAM policy. Creates the policy first,
+# from iam/monitoring-compute-node-policy.json, if it doesn't exist.
+compute_policy_arn() {
+    local arn
+    arn="$(find_compute_policy)" || return 1
+    if [[ -z "${arn}" ]]; then
+        arn="$(aws iam create-policy --policy-name "${COMPUTE_POLICY_NAME}" \
+            --policy-document "file://${TC_DIR}/../iam/monitoring-compute-node-policy.json" \
+            --tags "$(tag_list iam)" --query Policy.Arn --output text)" || return 1
+        echo "Created the IAM policy ${COMPUTE_POLICY_NAME}" >&2
+    fi
+    echo "${arn}"
 }

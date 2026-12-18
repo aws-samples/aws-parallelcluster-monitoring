@@ -2,7 +2,8 @@
 # Delete everything that pc-create.sh, efs-create.sh and pcs-create.sh
 # created, in reverse dependency order: the ParallelCluster cluster (its
 # deletion runs while the AWS PCS resources are deleted), the AWS PCS
-# resources, then the EFS file system. Blocks until they're gone.
+# resources, the compute nodes' IAM policy, then the EFS file system. Blocks
+# until they're gone.
 #
 # Safe to re-run: it skips what is already gone. Uses the pcluster CLI on
 # PATH, or $PCLUSTER, of the cluster's version.
@@ -110,6 +111,17 @@ fi
 # ─── EFS, once the ParallelCluster cluster is gone ───────────────────────
 if command -v "${PCLUSTER}" >/dev/null; then
     wait_until 60 30 "ParallelCluster ${PC_CLUSTER} to be deleted" pc_gone && delete_password parallelcluster "${PC_CLUSTER}"
+fi
+# The compute nodes' IAM policy, now that the roles that had it are gone: the
+# queues' roles with the ParallelCluster cluster, the AWS PCS compute role
+# above.
+compute_policy="$(find_compute_policy)"
+if [[ -n "${compute_policy}" ]]; then
+    if aws iam delete-policy --policy-arn "${compute_policy}" 2>/dev/null; then
+        echo "  deleted IAM policy ${COMPUTE_POLICY_NAME}"
+    else
+        echo "WARNING: could not delete the IAM policy ${compute_policy}: a role may still have it. Detach it, then run teardown.sh again" >&2
+    fi
 fi
 echo "[3/3] EFS"
 if [[ -f "${STATE}/efs.env" ]]; then

@@ -1,0 +1,44 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SsmAgentSessionManagerAndRunCommand",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:UpdateInstanceInformation",
+        "ssmmessages:CreateControlChannel",
+        "ssmmessages:CreateDataChannel",
+        "ssmmessages:OpenControlChannel",
+        "ssmmessages:OpenDataChannel",
+        "ec2messages:AcknowledgeMessage",
+        "ec2messages:DeleteMessage",
+        "ec2messages:FailMessage",
+        "ec2messages:GetEndpoint",
+        "ec2messages:GetMessages",
+        "ec2messages:SendReply"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyTheGrafanaParametersOfEveryCluster",
+      "Effect": "Deny",
+      "Action": "ssm:*",
+      "Resource": [
+        "arn:*:ssm:*:*:parameter/parallelcluster/*/grafana/*",
+        "arn:*:ssm:*:*:parameter/pcs/*/grafana/*"
+      ]
+    },
+    {
+      "Sid": "DenyReadsByPathAboveThem",
+      "Effect": "Deny",
+      "Action": "ssm:GetParametersByPath",
+      "Resource": [
+        "arn:*:ssm:*:*:parameter/",
+        "arn:*:ssm:*:*:parameter/parallelcluster",
+        "arn:*:ssm:*:*:parameter/parallelcluster/*",
+        "arn:*:ssm:*:*:parameter/pcs",
+        "arn:*:ssm:*:*:parameter/pcs/*"
+      ]
+    }
+  ]
+}
