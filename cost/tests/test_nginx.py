@@ -563,11 +563,19 @@ class TlsKeyTest(unittest.TestCase):
 
     def test_a_world_readable_key_of_an_earlier_run_is_replaced(self):
         inode = self.leave_files(0o644)
-        result, modes = self.create(tls_key_block())
-        self.assertEqual((result.returncode, result.stderr), (0, ""))
-        self.assertEqual(modes, (0o600, 0o644))
-        self.assertNotEqual(os.stat(os.path.join(self.ssl, "nginx.key")).st_ino, inode)
-        self.assertEqual(q.read(os.path.join(self.ssl, "nginx.key")), "")
+        key = os.path.join(self.ssl, "nginx.key")
+        # The earlier key stays open during the run. Its inode is then still
+        # in use, so the new key can't get the same number: ext4 gives a
+        # freed inode number to the next file created.
+        with open(key) as earlier:
+            result, modes = self.create(tls_key_block())
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            self.assertEqual(modes, (0o600, 0o644))
+            self.assertEqual(os.fstat(earlier.fileno()).st_ino, inode)
+            self.assertNotEqual(os.stat(key).st_ino, inode)
+            # The earlier file was removed, not written over.
+            self.assertEqual(earlier.read(), "earlier\n")
+        self.assertEqual(q.read(key), "")
 
     def test_v343_left_the_key_world_readable(self):
         # The negative control: the stub shows the defect with v3.4.3's lines.
