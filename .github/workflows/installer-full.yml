@@ -1,0 +1,80 @@
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# The installer's full matrix: weekly, on demand, and on every push to main
+# and every pull request that changes the installer, the AMI build component
+# or the harness. It needs no AWS account and no secrets. Unlike ci.yml's
+# installer job, it uses the network:
+#
+#   matrix            tests/installer/matrix.sh full: the runs of ci.yml,
+#                     plus the ones that install Docker, the Compose plugin
+#                     and the NVIDIA Container Toolkit from the operating
+#                     systems', Docker's and NVIDIA's repositories, on every
+#                     supported operating system.
+#   release-download  .github/ci/check-release-download.sh: the lookup of
+#                     the latest release and the download of its tarball,
+#                     with post-install.sh's own functions, against GitHub.
+#
+# A weekly run that fails without a change in this repository shows that
+# something a node boot depends on has changed upstream: a package, a
+# repository, a download or GitHub's redirect. tests/README.md describes the
+# harness.
+name: Installer (full matrix)
+
+on:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'post-install.sh'
+      - 'installer/**'
+      - 'parallelcluster-setup/build-custom-ami-component.sh'
+      - 'tests/installer/**'
+      - '.github/workflows/installer-full.yml'
+      - '.github/ci/check-release-download.sh'
+  pull_request:
+    paths:
+      - 'post-install.sh'
+      - 'installer/**'
+      - 'parallelcluster-setup/build-custom-ami-component.sh'
+      - 'tests/installer/**'
+      - '.github/workflows/installer-full.yml'
+      - '.github/ci/check-release-download.sh'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-full-${{ github.event.pull_request.number || github.ref }}
+  # Every push to main keeps its own result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  matrix:
+    name: Installer in OS containers, with the OS bootstrap
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The full matrix of installer runs
+        run: tests/installer/matrix.sh full
+
+  release-download:
+    name: Latest release lookup and tarball, as post-install.sh does them
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The latest release and its tarball
+        run: .github/ci/check-release-download.sh

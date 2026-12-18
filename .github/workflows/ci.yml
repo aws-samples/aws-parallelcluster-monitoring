@@ -2,14 +2,20 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 #
-# Static checks on every push to main and on every pull request. They need no
+# Checks on every push to main and on every pull request: lint, the
+# configuration files, the dashboards and the Markdown links, the unit tests,
+# and the installer, run in OS containers that have no network. They need no
 # AWS account and no secrets. Each step runs one command from the repository
-# root, so a check can be repeated locally with the same command; the
-# checks in .github/ci/check-configs.sh need Docker.
+# root, so a check can be repeated locally with the same command; the checks
+# in .github/ci/check-configs.sh and the installer runs need Docker.
+# tests/README.md says what each check covers. The installer runs that
+# install from package repositories are in installer-full.yml.
 #
-# The tools are pinned here by version and SHA-256. The Prometheus, nginx and
-# cloudwatch-exporter images are the ones compose/head.yml deploys, so the
-# configurations are checked by the versions that run them.
+# The tools are pinned here by version and SHA-256, the Python images by
+# digest, and the operating system images of the installer runs by digest in
+# tests/installer/images. The Prometheus, nginx and cloudwatch-exporter
+# images are the ones compose/head.yml deploys, so the configurations are
+# checked by the versions that run them.
 name: CI
 
 on:
@@ -65,7 +71,7 @@ jobs:
       - name: shellcheck
         run: |
           shellcheck --version
-          git ls-files -z -- '*.sh' | xargs -0 shellcheck -x
+          git ls-files -z -- '*.sh' 'tests/installer/stubs/*' 'tests/installer/stand-ins/*' | xargs -0 shellcheck -x
       - name: yamllint
         run: |
           yamllint --version
@@ -104,10 +110,12 @@ jobs:
       - name: cloudwatch-exporter configuration
         run: .github/ci/check-configs.sh cloudwatch
       # The unit tests' Python images have no jq, so they skip these tests.
-      - name: refresh-ec2-credentials.sh against a stub IMDS (needs jq)
+      - name: The scripts that need jq, against stubs of IMDS and SSM
         env:
           MONITORING_TESTS_REQUIRE_JQ: "1"
-        run: python3 -B -m unittest discover -s cost/tests -t cost -p test_credentials.py -v
+        run: |
+          python3 -B -m unittest discover -s cost/tests -t cost -p test_credentials.py -v
+          python3 -B -m unittest discover -s cost/tests -t cost -p test_grafana_secrets.py -v
 
   dashboards-and-docs:
     name: Dashboards and Markdown links
@@ -159,3 +167,33 @@ jobs:
         run: |
           docker run --rm --network none --user "$(id -u):$(id -g)" -v "${PWD}:/w:ro" -w /w "${IMAGE}" \
               python3 -B -m unittest discover -s cost/tests -t cost
+
+  installer:
+    name: Installer in OS containers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      # post-install.sh and installer/install.sh as root in OS containers,
+      # with stubs for IMDS, GitHub, aws, docker and systemctl. See
+      # tests/README.md.
+      - name: The installer runs that need no network
+        run: tests/installer/matrix.sh pr
+
+  unit-tests-al2:
+    name: Unit tests (Amazon Linux 2, bash 4.2 and gawk 4.0)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      # The oldest bash and awk that the installer supports. The image is the
+      # harness's Amazon Linux 2 image, which has python3 and jq.
+      - name: python3 -m unittest discover -s cost/tests -t cost
+        run: |
+          image="$(tests/installer/image.sh al2 head)"
+          docker run --rm --network none --user "$(id -u):$(id -g)" -e MONITORING_TESTS_REQUIRE_JQ=1 \
+              -v "${PWD}:/w:ro" -w /w "${image}" python3 -B -m unittest discover -s cost/tests -t cost
