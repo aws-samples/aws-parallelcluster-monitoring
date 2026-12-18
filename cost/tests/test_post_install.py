@@ -1,0 +1,668 @@
+"""post-install.sh, the script that every node runs at boot.
+
+It parses the arguments, resolves "latest", downloads and extracts the tree,
+or with --offline takes the tree baked into the AMI, hands off to
+installer/install.sh, and applies --compute-failure when the install fails.
+A defect here fails every new node, and on ParallelCluster repeated failures
+put the cluster in protected mode.
+
+These tests run the whole script with bash, as an ordinary user, from a copy
+whose absolute paths point into a temp root (shell_sandbox.py). Stubs stand
+in for curl (GitHub: the releases/latest redirect and the tag and branch
+tarballs), sleep, logger, chown and id. The tree that the stub curl serves
+holds a stand-in installer/install.sh, which prints what post-install.sh
+hands it, writes the node-type and component files when told to, and exits
+with the status it is given.
+"""
+import io
+import os
+import re
+import stat
+import tarfile
+import unittest
+
+from . import test_queries as q
+from .shell_sandbox import Sandbox
+
+SLUG = "aws-samples/aws-parallelcluster-monitoring"
+# The absolute paths of post-install.sh that the sandbox moves.
+ROOTS = ("/etc/parallelcluster", "/var/log", "/var/lib/prometheus", "/opt", "/home/ubuntu")
+OPTIONS = ("Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, "
+           "--offline")
+USAGE = "Usage: post-install.sh [ref] [repo_slug] [options]. " + OPTIONS
+RULE = "============================================================="
+LOGGER = "logger -t aws-parallelcluster-monitoring -p user.warning -- "
+RECORD_HEAD = ("# HELP aws_parallelcluster_monitoring_install_failed The monitoring install failed in this "
+               "component, and post-install.sh --compute-failure=continue kept the node.\n"
+               "# TYPE aws_parallelcluster_monitoring_install_failed gauge\n")
+
+# GitHub. Records "<url> rc=<exit status>" in $STUB/curl.log.
+#   .../releases/latest   the first N calls exit 7, N being the number in
+#                         $STUB/latest-failures. Then -w prints the redirect:
+#                         the URL in $STUB/redirect, or the release page of
+#                         the tag in $STUB/latest.
+#   .../archive/refs/tags/<ref>.tar.gz, .../archive/refs/heads/<ref>.tar.gz
+#                         $STUB/tree.tar.gz when $STUB/tags or
+#                         $STUB/branches lists the ref, else 404 (exit 22)
+#   anything else         exit 22
+CURL = r'''#!/bin/bash
+out="" url="" wfmt=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        -w) wfmt="$2"; shift 2 ;;
+        --max-time) shift 2 ;;
+        http*) url="$1"; shift ;;
+        *) shift ;;
+    esac
+done
+finish() { echo "${url} rc=$1" >> "${STUB}/curl.log"; exit "$1"; }
+tarball() { # tarball <list file> <ref>
+    grep -qxF -- "$2" "${STUB}/$1" 2>/dev/null || finish 22
+    cat "${STUB}/tree.tar.gz" > "${out}"
+    finish 0
+}
+case "${url}" in
+    https://github.com/*/releases/latest)
+        calls="$(cat "${STUB}/latest-calls" 2>/dev/null || echo 0)"
+        echo "$((calls + 1))" > "${STUB}/latest-calls"
+        if [[ "${calls}" -lt "$(cat "${STUB}/latest-failures" 2>/dev/null || echo 0)" ]]; then finish 7; fi
+        slug="${url#https://github.com/}"
+        redirect="https://github.com/${slug%/releases/latest}/releases/tag/$(cat "${STUB}/latest")"
+        if [[ -e "${STUB}/redirect" ]]; then redirect="$(cat "${STUB}/redirect")"; fi
+        printf '%s' "${wfmt//%\{redirect_url\}/${redirect}}"
+        finish 0 ;;
+    https://github.com/*/archive/refs/tags/*.tar.gz)
+        ref="${url##*/refs/tags/}"
+        tarball tags "${ref%.tar.gz}" ;;
+    https://github.com/*/archive/refs/heads/*.tar.gz)
+        ref="${url##*/refs/heads/}"
+        tarball branches "${ref%.tar.gz}" ;;
+    *) finish 22 ;;
+esac
+'''
+# id <user>: 0 when $STUB/users lists the user.
+ID = '#!/bin/bash\ngrep -qxF -- "${1:-}" "${STUB}/users" 2>/dev/null\n'
+# The stand-in for installer/install.sh.
+INSTALLER = r'''#!/bin/bash
+offline="${MONITORING_OFFLINE:-0}" role="${MONITORING_ROLE:-}" size="${PROMETHEUS_RETENTION_SIZE:-}"
+echo "stand-in installer: offline=${offline} role=${role} size=${size}"
+echo "files: ${MONITORING_NODE_TYPE_FILE:-none} ${MONITORING_COMPONENT_FILE:-none}"
+for ((i = 1; i <= ${FAKE_LINES:-0}; i++)); do echo "line ${i}"; done
+if [[ -n "${FAKE_NODE_TYPE:-}" ]]; then printf '%s\n' "${FAKE_NODE_TYPE}" > "${MONITORING_NODE_TYPE_FILE}"; fi
+# FAKE_COMPONENTS: one component per word.
+if [[ -n "${FAKE_COMPONENTS:-}" ]]; then printf '%s\n' ${FAKE_COMPONENTS} > "${MONITORING_COMPONENT_FILE}"; fi
+if [[ -n "${FAKE_EMPTY_COMPONENT_FILE:-}" ]]; then : > "${MONITORING_COMPONENT_FILE}"; fi
+exit "${FAKE_RC:-0}"
+'''
+
+
+def tag_url(ref, slug=SLUG):
+    return "https://github.com/%s/archive/refs/tags/%s.tar.gz" % (slug, ref)
+
+
+def branch_url(ref, slug=SLUG):
+    return "https://github.com/%s/archive/refs/heads/%s.tar.gz" % (slug, ref)
+
+
+def latest_url(slug=SLUG):
+    return "https://github.com/%s/releases/latest" % slug
+
+
+class PostInstallCase(unittest.TestCase):
+    """The sandbox: GitHub has the tags v9.9 (the latest release) and
+    localtest and the branch main, and the node has the user ec2-user."""
+
+    def setUp(self):
+        self.box = Sandbox(self)
+        self.box.relocate(["post-install.sh"], ROOTS)
+        self.script = os.path.join(self.box.tree, "post-install.sh")
+        self.box.stub("curl", CURL)
+        self.box.stub("id", ID)
+        self.box.record("sleep", "logger", "chown")
+        self.state("users", "ec2-user\n")
+        self.state("latest", "v9.9\n")
+        self.state("tags", "v9.9\nlocaltest\n")
+        self.state("branches", "main\n")
+        self.tarball({"installer/install.sh": INSTALLER, "from": "the tarball\n"})
+        for d in ("/var/log", "/opt"):
+            os.makedirs(self.box.path(d))
+        self.home = self.box.path("/opt/aws-parallelcluster-monitoring")
+        self.log = self.box.path("/var/log/parallelcluster-monitoring-install.log")
+        self.record = self.box.path("/var/lib/prometheus/node-exporter/monitoring_install.prom")
+        self.cfnconfig = self.box.path("/etc/parallelcluster/cfnconfig")
+
+    def state(self, name, text):
+        return self.box.write(os.path.join(self.box.state, name), text)
+
+    def tarball(self, files):
+        """What the stub curl serves: a tarball with one top directory, as
+        GitHub's are."""
+        with tarfile.open(os.path.join(self.box.state, "tree.tar.gz"), "w:gz") as tar:
+            for name, text in files.items():
+                data = text.encode()
+                info = tarfile.TarInfo("aws-parallelcluster-monitoring-9.9/" + name)
+                info.size = len(data)
+                info.mode = 0o755
+                # Older tar versions warn about a time stamp of 0.
+                info.mtime = 1700000000
+                tar.addfile(info, io.BytesIO(data))
+
+    def run_script(self, *args, **env):
+        return self.box.run(["bash", self.script] + list(args), env=env)
+
+    def forget(self, *names):
+        """Remove what the stubs recorded, between two runs of one test."""
+        for name in names:
+            if os.path.exists(os.path.join(self.box.state, name)):
+                os.remove(os.path.join(self.box.state, name))
+
+    def urls(self):
+        """The curl calls, as "<url> rc=<exit status>"."""
+        return self.box.calls("curl")
+
+    def assert_refused(self, result, stderr):
+        """Exit 2 with exactly this message, before anything else happens."""
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stderr, stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.urls(), [])
+        self.assertEqual(os.listdir(self.box.tmp), [])
+        self.assertFalse(os.path.exists(self.home))
+        self.assertFalse(os.path.exists(self.log))
+
+    def assert_installed(self, result, handed="offline=0 role= size="):
+        """The install succeeded, and the installer got these values."""
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("stand-in installer: %s\n" % handed, result.stdout)
+        self.assertEqual(q.read(os.path.join(self.home, "from")), "the tarball\n")
+        self.assertEqual(os.listdir(self.box.tmp), [])
+
+
+class ArgumentsTest(PostInstallCase):
+
+    def test_no_argument_and_an_empty_one_resolve_latest(self):
+        for args in ((), ("",), ("latest",)):
+            with self.subTest(args=args):
+                self.forget("curl.log")
+                result = self.run_script(*args)
+                self.assert_installed(result)
+                self.assertEqual(self.urls(), [latest_url() + " rc=0", tag_url("v9.9") + " rc=0"])
+
+    def test_a_ref_skips_the_lookup(self):
+        result = self.run_script("localtest")
+        self.assert_installed(result)
+        self.assertEqual(self.urls(), [tag_url("localtest") + " rc=0"])
+        self.assertEqual(result.stderr, "")
+        self.assertNotIn("Resolved", result.stdout)
+
+    def test_the_second_argument_is_the_repository(self):
+        result = self.run_script("localtest", "example/fork")
+        self.assert_installed(result)
+        self.assertEqual(self.urls(), [tag_url("localtest", "example/fork") + " rc=0"])
+        self.assertIn("fetched tag: %s\n" % tag_url("localtest", "example/fork"), result.stdout)
+
+    def test_latest_is_looked_up_in_the_repository_given(self):
+        result = self.run_script("latest", "example/fork")
+        self.assert_installed(result)
+        self.assertEqual(self.urls(), [latest_url("example/fork") + " rc=0",
+                                       tag_url("v9.9", "example/fork") + " rc=0"])
+
+    def test_an_empty_repository_is_the_default_and_a_third_argument_is_ignored(self):
+        result = self.run_script("localtest", "", "extra")
+        self.assert_installed(result)
+        self.assertEqual(result.stderr, "WARN: ignoring extra argument 'extra'\n")
+        self.assertEqual(self.urls(), [tag_url("localtest") + " rc=0"])
+
+    def test_options_before_between_and_after_the_positionals(self):
+        cases = (
+            (("--compute-failure=continue", "localtest", "example/fork"), "offline=0 role= size="),
+            (("localtest", "--prometheus-retention-size=20GB", "example/fork"), "offline=0 role= size=20GB"),
+            (("localtest", "example/fork", "--role", "login"), "offline=0 role=login size="),
+            (("--role=compute", "--compute-failure=fail", "localtest", "example/fork"), "offline=0 role=compute size="),
+        )
+        for args, handed in cases:
+            with self.subTest(args=args):
+                self.forget("curl.log")
+                result = self.run_script(*args)
+                self.assert_installed(result, handed)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(self.urls(), [tag_url("localtest", "example/fork") + " rc=0"])
+
+    def test_role(self):
+        # The value of --role is not a positional argument.
+        for args, role in ((("--role", "login", "localtest"), "login"), (("localtest", "--role=compute"), "compute"),
+                           (("--role", "compute"), "compute")):
+            with self.subTest(args=args):
+                result = self.run_script(*args)
+                self.assert_installed(result, "offline=0 role=%s size=" % role)
+                self.assertEqual(result.stderr, "")
+
+    def test_a_bad_or_missing_role_is_refused(self):
+        cases = ((("localtest", "--role"), ""), (("--role", "head", "localtest"), "head"),
+                 (("localtest", "--role=admin"), "admin"), (("--role=",), ""),
+                 (("--role", "--offline"), "--offline"), (("--role", "Login"), "Login"))
+        for args, value in cases:
+            with self.subTest(args=args):
+                self.assert_refused(self.run_script(*args),
+                                    "ERROR: --role must be login or compute, not '%s'\n%s\n" % (value, USAGE))
+
+    def test_unknown_options_are_refused(self):
+        for option in ("--bogus", "--compute-failure=maybe", "--compute-failure", "--prometheus-retention-size=",
+                       "--prometheus-retention-size", "--offline=yes", "-x"):
+            for args in ((option, "localtest"), ("localtest", option)):
+                with self.subTest(args=args):
+                    self.assert_refused(self.run_script(*args),
+                                        "ERROR: unknown option '%s'. %s\n" % (option, OPTIONS))
+
+    def test_a_valid_size_reaches_the_installer(self):
+        for size in ("20GB", "1B", "512MB", "3TB"):
+            with self.subTest(option=size):
+                self.assert_installed(self.run_script("localtest", "--prometheus-retention-size=" + size),
+                                      "offline=0 role= size=" + size)
+            with self.subTest(environment=size):
+                self.assert_installed(self.run_script("localtest", PROMETHEUS_RETENTION_SIZE=size),
+                                      "offline=0 role= size=" + size)
+
+    def test_the_option_wins_over_the_environment(self):
+        result = self.run_script("localtest", "--prometheus-retention-size=16GB", PROMETHEUS_RETENTION_SIZE="20GB")
+        self.assert_installed(result, "offline=0 role= size=16GB")
+
+    def test_an_invalid_size_is_refused_before_any_download(self):
+        for size in ("20G", "0GB", "1.5GB", "20gb", "GB", "20 GB", "-1GB"):
+            message = ("ERROR: Invalid Prometheus retention size '%s': use a whole number followed by B, KB, MB, GB, "
+                       "TB, PB or EB, for example 20GB\n" % size)
+            with self.subTest(option=size):
+                self.assert_refused(self.run_script("localtest", "--prometheus-retention-size=" + size), message)
+            with self.subTest(environment=size):
+                self.assert_refused(self.run_script("localtest", PROMETHEUS_RETENTION_SIZE=size), message)
+
+    def test_an_empty_size_in_the_environment_is_no_size(self):
+        self.assert_installed(self.run_script("localtest", PROMETHEUS_RETENTION_SIZE=""))
+
+
+class ResolveLatestTest(PostInstallCase):
+
+    def test_the_resolved_line(self):
+        result = self.run_script()
+        self.assert_installed(result)
+        self.assertEqual(result.stdout.split("\n")[0], "Resolved 'latest' → v9.9 (%s)" % latest_url())
+
+    def test_three_attempts_then_the_error(self):
+        self.state("latest-failures", "3\n")
+        result = self.run_script("latest")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.urls(), [latest_url() + " rc=7"] * 3)
+        self.assertEqual(self.box.calls("sleep"), ["sleep 5", "sleep 10"])
+        self.assertEqual(result.stderr, "\n".join((
+            "ERROR: could not resolve latest from %s (redirect: none); not falling back to another version. "
+            "Pass a release tag instead of latest to skip this lookup" % latest_url(),
+            RULE, "monitoring install FAILED with exit 1", RULE, "")))
+        self.assertEqual(result.stdout, "")
+        self.assertFalse(os.path.exists(self.home))
+        self.assertFalse(os.path.exists(self.log))
+        self.assertEqual(os.listdir(self.box.tmp), [])
+
+    def test_it_succeeds_on_a_later_attempt(self):
+        for failures, sleeps in ((1, ["sleep 5"]), (2, ["sleep 5", "sleep 10"])):
+            with self.subTest(failures=failures):
+                self.forget("curl.log", "sleep.log", "latest-calls")
+                self.state("latest-failures", "%d\n" % failures)
+                result = self.run_script("latest")
+                self.assert_installed(result)
+                self.assertEqual(self.urls(), [latest_url() + " rc=7"] * failures
+                                 + [latest_url() + " rc=0", tag_url("v9.9") + " rc=0"])
+                self.assertEqual(self.box.calls("sleep"), sleeps)
+
+    def test_a_redirect_that_names_no_release_tag_is_refused(self):
+        # A repository without a release redirects to its releases page.
+        cases = (("no release", "https://github.com/%s/releases" % SLUG),
+                 ("a tag with a space", "https://github.com/%s/releases/tag/v1 x" % SLUG),
+                 ("a tag with a quote and a semicolon", "https://github.com/%s/releases/tag/v1';id" % SLUG),
+                 ("a tag with a slash", "https://github.com/%s/releases/tag/v1/x" % SLUG),
+                 ("an empty tag", "https://github.com/%s/releases/tag/" % SLUG))
+        for label, redirect in cases:
+            with self.subTest(redirect=label):
+                self.forget("curl.log", "sleep.log")
+                self.state("redirect", redirect)
+                result = self.run_script()
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(self.urls(), [latest_url() + " rc=0"] * 3)
+                self.assertEqual(self.box.calls("sleep"), ["sleep 5", "sleep 10"])
+                self.assertIn("ERROR: could not resolve latest from %s (redirect: %s); not falling back to another "
+                              "version." % (latest_url(), redirect), result.stderr)
+                self.assertFalse(os.path.exists(self.home))
+
+
+class DownloadTest(PostInstallCase):
+
+    def test_the_tag_first(self):
+        # localtest is a tag and a branch: the tag wins.
+        self.state("branches", "main\nlocaltest\n")
+        result = self.run_script("localtest")
+        self.assert_installed(result)
+        self.assertEqual(self.urls(), [tag_url("localtest") + " rc=0"])
+        self.assertEqual(result.stdout.split("\n")[0], "fetched tag: " + tag_url("localtest"))
+
+    def test_then_the_branch(self):
+        result = self.run_script("main")
+        self.assert_installed(result)
+        self.assertEqual(self.urls(), [tag_url("main") + " rc=22", branch_url("main") + " rc=0"])
+        self.assertEqual(result.stdout.split("\n")[0], "fetched branch: " + branch_url("main"))
+
+    def test_neither_a_tag_nor_a_branch(self):
+        result = self.run_script("nosuchref")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.urls(), [tag_url("nosuchref") + " rc=22", branch_url("nosuchref") + " rc=22"])
+        # No log tail: the installer didn't run.
+        self.assertEqual(result.stderr, "\n".join((
+            "ERROR: could not fetch nosuchref from %s" % SLUG, RULE, "monitoring install FAILED with exit 1", RULE,
+            "")))
+        self.assertFalse(os.path.exists(self.log))
+        self.assertEqual(self.box.calls("chown"), [])
+        self.assertEqual(os.listdir(self.box.tmp), [])
+
+    def test_the_download_replaces_the_tree_and_removes_the_bake_marker(self):
+        self.box.write(os.path.join(self.home, "from"), "an earlier install\n")
+        self.box.write(os.path.join(self.home, "installer", "install.sh"), "#!/bin/bash\nexit 9\n", 0o755)
+        self.box.write(os.path.join(self.home, ".ami-bake"), "MONITORING_REF=v1.0\n")
+        result = self.run_script("localtest")
+        self.assert_installed(result)
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".ami-bake")))
+        # The tarball's one top directory is not part of the installed tree.
+        self.assertEqual(sorted(os.listdir(self.home)), ["from", "installer"])
+
+    def test_the_tree_goes_to_the_cluster_user(self):
+        result = self.run_script("localtest")
+        self.assert_installed(result)
+        self.assertEqual(self.box.calls("chown"), ["chown -R ec2-user:ec2-user " + self.home])
+
+
+class ClusterUserTest(PostInstallCase):
+
+    def user(self, users, home_ubuntu=False):
+        self.state("users", "".join(user + "\n" for user in users))
+        if home_ubuntu:
+            os.makedirs(self.box.path("/home/ubuntu"), exist_ok=True)
+        self.forget("chown.log")
+        self.assert_installed(self.run_script("localtest"))
+        calls = self.box.calls("chown")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].split()[:2] + calls[0].split()[3:], ["chown", "-R", self.home])
+        owner, _, group = calls[0].split()[2].partition(":")
+        self.assertEqual(owner, group)
+        return owner
+
+    def test_without_cfnconfig(self):
+        self.assertEqual(self.user(["ec2-user"]), "ec2-user")
+        self.assertEqual(self.user(["ec2-user", "rocky"]), "ec2-user")
+        self.assertEqual(self.user(["rocky"]), "rocky")
+        # Neither user: the default.
+        self.assertEqual(self.user([]), "ec2-user")
+        # A user ubuntu without /home/ubuntu doesn't make it an Ubuntu AMI.
+        self.assertEqual(self.user(["ec2-user", "ubuntu"]), "ec2-user")
+        self.assertEqual(self.user(["ec2-user"], home_ubuntu=True), "ec2-user")
+        self.assertEqual(self.user(["ec2-user", "ubuntu"], home_ubuntu=True), "ubuntu")
+
+    def test_cfnconfig_names_the_user(self):
+        self.box.write(self.cfnconfig, "cfn_node_type=HeadNode\ncfn_cluster_user=centos\n")
+        self.assertEqual(self.user(["ec2-user", "ubuntu"], home_ubuntu=True), "centos")
+
+
+class HandoffTest(PostInstallCase):
+
+    def test_the_install_log(self):
+        # A log that an older release left world-readable.
+        self.box.write(self.log, "an earlier run\n", 0o644)
+        result = self.run_script("localtest", FAKE_LINES="3")
+        self.assert_installed(result)
+        self.assertEqual(stat.S_IMODE(os.stat(self.log).st_mode), 0o600)
+        log = q.read(self.log)
+        self.assertNotIn("an earlier run", log)
+        for line in ("stand-in installer: offline=0 role= size=", "line 1", "line 3"):
+            self.assertIn("\n%s\n" % line, log)
+        # The installer runs under bash -x, and the trace goes to the log.
+        self.assertIn("\n+ echo 'line 3'\n", log)
+        self.assertTrue(log.endswith("\n+ exit 0\n"))
+        self.assertTrue(result.stdout.endswith(log))
+
+    def test_the_exit_status_is_the_installers(self):
+        for status in (1, 3, 42):
+            with self.subTest(status=status):
+                result = self.run_script("localtest", FAKE_RC=str(status))
+                self.assertEqual(result.returncode, status)
+
+    def test_the_installer_gets_the_two_file_names(self):
+        result = self.run_script("localtest", FAKE_NODE_TYPE="compute", FAKE_COMPONENTS="exporters")
+        self.assert_installed(result)
+        # Both are in the work directory, which is private and gone.
+        m = re.search(r"^files: (\S+)/node-type (\S+)/component$", result.stdout, re.M)
+        self.assertIsNotNone(m, result.stdout)
+        self.assertEqual(m.group(1), m.group(2))
+        self.assertEqual(os.path.dirname(m.group(1)), self.box.tmp)
+        self.assertFalse(os.path.exists(m.group(1)))
+
+
+class FailureTest(PostInstallCase):
+
+    def warn(self, status, components, ran=True, recorded=True):
+        if recorded:
+            seen = ("%s records it as aws_parallelcluster_monitoring_install_failed: Prometheus on the head or "
+                    "login node raises MonitoringInstallFailed while this node's node_exporter answers, and "
+                    "ComputeNodeNotMonitored after 15 minutes when it doesn't. The next install that succeeds "
+                    "deletes the file." % self.record)
+        else:
+            seen = ("Could not write %s, so only ComputeNodeNotMonitored can flag this node, after 15 minutes "
+                    "without node_exporter." % self.record)
+        if ran:
+            see = "See %s." % self.log
+        else:
+            see = ("The installer didn't run, so %s doesn't cover this run: see the error that post-install.sh "
+                   "printed before this line." % self.log)
+        return ("WARN: monitoring install failed with exit %d on this compute node (component: %s); continuing "
+                "because of --compute-failure=continue. %s %s" % (status, components, seen, see))
+
+    def assert_kept(self, result, status, components, ran=True):
+        """Exit 0, with the banner, the WARN line, one logger call and the
+        record of the failed components."""
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stderr.split("\n")
+        warn = self.warn(status, ", ".join(components), ran)
+        self.assertEqual(lines[-2:], [warn, ""])
+        self.assertIn("monitoring install FAILED with exit %d" % status, lines)
+        self.assertNotIn("applies to compute nodes only", result.stderr)
+        self.assertEqual(self.box.calls("logger"), [LOGGER + warn])
+        self.assertEqual(q.read(self.record), RECORD_HEAD + "".join(
+            'aws_parallelcluster_monitoring_install_failed{component="%s"} 1\n' % c for c in components))
+        self.assertEqual(stat.S_IMODE(os.stat(self.record).st_mode), 0o644)
+        self.assertEqual(os.listdir(os.path.dirname(self.record)), [os.path.basename(self.record)])
+        self.assertEqual(os.listdir(self.box.tmp), [])
+
+    def assert_fatal(self, result, status, who):
+        """The failure's exit status and, with --compute-failure=continue,
+        the line that names the node; no WARN line, logger call or record."""
+        self.assertEqual(result.returncode, status)
+        if who is None:
+            self.assertNotIn("applies to compute nodes only", result.stderr)
+        else:
+            self.assertEqual(result.stderr.split("\n")[-2:], [
+                "--compute-failure=continue applies to compute nodes only (this node: %s); the failure is fatal"
+                % who, ""])
+        self.assertNotIn("WARN:", result.stderr)
+        self.assertEqual(self.box.calls("logger"), [])
+        self.assertFalse(os.path.exists(self.record))
+        self.assertEqual(os.listdir(self.box.tmp), [])
+
+    def test_the_banner_and_the_log_tail(self):
+        result = self.run_script("localtest", FAKE_RC="3", FAKE_LINES="100")
+        self.assertEqual(result.returncode, 3)
+        lines = result.stderr.split("\n")
+        self.assertEqual(lines[:4], [RULE, "monitoring install FAILED with exit 3", "last 80 lines of %s:" % self.log,
+                                     RULE])
+        log = q.read(self.log).split("\n")[:-1]
+        self.assertGreater(len(log), 100)
+        self.assertEqual(lines[4:-1], log[-80:])
+        self.assert_fatal(result, 3, None)
+
+    def test_a_failure_is_fatal_by_default_also_on_a_compute_node(self):
+        for args in (("localtest",), ("localtest", "--compute-failure=fail")):
+            with self.subTest(args=args):
+                result = self.run_script(*args, FAKE_RC="3", FAKE_NODE_TYPE="compute")
+                self.assert_fatal(result, 3, None)
+
+    def test_kept_on_a_compute_node_that_the_installer_identified(self):
+        # No cfnconfig: the role comes from the node-type file, as on PCS.
+        result = self.run_script("localtest", "--compute-failure=continue", FAKE_RC="3", FAKE_NODE_TYPE="compute",
+                                 FAKE_COMPONENTS="exporters")
+        self.assert_kept(result, 3, ["exporters"])
+        self.assertIn("last 80 lines of %s:" % self.log, result.stderr.split("\n"))
+
+    def test_one_series_per_component(self):
+        result = self.run_script("localtest", "--compute-failure=continue", FAKE_RC="1", FAKE_NODE_TYPE="compute",
+                                 FAKE_COMPONENTS="node-exporter dcgm-exporter")
+        self.assert_kept(result, 1, ["node-exporter", "dcgm-exporter"])
+
+    def test_the_component_is_installer_without_a_component_file(self):
+        for label, env in (("no file", {}), ("an empty file", {"FAKE_EMPTY_COMPONENT_FILE": "1"})):
+            with self.subTest(component_file=label):
+                self.forget("logger.log")
+                result = self.run_script("localtest", "--compute-failure=continue", FAKE_RC="5",
+                                         FAKE_NODE_TYPE="compute", **env)
+                self.assert_kept(result, 5, ["installer"])
+
+    def test_kept_before_the_installer_ran_on_a_parallelcluster_compute_node(self):
+        # The download fails: cfnconfig names the node, the component is
+        # download, and the WARN line doesn't send to the install log.
+        self.box.write(self.cfnconfig, "cfn_node_type=ComputeFleet\ncfn_cluster_user=ec2-user\n")
+        result = self.run_script("nosuchref", "--compute-failure=continue")
+        self.assert_kept(result, 1, ["download"], ran=False)
+        self.assertEqual(result.stderr.split("\n")[:4], [
+            "ERROR: could not fetch nosuchref from %s" % SLUG, RULE, "monitoring install FAILED with exit 1", RULE])
+        self.assertNotIn("last 80 lines", result.stderr)
+        self.assertFalse(os.path.exists(self.log))
+
+    def test_kept_when_the_installer_failed_before_it_identified_the_node(self):
+        self.box.write(self.cfnconfig, "cfn_node_type=ComputeFleet\ncfn_cluster_user=ec2-user\n")
+        result = self.run_script("localtest", "--compute-failure=continue", FAKE_RC="4")
+        self.assert_kept(result, 4, ["installer"])
+
+    def test_the_node_type_file_wins_over_cfnconfig(self):
+        self.box.write(self.cfnconfig, "cfn_node_type=ComputeFleet\ncfn_cluster_user=ec2-user\n")
+        result = self.run_script("localtest", "--compute-failure=continue", FAKE_RC="4", FAKE_NODE_TYPE="login")
+        self.assert_fatal(result, 4, "login")
+
+    def test_fatal_on_every_other_node(self):
+        for who in ("head", "login", "RES desktop"):
+            with self.subTest(node_type_file=who):
+                result = self.run_script("localtest", "--compute-failure=continue", FAKE_RC="3", FAKE_NODE_TYPE=who)
+                self.assert_fatal(result, 3, who)
+        with self.subTest(node="not identified"):
+            result = self.run_script("localtest", "--compute-failure=continue", FAKE_RC="3")
+            self.assert_fatal(result, 3, "not identified")
+            result = self.run_script("nosuchref", "--compute-failure=continue")
+            self.assert_fatal(result, 1, "not identified")
+        for node_type, who in (("HeadNode", "head"), ("LoginNode", "LoginNode")):
+            with self.subTest(cfn_node_type=node_type):
+                self.box.write(self.cfnconfig, "cfn_node_type=%s\ncfn_cluster_user=ec2-user\n" % node_type)
+                result = self.run_script("nosuchref", "--compute-failure=continue")
+                self.assert_fatal(result, 1, who)
+
+    def test_a_record_that_cannot_be_written(self):
+        # A file where the record's directory would be.
+        self.box.write(self.box.path("/var/lib/prometheus"), "")
+        result = self.run_script("localtest", "--compute-failure=continue", FAKE_RC="3", FAKE_NODE_TYPE="compute",
+                                 FAKE_COMPONENTS="exporters")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        warn = self.warn(3, "exporters", recorded=False)
+        self.assertEqual(result.stderr.split("\n")[-2:], [warn, ""])
+        self.assertEqual(self.box.calls("logger"), [LOGGER + warn])
+
+    def test_a_failing_logger_changes_nothing(self):
+        self.box.stub("logger", "#!/bin/bash\nexit 1\n")
+        result = self.run_script("localtest", "--compute-failure=continue", FAKE_RC="3", FAKE_NODE_TYPE="compute")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(os.path.exists(self.record))
+
+
+class OfflineTest(PostInstallCase):
+    """--offline: the tree that the AMI build baked, with its marker."""
+
+    def bake(self, ref="v9.9", installer=True):
+        self.box.write(os.path.join(self.home, ".ami-bake"),
+                       "MONITORING_REF=%s\nMONITORING_REPO_SLUG=%s\n" % (ref, SLUG))
+        self.box.write(os.path.join(self.home, "from"), "the AMI\n")
+        if installer:
+            self.box.write(os.path.join(self.home, "installer", "install.sh"), INSTALLER, 0o755)
+
+    def assert_refused_offline(self, result, message):
+        """Exit 1 with the message and the banner, and no download."""
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "\n".join((message, RULE, "monitoring install FAILED with exit 1", RULE, "")))
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.urls(), [])
+        self.assertFalse(os.path.exists(self.log))
+        self.assertEqual(os.listdir(self.box.tmp), [])
+
+    def test_the_baked_tree_is_used_as_it_is(self):
+        self.bake()
+        for args in (("--offline",), ("v9.9", "--offline"), ("--offline", "v9.9"), ("", "--offline")):
+            with self.subTest(args=args):
+                result = self.run_script(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.split("\n")[0],
+                                 "Offline mode: using v9.9 baked into this AMI (%s); no download" % self.home)
+                self.assertIn("\nstand-in installer: offline=1 role= size=\n", result.stdout)
+                self.assertEqual(self.urls(), [])
+                self.assertEqual(q.read(os.path.join(self.home, "from")), "the AMI\n")
+                self.assertTrue(os.path.exists(os.path.join(self.home, ".ami-bake")))
+                self.assertEqual(self.box.calls("chown")[-1], "chown -R ec2-user:ec2-user " + self.home)
+                self.assertEqual(os.listdir(self.box.tmp), [])
+
+    def test_the_repository_argument_is_not_used(self):
+        self.bake()
+        result = self.run_script("v9.9", "example/fork", "--offline")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.urls(), [])
+
+    def test_no_marker(self):
+        missing = ("ERROR: offline mode needs the monitoring tree that parallelcluster-setup/build-ami.sh bakes into "
+                   "the AMI; %s not found")
+        with self.subTest(tree="none"):
+            self.assert_refused_offline(self.run_script("--offline"), missing % os.path.join(self.home, ".ami-bake"))
+        with self.subTest(tree="from a download, without the marker"):
+            self.assert_installed(self.run_script("localtest"))
+            self.forget("curl.log")
+            os.remove(self.log)
+            self.assert_refused_offline(self.run_script("--offline"), missing % os.path.join(self.home, ".ami-bake"))
+
+    def test_a_marker_without_the_installer(self):
+        self.bake(installer=False)
+        self.assert_refused_offline(self.run_script("--offline"), (
+            "ERROR: offline mode needs the monitoring tree that parallelcluster-setup/build-ami.sh bakes into the "
+            "AMI; %s not found") % os.path.join(self.home, "installer", "install.sh"))
+
+    def test_latest_is_refused(self):
+        self.bake()
+        for args in (("latest", "--offline"), ("--offline", "latest")):
+            with self.subTest(args=args):
+                self.assert_refused_offline(self.run_script(*args), (
+                    "ERROR: offline mode can't resolve latest (it needs GitHub); this AMI holds v9.9: pass that "
+                    "version or none"))
+
+    def test_another_version_is_refused(self):
+        self.bake()
+        self.assert_refused_offline(self.run_script("v1.0", "--offline"), (
+            "ERROR: Args ask for v1.0, but this AMI holds v9.9: rebuild the AMI or change Args"))
+
+    def test_a_failure_before_the_installer_names_the_baked_tree(self):
+        self.box.write(self.cfnconfig, "cfn_node_type=ComputeFleet\ncfn_cluster_user=ec2-user\n")
+        result = self.run_script("--offline", "--compute-failure=continue")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("(component: baked-tree)", result.stderr)
+        self.assertEqual(q.read(self.record), RECORD_HEAD
+                         + 'aws_parallelcluster_monitoring_install_failed{component="baked-tree"} 1\n')
+        self.assertEqual(self.urls(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

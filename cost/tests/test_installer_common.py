@@ -1,0 +1,791 @@
+"""Functions of installer/common.sh that decide something on their own.
+
+  pick_os_script, detect_os     which OS script installs Docker
+  prometheus_retention_size     the size cap on Prometheus data
+  detect_slurm_metrics_source   native Slurm metrics or the Slurm exporter
+  compose_up_compute, installing_component
+                                the component that a kept failure names
+  remove_legacy_cost_collector  the edit of root's crontab
+  release_web_ports_from_apache2, release_prometheus_port_from_cockpit
+                                the services that the installer disables
+  install_slurm_exporter        the checksum of the download that root runs
+  xtrace_suspend, xtrace_restore
+                                what keeps secrets out of the install trace
+
+Each test sources installer/common.sh with bash and calls one function, with
+stub commands first on PATH. Where the function names an absolute path, it
+comes from a copy whose paths point into a temp root (shell_sandbox.py). The
+functions that only place files and call systemctl are left to the installer
+harness (tests/installer), which runs them as root in an OS container.
+"""
+import io
+import os
+import re
+import stat
+import tarfile
+import unittest
+
+from . import test_queries as q
+from .shell_sandbox import Sandbox
+
+COMMON_SH = os.path.join(q.REPO, "installer", "common.sh")
+OS_DIR = os.path.join(q.REPO, "installer", "os")
+SOURCE = '. "$1/installer/common.sh"\n'
+
+
+def pinned(name):
+    """The value of a `readonly NAME="value"` line of installer/common.sh."""
+    m = re.search(r'^readonly %s="([^"]*)"$' % name, q.read(COMMON_SH), re.M)
+    if m is None:
+        raise AssertionError("installer/common.sh has no readonly %s" % name)
+    return m.group(1)
+
+
+class CommonCase(unittest.TestCase):
+
+    def setUp(self):
+        self.box = Sandbox(self)
+
+    def state(self, name, text):
+        return self.box.write(os.path.join(self.box.state, name), text)
+
+    def forget(self, *names):
+        """Remove what the stubs recorded, between two runs of one test."""
+        for name in names:
+            if os.path.exists(os.path.join(self.box.state, name)):
+                os.remove(os.path.join(self.box.state, name))
+
+    def bash(self, script, *args, **kwargs):
+        """Source installer/common.sh from tree, then run script. tree: the
+        repository (default) or the sandbox's relocated copy."""
+        tree = kwargs.pop("tree", q.REPO)
+        options = kwargs.pop("options", [])
+        return self.box.run(["bash"] + options + ["-c", SOURCE + script, "_", tree] + list(args), **kwargs)
+
+
+class OsScriptTest(CommonCase):
+    """pick_os_script: the script for OS_ID and OS_VERSION_ID, or nothing."""
+
+    def pick(self, os_id, version):
+        result = self.bash('OS_ID="$2" OS_VERSION_ID="$3"\npick_os_script "$1/installer/os"\n', os_id, version)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        return result.stdout
+
+    def test_supported(self):
+        cases = (("amzn", "2", "alinux2.sh"), ("amzn", "2023", "alinux2023.sh"),
+                 ("ubuntu", "22.04", "ubuntu22.sh"), ("ubuntu", "24.04", "ubuntu24.sh"),
+                 ("ubuntu", "26.04", "ubuntu26.sh"),
+                 ("rhel", "9.4", "rhel9.sh"), ("rhel", "9.9", "rhel9.sh"), ("rocky", "9.6", "rhel9.sh"),
+                 ("almalinux", "9.5", "rhel9.sh"), ("centos", "9", "rhel9.sh"),
+                 ("rhel", "10.0", "rhel10.sh"), ("rhel", "10.3", "rhel10.sh"), ("rocky", "10.1", "rhel10.sh"),
+                 ("almalinux", "10.0", "rhel10.sh"), ("centos", "10", "rhel10.sh"))
+        for os_id, version, script in cases:
+            with self.subTest(os="%s %s" % (os_id, version)):
+                self.assertEqual(self.pick(os_id, version), os.path.join(OS_DIR, script) + "\n")
+                self.assertTrue(os.path.isfile(os.path.join(OS_DIR, script)))
+
+    def test_every_os_script_is_picked_for_some_os(self):
+        picked = {os.path.basename(self.pick(os_id, version).strip()) for os_id, version in (
+            ("amzn", "2"), ("amzn", "2023"), ("ubuntu", "22.04"), ("ubuntu", "24.04"), ("ubuntu", "26.04"),
+            ("rhel", "9.4"), ("rhel", "10.0"))}
+        self.assertEqual(picked, set(os.listdir(OS_DIR)))
+
+    def test_not_supported(self):
+        for os_id, version in (("rhel", "8.10"), ("rocky", "8.9"), ("ubuntu", "20.04"), ("ubuntu", "22.10"),
+                               ("ubuntu", "24.10"), ("ubuntu", "25.04"), ("ubuntu", "26.10"), ("debian", "12"),
+                               ("amzn", "2022"), ("amzn", "2018.03"), ("sles", "15.5"), ("fedora", "41"),
+                               ("unknown", "unknown")):
+            with self.subTest(os="%s %s" % (os_id, version)):
+                self.assertEqual(self.pick(os_id, version), "\n")
+
+
+# /etc/os-release, as the operating systems write it.
+OS_RELEASE = {
+    "Amazon Linux 2": ('NAME="Amazon Linux"\nVERSION="2"\nID="amzn"\nID_LIKE="centos rhel fedora"\n'
+                       'VERSION_ID="2"\nPRETTY_NAME="Amazon Linux 2"\n', "amzn 2", "alinux2.sh"),
+    "Amazon Linux 2023": ('NAME="Amazon Linux"\nVERSION="2023"\nID="amzn"\nID_LIKE="fedora"\n'
+                          'VERSION_ID="2023"\nPLATFORM_ID="platform:al2023"\n', "amzn 2023", "alinux2023.sh"),
+    "Ubuntu 24.04": ('PRETTY_NAME="Ubuntu 24.04.1 LTS"\nNAME="Ubuntu"\nVERSION_ID="24.04"\n'
+                     'VERSION="24.04.1 LTS (Noble Numbat)"\nVERSION_CODENAME=noble\nID=ubuntu\nID_LIKE=debian\n',
+                     "ubuntu 24.04", "ubuntu24.sh"),
+    "RHEL 9.4": ('NAME="Red Hat Enterprise Linux"\nVERSION="9.4 (Plow)"\nID="rhel"\nID_LIKE="fedora"\n'
+                 'VERSION_ID="9.4"\nPLATFORM_ID="platform:el9"\n', "rhel 9.4", "rhel9.sh"),
+    "Rocky Linux 10.0": ('NAME="Rocky Linux"\nVERSION="10.0 (Red Quartz)"\nID="rocky"\n'
+                         'ID_LIKE="rhel centos fedora"\nVERSION_ID="10.0"\n', "rocky 10.0", "rhel10.sh"),
+    "Debian 12": ('PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"\nNAME="Debian GNU/Linux"\nVERSION_ID="12"\n'
+                  'ID=debian\n', "debian 12", ""),
+}
+
+
+class DetectOsTest(CommonCase):
+    """detect_os on a temp /etc/os-release, then pick_os_script."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.relocate(["installer/common.sh"], ["/etc/os-release"])
+        self.os_release = self.box.path("/etc/os-release")
+
+    def detect(self):
+        return self.bash('detect_os\npick_os_script os\n'
+                         'bash -c \'echo "exported: ${OS_ID} ${OS_VERSION_ID}"\'\n', tree=self.box.tree)
+
+    def test_os_release(self):
+        for name, (text, detected, script) in OS_RELEASE.items():
+            with self.subTest(os=name):
+                self.box.write(self.os_release, text)
+                result = self.detect()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "[monitoring-install] Detected OS: %s\n%s\nexported: %s\n"
+                                 % (detected, "os/" + script if script else "", detected))
+
+    def test_without_id_and_version(self):
+        self.box.write(self.os_release, 'NAME="Some Linux"\n')
+        result = self.detect()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "[monitoring-install] Detected OS: unknown unknown\n\n"
+                                        "exported: unknown unknown\n")
+
+    def test_no_os_release_dies(self):
+        result = self.detect()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "[monitoring-install][ERROR] %s not found, cannot detect OS\n"
+                         % self.os_release)
+        self.assertEqual(result.stdout, "")
+
+
+# docker info --format '{{.DockerRootDir}}' prints $STUB/docker-root, or
+# fails when that file is missing. Any other call fails.
+DOCKER_INFO = r'''#!/bin/bash
+echo "docker $*" >> "${STUB}/docker.log"
+[[ "$*" == "info --format {{.DockerRootDir}}" && -e "${STUB}/docker-root" ]] || exit 1
+cat "${STUB}/docker-root"
+'''
+# df -P -B1 <directory> prints $STUB/df-output, or fails without that file.
+DF = r'''#!/bin/bash
+echo "df $*" >> "${STUB}/df.log"
+[[ -e "${STUB}/df-output" ]] || { echo "df: $3: No such file or directory" >&2; exit 1; }
+cat "${STUB}/df-output"
+'''
+DF_50_GIB = ("Filesystem     1-blocks        Used   Available Capacity Mounted on\n"
+             "/dev/nvme0n1p1 53687091200 9000000000 44687091200      17%% %s\n")
+INVALID_SIZE = ("[monitoring-install][ERROR] Invalid Prometheus retention size '%s': use a whole number followed by "
+                "B, KB, MB, GB, TB, PB or EB, for example 20GB\n")
+
+
+class RetentionSizeTest(CommonCase):
+    """prometheus_retention_size, with MONITORING_ETC_DIR in the sandbox and
+    stubs of docker and df."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.stub("docker", DOCKER_INFO)
+        self.box.stub("df", DF)
+        self.etc = os.path.join(self.box.dir, "etc")
+        self.env_file = os.path.join(self.etc, "prometheus.env")
+        self.docker_root = os.path.join(self.box.dir, "docker-root")
+        os.mkdir(self.docker_root)
+        self.state("docker-root", self.docker_root + "\n")
+        self.state("df-output", DF_50_GIB % self.docker_root)
+
+    def size(self, **env):
+        return self.bash('MONITORING_ETC_DIR="$2"\nprometheus_retention_size\n', self.etc, env=env)
+
+    def assert_size(self, result, size):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, size + "\n")
+
+    def test_a_given_size_is_printed_and_saved(self):
+        for size in ("20GB", "1B", "512MB", "100KB", "2TB", "1PB", "1EB"):
+            with self.subTest(size=size):
+                result = self.size(PROMETHEUS_RETENTION_SIZE=size)
+                self.assert_size(result, size)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(q.read(self.env_file), "PROMETHEUS_RETENTION_SIZE=%s\n" % size)
+                self.assertEqual(stat.S_IMODE(os.stat(self.env_file).st_mode), 0o644)
+                self.assertEqual(os.listdir(self.etc), ["prometheus.env"])
+        self.assertEqual(stat.S_IMODE(os.stat(self.etc).st_mode), 0o755)
+        # Neither the disk nor Docker is asked.
+        self.assertEqual(self.box.calls("docker") + self.box.calls("df"), [])
+
+    def test_an_invalid_size_dies_and_keeps_the_saved_one(self):
+        self.box.write(self.env_file, "PROMETHEUS_RETENTION_SIZE=16GB\n")
+        for size in ("20G", "0GB", "1.5GB", "20gb", "GB", "20 GB", "-1GB", "20GB ", "020GB;id"):
+            with self.subTest(size=size):
+                result = self.size(PROMETHEUS_RETENTION_SIZE=size)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, INVALID_SIZE % size)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(q.read(self.env_file), "PROMETHEUS_RETENTION_SIZE=16GB\n")
+
+    def test_a_leading_zero_is_not_a_size(self):
+        result = self.size(PROMETHEUS_RETENTION_SIZE="020GB")
+        self.assertEqual((result.returncode, result.stderr), (1, INVALID_SIZE % "020GB"))
+
+    def test_the_saved_size_is_used(self):
+        self.box.write(self.env_file, "PROMETHEUS_RETENTION_SIZE=16GB\n")
+        result = self.size()
+        self.assert_size(result, "16GB")
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(self.box.calls("docker") + self.box.calls("df"), [])
+
+    def test_a_given_size_replaces_the_saved_one(self):
+        self.box.write(self.env_file, "PROMETHEUS_RETENTION_SIZE=16GB\n")
+        self.assert_size(self.size(PROMETHEUS_RETENTION_SIZE="20GB"), "20GB")
+        self.assertEqual(q.read(self.env_file), "PROMETHEUS_RETENTION_SIZE=20GB\n")
+        self.assert_size(self.size(), "20GB")
+
+    def test_an_invalid_saved_line_warns_and_falls_back_to_the_default(self):
+        for text in ("PROMETHEUS_RETENTION_SIZE=20G\n", "PROMETHEUS_RETENTION_SIZE=\n", "# no size\n", "",
+                     "PROMETHEUS_RETENTION_SIZE=16GB\nPROMETHEUS_RETENTION_SIZE=oops\n"):
+            with self.subTest(saved=text):
+                self.box.write(self.env_file, text)
+                result = self.size()
+                self.assert_size(result, "12800MB")
+                self.assertEqual(result.stderr, "[monitoring-install][WARN] Ignoring %s: no valid "
+                                                "PROMETHEUS_RETENTION_SIZE line\n" % self.env_file)
+                self.assertEqual(q.read(self.env_file), text)
+
+    def test_the_default_is_a_quarter_of_the_docker_roots_file_system(self):
+        result = self.size()
+        self.assert_size(result, "12800MB")
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(self.box.calls("docker"), ["docker info --format {{.DockerRootDir}}"])
+        self.assertEqual(self.box.calls("df"), ["df -P -B1 " + self.docker_root])
+        # The default is computed at every run, and not saved.
+        self.assertFalse(os.path.exists(self.etc))
+
+    def test_the_default_in_whole_mib(self):
+        for total, size in ((8 * 1024 ** 3, "2048MB"), (10 ** 12, "238418MB"), (8 * 1048576 - 1, "1MB")):
+            with self.subTest(bytes=total):
+                self.state("df-output", "Filesystem 1-blocks Used Available Capacity Mounted on\n"
+                                        "/dev/x %d 1 1 1%% /\n" % total)
+                self.assert_size(self.size(), size)
+
+    def test_without_docker_the_default_is_from_the_root_file_system(self):
+        for label, docker_root in (("docker info fails", None), ("a directory that doesn't exist",
+                                                                 os.path.join(self.box.dir, "nowhere") + "\n"),
+                                   ("an empty answer", "\n")):
+            with self.subTest(docker=label):
+                self.forget("docker-root", "df.log")
+                if docker_root is not None:
+                    self.state("docker-root", docker_root)
+                self.assert_size(self.size(), "12800MB")
+                self.assertEqual(self.box.calls("df"), ["df -P -B1 /"])
+
+    def test_an_unreadable_size_dies(self):
+        for label, output in (("df fails", None), ("no data line", "Filesystem 1-blocks\n"),
+                              ("not a number", "Filesystem 1-blocks\n/dev/x - - -\n")):
+            with self.subTest(df=label):
+                self.forget("df-output")
+                if output is not None:
+                    self.state("df-output", output)
+                result = self.size()
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "[monitoring-install][ERROR] Could not read the size of the file "
+                                                "system that holds %s\n" % self.docker_root)
+                self.assertEqual(result.stdout, "")
+
+    def test_a_size_that_cannot_be_saved_dies(self):
+        # A file where the directory would be.
+        self.box.write(self.etc, "")
+        result = self.size(PROMETHEUS_RETENTION_SIZE="20GB")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("[monitoring-install][ERROR] Could not save the Prometheus retention size to %s\n"
+                      % self.env_file, result.stderr)
+        self.assertEqual(result.stdout, "")
+
+
+# slurmctld's metrics endpoint. Records the URL in $STUB/curl.log. The first
+# N calls get no response (exit 7), N being the number in
+# $STUB/no-response. Then the HTTP status is $STUB/status and the body
+# $STUB/body.
+CURL_SLURMCTLD = r'''#!/bin/bash
+out="" url="" wfmt=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        -w) wfmt="$2"; shift 2 ;;
+        --max-time) shift 2 ;;
+        http*) url="$1"; shift ;;
+        *) shift ;;
+    esac
+done
+echo "${url}" >> "${STUB}/curl.log"
+calls="$(wc -l < "${STUB}/curl.log")"
+if [[ "${calls}" -le "$(cat "${STUB}/no-response" 2>/dev/null || echo 0)" ]]; then
+    printf '%s' "${wfmt//%\{http_code\}/000}"
+    exit 7
+fi
+cat "${STUB}/body" > "${out}"
+printf '%s' "${wfmt//%\{http_code\}/$(cat "${STUB}/status")}"
+'''
+METRICS_URL = "http://127.0.0.1:6820/metrics/jobs"
+NATIVE_BODY = "# HELP slurm_jobs Total number of jobs\n# TYPE slurm_jobs gauge\nslurm_jobs 3\nslurm_jobs_pending 1\n"
+NO_RESPONSE = ("no HTTP response on 127.0.0.1:6820: Slurm older than 25.11, CommunicationParameters=disable_http, "
+               "the http-parser library missing, or another SlurmctldPort")
+
+
+class SlurmMetricsSourceTest(CommonCase):
+    """detect_slurm_metrics_source, with stubs of curl and sleep."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.stub("curl", CURL_SLURMCTLD)
+        self.box.record("sleep")
+
+    def source(self, status=None, body="", no_response=0):
+        """Returns (source, reason, requests, sleeps). status None: slurmctld
+        never answers."""
+        self.forget("curl.log", "sleep.log", "status", "body", "no-response")
+        if status is None:
+            no_response = 99
+        else:
+            self.state("status", "%d\n" % status)
+            self.state("body", body)
+        self.state("no-response", "%d\n" % no_response)
+        result = self.bash('detect_slurm_metrics_source\necho "source=${SLURM_METRICS_SOURCE}"\n')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        m = re.match(r"^\[monitoring-install\] Slurm metrics source: (\w+) \((.*)\)\nsource=(\w+)\n$", result.stdout)
+        self.assertIsNotNone(m, result.stdout)
+        self.assertEqual(m.group(1), m.group(3))
+        # The body goes to a temp file, which is removed.
+        self.assertEqual(os.listdir(self.box.tmp), [])
+        return m.group(1), m.group(2), self.box.calls("curl"), self.box.calls("sleep")
+
+    def test_native(self):
+        self.assertEqual(self.source(200, NATIVE_BODY),
+                         ("native", "slurmctld serves them on 127.0.0.1:6820", [METRICS_URL], []))
+
+    def test_the_series_must_be_there(self):
+        reason = "HTTP 200 without the slurm_jobs series: MetricsType is not metrics/openmetrics"
+        for label, body in (("an empty body", ""), ("another exporter", "# HELP up 1\nup 1\n"),
+                            ("only the HELP line", "# HELP slurm_jobs Total number of jobs\n"),
+                            ("only a longer name", "slurm_jobs_pending 1\n"),
+                            ("not at the start of a line", " slurm_jobs 3\n")):
+            with self.subTest(body=label):
+                self.assertEqual(self.source(200, body), ("exporter", reason, [METRICS_URL], []))
+
+    def test_an_http_error(self):
+        self.assertEqual(self.source(401, "Unauthorized\n"), (
+            "exporter", "HTTP 401: PrivateData is set, and slurmctld then refuses the metrics", [METRICS_URL], []))
+        for status in (403, 404, 500, 503):
+            with self.subTest(status=status):
+                # The series in the body of an error doesn't count.
+                self.assertEqual(self.source(status, NATIVE_BODY), (
+                    "exporter", "HTTP %d from %s" % (status, METRICS_URL), [METRICS_URL], []))
+
+    def test_no_response_is_tried_six_times(self):
+        self.assertEqual(self.source(None), ("exporter", NO_RESPONSE, [METRICS_URL] * 6, ["sleep 5"] * 5))
+
+    def test_a_response_on_a_later_attempt_ends_the_loop(self):
+        self.assertEqual(self.source(200, NATIVE_BODY, no_response=2), (
+            "native", "slurmctld serves them on 127.0.0.1:6820", [METRICS_URL] * 3, ["sleep 5"] * 2))
+        self.assertEqual(self.source(200, NATIVE_BODY, no_response=5), (
+            "native", "slurmctld serves them on 127.0.0.1:6820", [METRICS_URL] * 6, ["sleep 5"] * 5))
+        self.assertEqual(self.source(401, "", no_response=1)[2:], ([METRICS_URL] * 2, ["sleep 5"]))
+
+
+# compose ... up exits with the status in $STUB/compose-status (default 0).
+# inspect -f '{{.State.Running}}' <name> prints true for the names in
+# $STUB/running, and fails for any other, as for a container that doesn't
+# exist. Records its arguments in $STUB/docker.log.
+DOCKER_COMPOSE = r'''#!/bin/bash
+echo "docker $*" >> "${STUB}/docker.log"
+case "$1" in
+    compose) exit "$(cat "${STUB}/compose-status" 2>/dev/null || echo 0)" ;;
+    inspect)
+        [[ "$2 $3" == "-f {{.State.Running}}" ]] || exit 1
+        grep -qxF -- "$4" "${STUB}/running" 2>/dev/null || { echo "Error: No such object: $4" >&2; exit 1; }
+        echo true ;;
+    *) exit 1 ;;
+esac
+'''
+COMPUTE_YML = os.path.join(q.REPO, "compose", "compute.yml")
+COMPUTE_GPU_YML = os.path.join(q.REPO, "compose", "compute.gpu.yml")
+
+
+class ComposeUpComputeTest(CommonCase):
+    """compose_up_compute on the repo's compose files, with a stub docker."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.stub("docker", DOCKER_COMPOSE)
+        self.component_file = os.path.join(self.box.dir, "component")
+
+    def up(self, compose_file, status=0, running=(), **env):
+        """Returns (exit status, components, docker calls). components is
+        None when there is no component file."""
+        self.forget("docker.log")
+        self.state("compose-status", "%d\n" % status)
+        self.state("running", "".join(name + "\n" for name in running))
+        if env.pop("component_file", True):
+            env["MONITORING_COMPONENT_FILE"] = self.component_file
+        result = self.bash('status=0\ncompose_up_compute "$2" || status=$?\necho "status=${status}"\n', compose_file,
+                           env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        m = re.search(r"^status=(\d+)$", result.stdout, re.M)
+        self.assertIsNotNone(m, result.stdout)
+        components = q.read(self.component_file).split("\n")[:-1] if os.path.exists(self.component_file) else None
+        return int(m.group(1)), components, self.box.calls("docker")
+
+    def test_success(self):
+        for compose_file in (COMPUTE_YML, COMPUTE_GPU_YML):
+            with self.subTest(file=os.path.basename(compose_file)):
+                self.assertEqual(self.up(compose_file), (0, ["exporters"], [
+                    "docker compose -f %s -p monitoring-compute up -d" % compose_file]))
+
+    def test_offline_never_pulls(self):
+        self.assertEqual(self.up(COMPUTE_YML, MONITORING_OFFLINE="1"), (0, ["exporters"], [
+            "docker compose -f %s -p monitoring-compute up -d --pull never" % COMPUTE_YML]))
+        for value in ("0", ""):
+            with self.subTest(MONITORING_OFFLINE=value):
+                self.assertEqual(self.up(COMPUTE_YML, MONITORING_OFFLINE=value)[2], [
+                    "docker compose -f %s -p monitoring-compute up -d" % COMPUTE_YML])
+
+    def test_a_failure_names_the_containers_that_do_not_run(self):
+        up = "docker compose -f %s -p monitoring-compute up -d" % COMPUTE_GPU_YML
+        inspects = ["docker inspect -f {{.State.Running}} node-exporter",
+                    "docker inspect -f {{.State.Running}} nvidia-dcgm"]
+        # dcgm-exporter can fail at start while node_exporter runs.
+        self.assertEqual(self.up(COMPUTE_GPU_YML, 1, ["node-exporter"]), (1, ["dcgm-exporter"], [up] + inspects))
+        self.assertEqual(self.up(COMPUTE_GPU_YML, 1, ["nvidia-dcgm"]), (1, ["node-exporter"], [up] + inspects))
+        self.assertEqual(self.up(COMPUTE_GPU_YML, 1, []), (1, ["node-exporter", "dcgm-exporter"], [up] + inspects))
+        self.assertEqual(self.up(COMPUTE_YML, 1, [])[:2], (1, ["node-exporter"]))
+
+    def test_a_failure_with_every_container_running_stays_exporters(self):
+        self.assertEqual(self.up(COMPUTE_GPU_YML, 1, ["node-exporter", "nvidia-dcgm"])[:2], (1, ["exporters"]))
+
+    def test_the_exit_status_is_composes(self):
+        for status in (1, 17, 125):
+            with self.subTest(status=status):
+                self.assertEqual(self.up(COMPUTE_YML, status, [])[0], status)
+
+    def test_nothing_is_written_without_a_component_file(self):
+        # A re-run of install.sh by hand: post-install.sh doesn't set it.
+        for label, env in (("not set", {}), ("empty", {"MONITORING_COMPONENT_FILE": ""})):
+            with self.subTest(MONITORING_COMPONENT_FILE=label):
+                self.assertEqual(self.up(COMPUTE_GPU_YML, 1, [], component_file=False, **env)[:2], (1, None))
+                self.assertEqual(self.up(COMPUTE_GPU_YML, 0, [], component_file=False, **env)[:2], (0, None))
+
+    def test_installing_component(self):
+        result = self.bash('installing_component container-runtime\ncat "${MONITORING_COMPONENT_FILE}"\n'
+                           'installing_component node-exporter dcgm-exporter\ncat "${MONITORING_COMPONENT_FILE}"\n',
+                           env={"MONITORING_COMPONENT_FILE": self.component_file})
+        self.assertEqual((result.returncode, result.stdout), (0, "container-runtime\nnode-exporter\ndcgm-exporter\n"))
+
+
+# crontab -l prints $STUB/crontab, or fails when root has none. crontab -
+# replaces it with stdin, and crontab -r removes it. Records its arguments.
+CRONTAB = r'''#!/bin/bash
+echo "crontab $*" >> "${STUB}/crontab.log"
+case "$1" in
+    -l) [[ -e "${STUB}/crontab" ]] || { echo "no crontab for root" >&2; exit 1; }
+        cat "${STUB}/crontab" ;;
+    -)  cat > "${STUB}/crontab.new" && mv -f "${STUB}/crontab.new" "${STUB}/crontab" ;;
+    -r) rm -f "${STUB}/crontab" ;;
+    *)  exit 1 ;;
+esac
+'''
+COST_LINE = "* * * * * /usr/local/bin/cost-metrics.sh\n"
+REMOVED = "[monitoring-install] Removed the legacy cost-metrics cron entry\n"
+
+
+class LegacyCostCollectorTest(CommonCase):
+    """remove_legacy_cost_collector, with a stub crontab and the old files
+    under a temp root."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.relocate(["installer/common.sh"], ["/usr/local/bin", "/var/lib/prometheus"])
+        self.box.stub("crontab", CRONTAB)
+        self.home = os.path.join(self.box.dir, "home")
+        self.old = (self.box.path("/usr/local/bin/cost-metrics.sh"),
+                    os.path.join(self.home, "custom-metrics", "cost-metrics.sh"),
+                    os.path.join(self.box.path("/var/lib/prometheus/cost-cache"), "prices.json"))
+        self.kept = (self.box.path("/usr/local/bin/efa-metrics.sh"),
+                     os.path.join(self.home, "custom-metrics", "efa-metrics.sh"),
+                     os.path.join(self.box.path("/var/lib/prometheus/node-exporter"), "efa.prom"))
+        for path in self.old + self.kept:
+            self.box.write(path, "x\n")
+
+    def remove(self, crontab, options=()):
+        """Returns the result, the crontab left (None: none) and the
+        crontab calls."""
+        self.forget("crontab", "crontab.log")
+        if crontab is not None:
+            self.state("crontab", crontab)
+        result = self.bash('MONITORING_HOME="$2"\nremove_legacy_cost_collector\n', self.home, tree=self.box.tree,
+                           options=list(options))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        path = os.path.join(self.box.state, "crontab")
+        return result, q.read(path) if os.path.exists(path) else None, self.box.calls("crontab")
+
+    def test_the_old_script_and_its_cache_are_removed(self):
+        result, _, _ = self.remove(None)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual([path for path in self.old if os.path.exists(path)], [])
+        self.assertFalse(os.path.exists(self.box.path("/var/lib/prometheus/cost-cache")))
+        self.assertEqual([path for path in self.kept if not os.path.exists(path)], [])
+
+    def test_no_crontab(self):
+        result, crontab, calls = self.remove(None)
+        self.assertEqual((result.stdout, crontab, calls), ("", None, ["crontab -l"]))
+
+    def test_a_crontab_without_the_entry_is_not_written(self):
+        text = 'MAILTO=""\n0 3 * * * /usr/local/bin/backup.sh\n'
+        result, crontab, calls = self.remove(text)
+        self.assertEqual((result.stdout, crontab, calls), ("", text, ["crontab -l"]))
+
+    def test_only_the_entry(self):
+        for label, text in (("the entry", COST_LINE), ("MAILTO and the entry", 'MAILTO=""\n' + COST_LINE),
+                            ("with empty lines", '\nMAILTO=""  \n\n' + COST_LINE + "  \n"),
+                            ("two entries", COST_LINE + "*/5 * * * * bash /opt/x/custom-metrics/cost-metrics.sh\n")):
+            with self.subTest(crontab=label):
+                result, crontab, calls = self.remove(text)
+                self.assertEqual((result.stdout, crontab, calls), (REMOVED, None, ["crontab -l", "crontab -r"]))
+
+    def test_other_lines_stay_in_order(self):
+        # Among them, lines that look like the entry and aren't it.
+        text = ('MAILTO=""\n'
+                "# backups\n"
+                "0 3 * * * /usr/local/bin/backup.sh --target 's3://bucket/a b'\n"
+                "*/5 * * * * /usr/local/bin/push-metrics.sh\n"
+                + COST_LINE +
+                "0 1 * * * /usr/local/bin/cost-report.sh\n"
+                "\n"
+                "*/10 * * * * echo \"50% done\" | logger\n")
+        result, crontab, calls = self.remove(text)
+        self.assertEqual(result.stdout, REMOVED)
+        self.assertEqual(crontab, text.replace(COST_LINE, ""))
+        self.assertEqual(calls, ["crontab -l", "crontab -"])
+
+    def test_a_second_run_changes_nothing(self):
+        result, crontab, calls = self.remove("0 3 * * * /usr/local/bin/backup.sh\n" + COST_LINE)
+        self.assertEqual((result.stdout, crontab, calls),
+                         (REMOVED, "0 3 * * * /usr/local/bin/backup.sh\n", ["crontab -l", "crontab -"]))
+        result, crontab, calls = self.remove(crontab)
+        self.assertEqual((result.stdout, crontab, calls), ("", "0 3 * * * /usr/local/bin/backup.sh\n", ["crontab -l"]))
+
+    def test_the_crontab_is_not_in_the_trace(self):
+        # post-install.sh runs the installer under bash -x, and root's
+        # crontab can hold an operator's secrets.
+        text = "0 3 * * * /usr/local/bin/backup.sh --password canary-in-the-crontab\n" + COST_LINE
+        result, crontab, _ = self.remove(text, options=["-x"])
+        self.assertEqual(crontab, text.replace(COST_LINE, ""))
+        self.assertNotIn("canary-in-the-crontab", result.stderr)
+        self.assertNotIn("canary-in-the-crontab", result.stdout)
+        # Tracing is on before and after.
+        self.assertIn("+ command -v crontab\n", result.stderr)
+        self.assertIn("+ rm -rf %s\n" % self.box.path("/var/lib/prometheus/cost-cache"), result.stderr)
+
+
+# ss prints $STUB/listeners, or fails without that file. Records its
+# arguments.
+SS = r'''#!/bin/bash
+echo "ss $*" >> "${STUB}/ss.log"
+[[ -e "${STUB}/listeners" ]] || exit 1
+cat "${STUB}/listeners"
+'''
+# cockpit.socket: show prints $STUB/cockpit-listen; is-active and is-enabled
+# succeed when $STUB/cockpit-active and $STUB/cockpit-enabled exist. Records
+# its arguments.
+SYSTEMCTL = r'''#!/bin/bash
+echo "systemctl $*" >> "${STUB}/systemctl.log"
+case "$1" in
+    show) cat "${STUB}/cockpit-listen" 2>/dev/null ;;
+    is-active) [[ -e "${STUB}/cockpit-active" ]] || exit 3 ;;
+    is-enabled) [[ -e "${STUB}/cockpit-enabled" ]] || exit 1 ;;
+esac
+exit 0
+'''
+APACHE_LINE = "[monitoring-install] apache2 holds port 80 or 443, which the monitoring nginx needs: stopping and " \
+              "disabling apache2\n"
+COCKPIT_LINE = "[monitoring-install] cockpit.socket listens on port 9090, which Prometheus needs: stopping and " \
+               "disabling cockpit.socket\n"
+
+
+def listener(port, process):
+    """A line of `ss -Hltnp`."""
+    return 'LISTEN 0      511                *:%d               *:*    users:(("%s",pid=1234,fd=4))\n' % (
+        port, process)
+
+
+class ReleasePortsTest(CommonCase):
+    """The two functions that free the ports of nginx and Prometheus, with
+    stubs of ss and systemctl."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.stub("ss", SS)
+        self.box.stub("systemctl", SYSTEMCTL)
+
+    def release(self, function):
+        self.forget("ss.log", "systemctl.log")
+        result = self.bash(function + "\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        return result.stdout, self.box.calls("systemctl")
+
+    def apache2(self, listeners):
+        self.forget("listeners")
+        if listeners is not None:
+            self.state("listeners", listeners)
+        return self.release("release_web_ports_from_apache2")
+
+    def test_apache2_on_a_web_port_is_disabled(self):
+        # The official ParallelCluster Ubuntu 24.04 AMIs run apache2 on 80.
+        for label, listeners in (("port 80", listener(80, "apache2")), ("port 443", listener(443, "apache2")),
+                                 ("both", listener(80, "apache2") + listener(443, "apache2")),
+                                 ("apache2 and another", listener(80, "apache2") + listener(443, "haproxy"))):
+            with self.subTest(listeners=label):
+                self.assertEqual(self.apache2(listeners), (APACHE_LINE, ["systemctl disable --now apache2"]))
+        self.assertEqual(self.box.calls("ss"), ["ss -Hltnp ( sport = :80 or sport = :443 )"])
+
+    def test_another_listener_or_none_is_left_alone(self):
+        for label, listeners in (("none", ""), ("nginx", listener(80, "nginx") + listener(443, "nginx")),
+                                 ("a longer name", listener(80, "apache2-proxy")), ("ss fails", None)):
+            with self.subTest(listeners=label):
+                self.assertEqual(self.apache2(listeners), ("", []))
+
+    def cockpit(self, listen, active=False, enabled=False):
+        self.forget("cockpit-listen", "cockpit-active", "cockpit-enabled")
+        if listen is not None:
+            self.state("cockpit-listen", listen)
+        if active:
+            self.state("cockpit-active", "")
+        if enabled:
+            self.state("cockpit-enabled", "")
+        stdout, calls = self.release("release_prometheus_port_from_cockpit")
+        return stdout, [call for call in calls if call.split()[1] not in ("show", "is-active", "is-enabled")]
+
+    def test_cockpit_on_port_9090_is_disabled(self):
+        # Rocky Linux EC2 images enable cockpit.socket.
+        disabled = (COCKPIT_LINE, ["systemctl disable --now cockpit.socket"])
+        for listen in ("[::]:9090 (Stream)\n", "9090 (Stream)\n", "0.0.0.0:9090 (Stream)\n",
+                       "[::]:443 (Stream)\n[::]:9090 (Stream)\n"):
+            for active, enabled in ((True, True), (True, False), (False, True)):
+                with self.subTest(listen=listen, active=active, enabled=enabled):
+                    self.assertEqual(self.cockpit(listen, active, enabled), disabled)
+
+    def test_cockpit_elsewhere_or_off_is_left_alone(self):
+        for label, listen, active, enabled in (("another port", "[::]:9091 (Stream)\n", True, True),
+                                               ("a longer port", "[::]:19090 (Stream)\n", True, True),
+                                               ("port 90900", "[::]:90900 (Stream)\n", True, True),
+                                               ("neither active nor enabled", "[::]:9090 (Stream)\n", False, False),
+                                               ("no such unit", "", True, True), ("no answer", None, True, True)):
+            with self.subTest(cockpit=label):
+                self.assertEqual(self.cockpit(listen, active, enabled), ("", []))
+
+    def test_the_unit_is_asked_about(self):
+        self.state("cockpit-listen", "[::]:9090 (Stream)\n")
+        self.release("release_prometheus_port_from_cockpit")
+        self.assertEqual(self.box.calls("systemctl")[0], "systemctl show -p Listen --value cockpit.socket")
+
+
+# A download: writes $STUB/download to the -o file. Records the URL.
+CURL_DOWNLOAD = r'''#!/bin/bash
+out="" url=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        http*) url="$1"; shift ;;
+        *) shift ;;
+    esac
+done
+echo "${url}" >> "${STUB}/curl.log"
+cat "${STUB}/download" > "${out}"
+'''
+
+
+class SlurmExporterChecksumTest(CommonCase):
+    """install_slurm_exporter with a download that isn't the pinned one: the
+    only integrity check on a file that the installer downloads and root
+    then runs."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.relocate(["installer/common.sh"], ["/usr/bin", "/etc/systemd/system"])
+        self.box.stub("curl", CURL_DOWNLOAD)
+        self.box.stub("uname", "#!/bin/bash\necho x86_64\n")
+        self.box.record("systemctl")
+        for d in ("/usr/bin", "/etc/systemd/system"):
+            os.makedirs(self.box.path(d))
+
+    def tarball(self, content):
+        """A tarball in the form of the release's, with another binary."""
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w:gz") as tar:
+            info = tarfile.TarInfo("prometheus-slurm-exporter")
+            info.size = len(content)
+            info.mode = 0o755
+            tar.addfile(info, io.BytesIO(content))
+        return data.getvalue()
+
+    def install(self, download):
+        with open(os.path.join(self.box.state, "download"), "wb") as f:
+            f.write(download)
+        return self.bash('MONITORING_HOME="$1"\ninstall_slurm_exporter\n', tree=self.box.tree)
+
+    def test_another_file_is_refused(self):
+        for label, download in (("another binary", self.tarball(b"#!/bin/sh\necho not the exporter\n")),
+                                ("an empty file", b""), ("an error page", b"<html>404</html>\n")):
+            with self.subTest(download=label):
+                self.forget("curl.log")
+                result = self.install(download)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "[monitoring-install][ERROR] prometheus-slurm-exporter_linux_amd64"
+                                                ".tar.gz: SHA-256 mismatch with the published checksum, refusing "
+                                                "to install\n")
+                self.assertEqual(result.stdout, "[monitoring-install] Downloading prometheus-slurm-exporter %s "
+                                                "(amd64)\n" % pinned("SLURM_EXPORTER_VERSION"))
+                self.assertEqual(self.box.calls("curl"), [
+                    "https://github.com/%s/releases/download/v%s/prometheus-slurm-exporter_linux_amd64.tar.gz"
+                    % (pinned("SLURM_EXPORTER_REPO"), pinned("SLURM_EXPORTER_VERSION"))])
+                # Nothing is installed or started, and the download is gone.
+                self.assertEqual(os.listdir(self.box.path("/usr/bin")), [])
+                self.assertEqual(os.listdir(self.box.path("/etc/systemd/system")), [])
+                self.assertEqual(self.box.calls("systemctl"), [])
+                self.assertEqual(os.listdir(self.box.tmp), [])
+
+    def test_the_pinned_checksums_are_sha256(self):
+        for arch in ("AMD64", "ARM64"):
+            self.assertRegex(pinned("SLURM_EXPORTER_SHA256_" + arch), r"^[0-9a-f]{64}$")
+        self.assertNotEqual(pinned("SLURM_EXPORTER_SHA256_AMD64"), pinned("SLURM_EXPORTER_SHA256_ARM64"))
+
+
+TRACED = r'''
+echo before
+{ xtrace_suspend; } 2>/dev/null
+secret="canary-in-the-trace"
+printf '%s' "${secret}" > /dev/null
+{ xtrace_restore; } 2>/dev/null
+echo after
+'''
+
+
+class XtraceTest(CommonCase):
+    """xtrace_suspend and xtrace_restore around code that handles a secret."""
+
+    def test_under_bash_x_the_secret_is_not_traced(self):
+        result = self.bash(TRACED, options=["-x"])
+        self.assertEqual((result.returncode, result.stdout), (0, "before\nafter\n"))
+        self.assertNotIn("canary-in-the-trace", result.stderr)
+        trace = result.stderr.split("\n")
+        self.assertIn("+ echo before", trace)
+        self.assertEqual(trace[-2:], ["+ echo after", ""])
+
+    def test_the_secret_is_traced_without_them(self):
+        # The control: bash -x does print such a value.
+        result = self.bash(TRACED.replace("{ xtrace_suspend; } 2>/dev/null", ":")
+                           .replace("{ xtrace_restore; } 2>/dev/null", ":"), options=["-x"])
+        self.assertIn("+ secret=canary-in-the-trace\n", result.stderr)
+
+    def test_without_bash_x_tracing_stays_off(self):
+        result = self.bash(TRACED)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "before\nafter\n", ""))
+
+
+if __name__ == "__main__":
+    unittest.main()
