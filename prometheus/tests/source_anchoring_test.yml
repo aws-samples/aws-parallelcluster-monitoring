@@ -1,0 +1,52 @@
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# promtool test rules for the sources that the rules of prometheus/rules/
+# read. Run from this directory:
+#   promtool test rules source_anchoring_test.yml
+# Series under the stack's own names from a target that is not one of the
+# stack's sources are recorded by no rule and raise no alert. The input
+# series have the labels of such targets: port 9400 of a compute node, where
+# any process can listen while dcgm-exporter doesn't, a RES desktop, and a
+# push to the Pushgateway. Prometheus drops most of these series at the
+# scrape (metric_relabel_configs in prometheus/prometheus*.yml); this test
+# covers the rules for the case that one arrives.
+rule_files:
+  - ../rules/pcs-compat.yml
+  - ../rules/cost.yml
+  - ../rules/monitoring-health.yml
+evaluation_interval: 30s
+tests:
+  - interval: 30s
+    input_series:
+      - series: 'slurm_user_jobs_running{job="ec2_instances",instance="10.0.0.9:9400",instance_name="Compute",instance_id="i-0c0",username="someone"}'
+        values: '4242x20'
+      - series: 'slurm_bf_cycle_cnt{job="ec2_instances",instance="10.0.0.9:9400",instance_name="Compute",instance_id="i-0c0"}'
+        values: '777x20'
+      - series: 'slurm_partition_nodes_idle{job="res_instances",instance="10.0.0.8:9100",instance_name="RES",instance_id="i-0d0",partition="cpu"}'
+        values: '9x20'
+      - series: 'slurm_partition_nodes_drained{job="res_instances",instance="10.0.0.8:9100",instance_name="RES",instance_id="i-0d0",partition="cpu"}'
+        values: '0x20'
+      - series: 'slurm_partition_nodes_powered_down{job="res_instances",instance="10.0.0.8:9100",instance_name="RES",instance_id="i-0d0",partition="cpu"}'
+        values: '0x20'
+      - series: 'slurm_partition_nodes_cpus_idle{job="userjob",instance="",partition="cpu"}'
+        values: '64x20'
+      - series: 'cluster_cost_usd_per_hour{job="ec2_instances",instance="10.0.0.9:9400",instance_name="Compute",instance_id="i-0c0",component="instance"}'
+        values: '999x20'
+      - series: 'node_textfile_mtime_seconds{job="ec2_instances",instance="10.0.0.9:9400",instance_name="Compute",instance_id="i-0c0",file="/textfile/cluster_cost.prom"}'
+        values: '0+30x20'
+      - series: 'slurm_snapshot_pending_jobs{job="ec2_instances",instance="10.0.0.9:9400",instance_name="Compute",instance_id="i-0c0",reason="Priority"}'
+        values: '31337x20'
+      - series: 'aws_parallelcluster_monitoring_install_failed{job="ec2_instances",instance="10.0.0.9:9400",instance_name="Compute",instance_id="i-0c0",component="x"}'
+        values: '1x20'
+      - series: 'aws_parallelcluster_monitoring_install_failed{job="res_instances",instance="10.0.0.8:9100",instance_name="RES",instance_id="i-0d0",component="x"}'
+        values: '1x20'
+    promql_expr_test:
+      - expr: '{__name__=~"slurm_user_state_total|slurm_backfill_cycle_counter|slurm_node_count_per_state|slurm_partition_node_count|slurm_cpus_per_state|slurm_partition_idle_cpus|slurm_pending_reason_total|slurm_snapshot:fresh|cluster_cost_collector:fresh|cluster:cluster_cost_usd_per_hour:sum"}'
+        eval_time: 5m
+        exp_samples: []
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: MonitoringInstallFailed
+        exp_alerts: []

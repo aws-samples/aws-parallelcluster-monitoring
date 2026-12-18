@@ -23,6 +23,11 @@ rule_files:
   - /etc/prometheus/rules/monitoring-health.yml
 
 scrape_configs:
+  # The targets on this node are written 127.0.0.1:<port>, the address where
+  # their services listen, not localhost: where /etc/hosts also maps
+  # localhost to ::1, Prometheus would dial [::1] first, where the stack
+  # doesn't listen and any local account can. Each keeps the instance label
+  # that the name gave it (localhost:<port>), so no series changes.
   # The Slurm scrape jobs. installer/install.sh replaces the lines between
   # the BEGIN and END lines on every run with prometheus/scrape-slurm-exporter.yml
   # or prometheus/scrape-slurm-native.yml (docs/slurm-metrics.md).
@@ -31,13 +36,15 @@ scrape_configs:
     scrape_interval: 60s
     scrape_timeout: 30s
     static_configs:
-      - targets: ['localhost:9092']
+      - targets: ['127.0.0.1:9092']
+        labels: {instance: 'localhost:9092'}
   # END slurm_metrics
 
   - job_name: 'pushgateway'
     honor_labels: true
     static_configs:
-      - targets: ['localhost:9091']
+      - targets: ['127.0.0.1:9091']
+        labels: {instance: 'localhost:9091'}
     # Cost figures and the Slurm snapshot's series come only from root-only
     # textfiles. Every local user can push here, and honor_labels lets a
     # push copy the textfile series' labels, so drop look-alikes.
@@ -45,17 +52,25 @@ scrape_configs:
       - source_labels: [__name__]
         regex: 'cluster_cost_.+|cluster:cluster_cost_.+|slurm_snapshot_.+|node_textfile_.+'
         action: drop
+      # The names behind the Slurm and storage panels, the recording rules
+      # and the alerts come only from the stack's own sources (see the
+      # ec2_instances job), so drop them here too.
+      - source_labels: [__name__]
+        regex: 'slurm_.+|cluster:.+|aws_efs_.+|aws_fsx_.+|aws_parallelcluster_monitoring_.+|up'
+        action: drop
 
   - job_name: 'cloudwatch_exporter'
     scrape_interval: 60s
     scrape_timeout: 55s
     static_configs:
-      - targets: ['localhost:9106']
+      - targets: ['127.0.0.1:9106']
+        labels: {instance: 'localhost:9106'}
 
   - job_name: 'prometheus_server'
     scrape_interval: 5s
     static_configs:
-      - targets: ['localhost:9090']
+      - targets: ['127.0.0.1:9090']
+        labels: {instance: 'localhost:9090'}
 
   # Compute fleet: node_exporter on 9100, DCGM exporter on 9400 for GPU nodes.
   #
@@ -68,10 +83,12 @@ scrape_configs:
   # multiple PC clusters in the same VPC don't cross-scrape each other.
   # __PC_CLUSTER_NAME__ is substituted by the installer.
   #
-  # Port 9400 (DCGM) is also filtered by the same tag. Non-GPU compute
-  # nodes will return up=0 for the 9400 scrape — Prometheus tolerates
-  # this and DCGM-specific dashboards filter on metric presence, so
-  # the noise is harmless and bounded.
+  # Port 9400 (DCGM) is also filtered by the same tag. Compute nodes
+  # without a GPU return up=0 for the 9400 scrape, which Prometheus
+  # tolerates. Nothing of the stack listens on that port there, or on a
+  # GPU node in the seconds after a reboot, before dcgm-exporter listens,
+  # so whatever answers on it then is not the stack's: see
+  # metric_relabel_configs below.
   - job_name: 'ec2_instances'
     scrape_interval: 5s
     ec2_sd_configs:
@@ -117,3 +134,46 @@ scrape_configs:
         target_label: pc_queue
       - source_labels: [__meta_ec2_tag_parallelcluster_node_type]
         target_label: pc_node_type
+    # The targets of this job run software that the stack doesn't control: a
+    # Slurm job, a desktop user, or any process that listens on a scraped
+    # port whose exporter isn't listening: 9400 on a node without a GPU, and
+    # on a GPU node in the seconds after a reboot, before dcgm-exporter
+    # listens. So Prometheus keeps from them only what their exporters serve
+    # about their own node:
+    #   - Port 9400 is dcgm-exporter's, and everything it serves is named
+    #     DCGM_*: nothing else is kept from that port.
+    #   - From port 9100 (node_exporter and its textfile collector),
+    #     everything is kept except the names that only sources on the
+    #     monitoring node may supply: the Slurm series (slurm_*), the cost
+    #     series (cluster_cost_*), recording-rule outputs (cluster:*) and the
+    #     CloudWatch storage series (aws_efs_*, aws_fsx_*). The Slurm and
+    #     storage panels and the recording rules read these names without
+    #     naming their source.
+    #   - The monitoring node's own node_exporter serves the Slurm snapshot
+    #     and the cost series from its root-only textfile directory. On
+    #     ParallelCluster it is a target of this job, with
+    #     instance_name="HeadNode", and keeps every name.
+    # The rules set the temporary label __tmp_drop on a series to drop,
+    # clear it where the series may stay, and the last rule drops what still
+    # has it, so the label stays on no stored series. prometheus.yml,
+    # prometheus-pcs.yml and prometheus-res.yml hold the same five rules.
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'slurm_.+|cluster_cost_.+|cluster:.+|aws_efs_.+|aws_fsx_.+'
+        target_label: __tmp_drop
+        replacement: 'monitoring-node-only'
+      - source_labels: [instance_name]
+        regex: 'HeadNode'
+        target_label: __tmp_drop
+        replacement: ''
+      - source_labels: [instance]
+        regex: '.+:9400'
+        target_label: __tmp_drop
+        replacement: 'not-dcgm'
+      - source_labels: [instance, __name__]
+        regex: '.+:9400;DCGM_.+'
+        target_label: __tmp_drop
+        replacement: ''
+      - source_labels: [__tmp_drop]
+        regex: '.+'
+        action: drop

@@ -187,13 +187,18 @@ class ScrapeBlockTest(unittest.TestCase):
         self.assertEqual(job_names(block_lines(self.config)), EXPORTER_JOBS)
 
     def test_native_jobs_are_the_pcs_jobs_on_port_6820(self):
+        # On the address where slurmctld listens on the head node, with the
+        # instance label that the name localhost:6820 gave these series.
         pcs = q.jobs(q.read(PCS_CONFIG))
         native = q.jobs("\n".join(snippet_lines(q.read(NATIVE))) + "\n")
         self.assertEqual(list(native), NATIVE_JOBS)
         for name in NATIVE_JOBS:
             with self.subTest(job=name):
-                expected = pcs[name].replace("'__SLURMCTLD_IP__:6817'", "'localhost:6820'")
-                self.assertIn("'localhost:6820'", native[name])
+                expected = pcs[name].replace("'__SLURMCTLD_IP__:6817'", "'127.0.0.1:6820'")
+                expected, labels = re.subn(r"(labels: \{slurm_endpoint: '[^']+')\}",
+                                           r"\1, instance: 'localhost:6820'}", expected)
+                self.assertEqual(labels, 1)
+                self.assertIn("'127.0.0.1:6820'", native[name])
                 self.assertEqual(native[name].rstrip(), expected.rstrip())
 
     def test_parallelcluster_config_loads_the_compatibility_rules(self):

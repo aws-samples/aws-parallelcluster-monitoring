@@ -68,4 +68,47 @@
         target_label: res_project
       - source_labels: [__meta_ec2_tag_Name]
         target_label: res_desktop
+    # The targets of this job run software that the stack doesn't control: a
+    # Slurm job, a desktop user, or any process that listens on a scraped
+    # port whose exporter isn't listening: 9400 on a node without a GPU, and
+    # on a GPU node in the seconds after a reboot, before dcgm-exporter
+    # listens. So Prometheus keeps from them only what their exporters serve
+    # about their own node:
+    #   - Port 9400 is dcgm-exporter's, and everything it serves is named
+    #     DCGM_*: nothing else is kept from that port.
+    #   - From port 9100 (node_exporter and its textfile collector),
+    #     everything is kept except the names that only sources on the
+    #     monitoring node may supply: the Slurm series (slurm_*), the cost
+    #     series (cluster_cost_*), recording-rule outputs (cluster:*) and the
+    #     CloudWatch storage series (aws_efs_*, aws_fsx_*). The Slurm and
+    #     storage panels and the recording rules read these names without
+    #     naming their source.
+    #   - The monitoring node's own node_exporter serves the Slurm snapshot
+    #     and the cost series from its root-only textfile directory. On
+    #     ParallelCluster it is a target of this job, with
+    #     instance_name="HeadNode", and keeps every name.
+    # The rules set the temporary label __tmp_drop on a series to drop,
+    # clear it where the series may stay, and the last rule drops what still
+    # has it, so the label stays on no stored series. prometheus.yml,
+    # prometheus-pcs.yml and prometheus-res.yml hold the same five rules.
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'slurm_.+|cluster_cost_.+|cluster:.+|aws_efs_.+|aws_fsx_.+'
+        target_label: __tmp_drop
+        replacement: 'monitoring-node-only'
+      - source_labels: [instance_name]
+        regex: 'HeadNode'
+        target_label: __tmp_drop
+        replacement: ''
+      - source_labels: [instance]
+        regex: '.+:9400'
+        target_label: __tmp_drop
+        replacement: 'not-dcgm'
+      - source_labels: [instance, __name__]
+        regex: '.+:9400;DCGM_.+'
+        target_label: __tmp_drop
+        replacement: ''
+      - source_labels: [__tmp_drop]
+        regex: '.+'
+        action: drop
 # END res_instances

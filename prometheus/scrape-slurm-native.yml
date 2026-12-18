@@ -19,29 +19,29 @@
   scrape_interval: 60s
   metrics_path: /metrics/nodes
   static_configs:
-    - targets: ['localhost:6820']
-      labels: {slurm_endpoint: 'nodes'}
+    - targets: ['127.0.0.1:6820']
+      labels: {slurm_endpoint: 'nodes', instance: 'localhost:6820'}
 
 - job_name: 'slurm_openmetrics_jobs'
   scrape_interval: 60s
   metrics_path: /metrics/jobs
   static_configs:
-    - targets: ['localhost:6820']
-      labels: {slurm_endpoint: 'jobs'}
+    - targets: ['127.0.0.1:6820']
+      labels: {slurm_endpoint: 'jobs', instance: 'localhost:6820'}
 
 - job_name: 'slurm_openmetrics_partitions'
   scrape_interval: 60s
   metrics_path: /metrics/partitions
   static_configs:
-    - targets: ['localhost:6820']
-      labels: {slurm_endpoint: 'partitions'}
+    - targets: ['127.0.0.1:6820']
+      labels: {slurm_endpoint: 'partitions', instance: 'localhost:6820'}
 
 - job_name: 'slurm_openmetrics_scheduler'
   scrape_interval: 60s
   metrics_path: /metrics/scheduler
   static_configs:
-    - targets: ['localhost:6820']
-      labels: {slurm_endpoint: 'scheduler'}
+    - targets: ['127.0.0.1:6820']
+      labels: {slurm_endpoint: 'scheduler', instance: 'localhost:6820'}
 
 # Per-user / per-account metrics. Slurm's docs explicitly warn this
 # endpoint is unbounded — every (user, state) and (account, state)
@@ -54,5 +54,5 @@
   scrape_timeout: 60s
   metrics_path: /metrics/jobs-users-accts
   static_configs:
-    - targets: ['localhost:6820']
-      labels: {slurm_endpoint: 'jobs-users-accts'}
+    - targets: ['127.0.0.1:6820']
+      labels: {slurm_endpoint: 'jobs-users-accts', instance: 'localhost:6820'}

@@ -18,4 +18,5 @@
   scrape_interval: 60s
   scrape_timeout: 30s
   static_configs:
-    - targets: ['localhost:9092']
+    - targets: ['127.0.0.1:9092']
+      labels: {instance: 'localhost:9092'}

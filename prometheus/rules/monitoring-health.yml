@@ -30,9 +30,11 @@ groups:
       # to /var/lib/prometheus/node-exporter/monitoring_install.prom, which
       # node_exporter exports, and the next install that succeeds deletes it.
       # A kept failure that leaves node_exporter down raises
-      # ComputeNodeNotMonitored instead.
+      # ComputeNodeNotMonitored instead. Only a compute node's node_exporter
+      # (port 9100 of the ec2_instances job) can raise this alert: the same
+      # series from port 9400, a RES desktop or the Pushgateway doesn't.
       - alert: MonitoringInstallFailed
-        expr: aws_parallelcluster_monitoring_install_failed == 1
+        expr: aws_parallelcluster_monitoring_install_failed{job="ec2_instances", instance_name="Compute", instance=~".+:9100"} == 1
         labels:
           severity: warning
         annotations:

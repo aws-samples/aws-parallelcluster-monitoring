@@ -8,7 +8,8 @@
 #
 #   prometheus   promtool check config on prometheus.yml and
 #                prometheus-pcs.yml, each rendered as install.sh renders it,
-#                with and without the RES snippet; promtool check rules on
+#                with and without the RES snippet, and on prometheus.yml
+#                with the native Slurm scrape jobs; promtool check rules on
 #                prometheus/rules/; promtool test rules on every rule unit
 #                test file; promtool check rules on the dashboards' queries
 #   compose      docker compose config on the rendered compose files, and
@@ -118,6 +119,19 @@ check_prometheus() {
             "${promtool[@]}" check config "/tmp/ci/${f##*/}"
         done
     done
+
+    # ParallelCluster with slurmctld's native metrics: install.sh replaces
+    # the Slurm scrape jobs of prometheus.yml with those of
+    # prometheus/scrape-slurm-native.yml (set_slurm_scrape_jobs).
+    f="${TMP}/pc-native.yml"
+    cp "${TMP}/pc-res.yml" "${f}"
+    ( . installer/common.sh && set_slurm_scrape_jobs "${f}" prometheus/scrape-slurm-native.yml ) \
+        || fail "pc-native: set_slurm_scrape_jobs found no slurm_metrics block in the rendered prometheus.yml"
+    grep -q "job_name: 'slurm_openmetrics_jobs_users_accts'" "${f}" \
+        || fail "pc-native: the rendered file has no native Slurm scrape jobs"
+    no_placeholders "${f}"
+    echo "== promtool check config: pc with the native Slurm scrape jobs and the RES snippet"
+    "${promtool[@]}" check config "/tmp/ci/${f##*/}"
 
     echo "== promtool check rules prometheus/rules/*.yml"
     "${promtool[@]}" check rules prometheus/rules/*.yml
