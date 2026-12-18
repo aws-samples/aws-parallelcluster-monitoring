@@ -566,15 +566,64 @@ require_python3() {
 # any number of runs leaves one job, for the last name given. Appending
 # alone, as earlier releases did, added a second job with the same name on
 # a re-run, and Prometheus refuses to start with that. install.sh calls this
-# only when RES_ENVIRONMENT_NAME is set: a run without it leaves
-# prometheus.yml alone, so on ParallelCluster, where the file is edited in
-# place, the job stays. No unmarked job from an older release can be in the
-# file: a new installer arrives in a new tree, with a fresh prometheus.yml.
+# with the name that res_environment_name prints, on every run that has one:
+# from RES_ENVIRONMENT_NAME, or saved by an earlier run. A run without a
+# name leaves prometheus.yml alone. No unmarked job from an older release
+# can be in the file: a new installer arrives in a new tree, with a fresh
+# prometheus.yml.
 # ---------------------------------------------------------------------------
 add_res_scrape_job() {
     local config="$1" fragment="$2" env_name="$3"
     sed -i '/^# BEGIN res_instances/,/^# END res_instances/d' "${config}" \
         && sed "s|__RES_ENVIRONMENT_NAME__|${env_name}|g" "${fragment}" >> "${config}"
+}
+
+# ---------------------------------------------------------------------------
+# Print the RES environment whose desktops this monitoring node discovers
+# (the res_instances scrape job), or nothing:
+#   res_environment_name
+# The first source that gives a name wins:
+#   1. RES_ENVIRONMENT_NAME. It is saved to ${MONITORING_ETC_DIR}/res.env, so
+#      that later runs keep the job without the variable: a post-install.sh
+#      re-run or an upgrade, which replaces prometheus.yml with the template,
+#      and every run on AWS PCS, which copies prometheus-pcs.yml. Up to
+#      v3.4.3 those runs dropped the job unless the variable was passed
+#      again.
+#   2. The name saved there: by an earlier run, or by post-install.sh, which
+#      saves the name of the job that an earlier release left in
+#      prometheus.yml before the download replaces that file
+#      (remember_res_environment).
+# Only a name made of the characters that AWS recommends for tag values is
+# saved (the same pattern as in post-install.sh). Any other name is used for
+# this run, as before, with a warning. To turn RES discovery off, delete the
+# file and the job (README.md, "Monitoring Amazon RES desktops").
+# ---------------------------------------------------------------------------
+readonly RES_ENVIRONMENT_NAME_RE='^[A-Za-z0-9][A-Za-z0-9 +=._:/@-]{0,255}$'
+res_environment_name() {
+    local env_file="${MONITORING_ETC_DIR}/res.env" saved=""
+    if [[ -n "${RES_ENVIRONMENT_NAME:-}" ]]; then
+        if [[ ! "${RES_ENVIRONMENT_NAME}" =~ ${RES_ENVIRONMENT_NAME_RE} ]]; then
+            # An older saved name must not come back at the next run.
+            rm -f "${env_file}"
+            warn "RES_ENVIRONMENT_NAME has characters other than letters, digits, spaces and + - = . _ : / @, so it is not saved to ${env_file}: pass it again on every later run"
+        elif ! { install -d -m 0755 "${MONITORING_ETC_DIR}" \
+                && printf 'RES_ENVIRONMENT_NAME=%s\n' "${RES_ENVIRONMENT_NAME}" > "${env_file}.new" \
+                && chmod 0644 "${env_file}.new" \
+                && mv -f "${env_file}.new" "${env_file}"; }; then
+            warn "Could not save the RES environment name to ${env_file}: pass RES_ENVIRONMENT_NAME again on every later run"
+        fi
+        printf '%s\n' "${RES_ENVIRONMENT_NAME}"
+        return 0
+    fi
+    if [[ -r "${env_file}" ]]; then
+        saved="$(sed -n 's/^RES_ENVIRONMENT_NAME=//p' "${env_file}" | tail -n 1)" || saved=""
+        if [[ "${saved}" =~ ${RES_ENVIRONMENT_NAME_RE} ]]; then
+            printf '%s\n' "${saved}"
+            return 0
+        fi
+        warn "Ignoring ${env_file}: no valid RES_ENVIRONMENT_NAME line"
+    fi
+    return 0
 }
 
 # ---------------------------------------------------------------------------

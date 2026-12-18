@@ -264,6 +264,49 @@ else
     fi
 fi
 
+# Save the RES environment of a monitoring node that an earlier release set
+# up, before the download replaces its prometheus.yml with the template:
+#   remember_res_environment <prometheus.yml> <res.env>
+# Up to v3.4.3 the installer kept RES discovery (the res_instances scrape
+# job) on a post-install.sh re-run only when RES_ENVIRONMENT_NAME was passed
+# again, so an upgrade removed it without a message. This reads the
+# environment name from the job in the node's prometheus.yml and saves it
+# where installer/install.sh reads it (res_environment_name in
+# installer/common.sh, which has the same file and the same name pattern).
+# It does nothing when RES_ENVIRONMENT_NAME is set, when a name is saved
+# already, or when the file has no such job, as on compute nodes. It never
+# fails the install.
+remember_res_environment() {
+    local config="$1" env_file="$2" name=""
+    local re='^[A-Za-z0-9][A-Za-z0-9 +=._:/@-]{0,255}$'
+    if [[ -n "${RES_ENVIRONMENT_NAME:-}" || -e "${env_file}" || ! -f "${config}" ]]; then
+        return 0
+    fi
+    name="$(sed -n "/^ *- job_name: *'res_instances' *\$/,\$ {
+        /^ *- name: *tag:res:EnvironmentName *\$/ {
+            n
+            s/^ *values: *\\['\\(.*\\)'\\] *\$/\\1/p
+            q
+        }
+    }" "${config}" 2>/dev/null)" || name=""
+    if [[ -z "${name}" ]]; then
+        return 0
+    fi
+    if [[ ! "${name}" =~ ${re} ]]; then
+        echo "WARN: ${config} has a res_instances job, but its environment name can't be carried over. Run the installer again with RES_ENVIRONMENT_NAME=<name> to keep RES discovery" >&2
+        return 0
+    fi
+    if install -d -m 0755 "${env_file%/*}" \
+        && printf 'RES_ENVIRONMENT_NAME=%s\n' "${name}" > "${env_file}.new" \
+        && chmod 0644 "${env_file}.new" \
+        && mv -f "${env_file}.new" "${env_file}"; then
+        echo "RES discovery is on for the environment ${name}: saved to ${env_file}, so this run and later ones keep it"
+    else
+        echo "WARN: could not save the RES environment name ${name} to ${env_file}. Run the installer again with RES_ENVIRONMENT_NAME=${name} to keep RES discovery" >&2
+    fi
+    return 0
+}
+
 # Print the tag that https://github.com/<repo>/releases/latest redirects to.
 # That page isn't part of the GitHub REST API, whose unauthenticated limit
 # (60 requests an hour per IP address) one scale-out behind a NAT gateway can
@@ -347,6 +390,7 @@ else
         echo "Resolved 'latest' → ${RESOLVED} (https://github.com/${REPO_SLUG}/releases/latest)"
         REF="${RESOLVED}"
     fi
+    remember_res_environment "${MONITORING_HOME}/prometheus/prometheus.yml" /etc/aws-parallelcluster-monitoring/res.env
     mkdir -p "${MONITORING_HOME}"
     fetch_tarball
     # The downloaded tree replaces any tree baked into a custom AMI, so the
