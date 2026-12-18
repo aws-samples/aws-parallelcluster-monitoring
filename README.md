@@ -141,7 +141,7 @@ Scheduling:
 >   `ssm:GetParameter` on every parameter, so it lets any job read the
 >   Grafana admin password and the Cognito settings, of every cluster in
 >   the account. Up to v3.4.3 this quickstart gave it to the queues: for
->   clusters created that way, see the `vNEXT` section of
+>   clusters created that way, see the `v3.4.4` section of
 >   [CHANGELOG.md](CHANGELOG.md).
 > - **For SSM access to compute nodes, use
 >   `pcluster-monitoring-compute-nodes`,** the policy of
@@ -166,9 +166,9 @@ Scheduling:
 > **Pinning a version.** Put the same release tag in the Script URL
 > (`…/aws-parallelcluster-monitoring/<tag>/post-install.sh`) and in `Args`,
 > as [parallelcluster-setup/pcluster.yaml](parallelcluster-setup/pcluster.yaml)
-> does with `vNEXT`, so the script and the tree it installs come from one
-> release. Pin `vNEXT` or later: earlier releases have the issues that the
-> `vNEXT`, `v3.4.2` and `v3.4.1` sections of [CHANGELOG.md](CHANGELOG.md) describe. On AWS PCS,
+> does with `v3.4.4`, so the script and the tree it installs come from one
+> release. Pin `v3.4.4` or later: earlier releases have the issues that the
+> `v3.4.4`, `v3.4.2` and `v3.4.1` sections of [CHANGELOG.md](CHANGELOG.md) describe. On AWS PCS,
 > do the same in the
 > [node lifecycle action](#standard-configuration-node-lifecycle-actions):
 > the tag in the script location (`scriptLocation`) and in place of
@@ -923,7 +923,7 @@ It prints `1` and `RES_ENVIRONMENT_NAME=<your-res-env-name>`.
 > A `post-install.sh` re-run without the variable removed the job without a
 > message, and so did every run without it on AWS PCS. The upgrade commands
 > in the release notes of v3.4.1, v3.4.2 and v3.4.3 are such re-runs. If the
-> check prints `0`, run the command above once more. An upgrade to `vNEXT`
+> check prints `0`, run the command above once more. An upgrade to `v3.4.4`
 > or later keeps a job that is still there: it reads the name from the job
 > before it replaces `prometheus.yml`.
 
@@ -1054,7 +1054,7 @@ ParallelCluster HeadNode / PCS Login Node
 | Docker Compose | 5.8.0 (Amazon Linux 2/2023 binary; Ubuntu and RHEL use the docker-ce repo's plugin) |
 | CloudWatch Exporter | v0.19.0 |
 
-Images are pinned in `compose/*.yml` and never use `latest`: every image names an exact version, and NGINX and dcgm-exporter also a digest. Docker Compose pulls an image only when the node doesn't have it, so an exact version is what makes an upgrade bring the images that the release names. An upgrade to `vNEXT` or later ends with the NGINX above. Up to v3.4.3, NGINX was pinned by the tag `1.30-alpine`, which moves with each 1.30.x patch release, and a head or login node kept the patch release of its first install through every installer run and upgrade. `sudo docker exec nginx nginx -v` prints the version that a node runs.
+Images are pinned in `compose/*.yml` and never use `latest`: every image names an exact version, and NGINX and dcgm-exporter also a digest. Docker Compose pulls an image only when the node doesn't have it, so an exact version is what makes an upgrade bring the images that the release names. An upgrade to `v3.4.4` or later ends with the NGINX above. Up to v3.4.3, NGINX was pinned by the tag `1.30-alpine`, which moves with each 1.30.x patch release, and a head or login node kept the patch release of its first install through every installer run and upgrade. `sudo docker exec nginx nginx -v` prints the version that a node runs.
 
 ## Security
 

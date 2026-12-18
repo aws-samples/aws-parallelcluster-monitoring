@@ -1,6 +1,6 @@
 # Changelog
 
-## vNEXT — YYYY-MM-DD
+## v3.4.4 — 2026-12-18
 
 Security fixes, and two bug fixes. Prometheus no longer keeps series under
 the stack's own names from scrape targets that the stack doesn't control: a
@@ -28,15 +28,15 @@ need nothing.
 
   ```bash
   tmp="$(mktemp)" &&
-      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-      sudo bash "${tmp}" vNEXT
+      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.4.4/post-install.sh -o "${tmp}" &&
+      sudo bash "${tmp}" v3.4.4
   ```
 
   From v3.4.2 or v3.4.3 it recreates the nginx container and no other, so
   the landing page and `/grafana/` don't answer for a moment. As on every
   run, nginx gets a new self-signed certificate, and Prometheus reloads.
   Amazon RES discovery stays on without `RES_ENVIRONMENT_NAME` (see Fixed).
-  From v3.4.1 or earlier, see Upgrade notes. `latest` resolves to vNEXT
+  From v3.4.1 or earlier, see Upgrade notes. `latest` resolves to v3.4.4
   once it is released.
 - **Verify**, after the upgrade, on the head or login node:
 
@@ -475,7 +475,7 @@ need nothing.
   - the Components table names NGINX 1.30.9;
   - the Security section has new bullets on scrape targets, queue roles
     and AWS PCS login nodes;
-  - the pinning note uses vNEXT and says to pin vNEXT or later.
+  - the pinning note uses v3.4.4 and says to pin v3.4.4 or later.
 - `iam/README.md` has a new section, Compute nodes, and the checks of the
   new policy with the IAM policy simulator.
 - `cognito/README.md` says who else can read the Cognito parameter.
@@ -485,11 +485,11 @@ need nothing.
   service on AWS PCS login nodes.
 - `docs/custom-ami.md`, `parallelcluster-setup/pcluster.yaml` and
   `test-clusters/` use the new policy on queues and compute nodes, and
-  `pcluster.yaml` pins vNEXT instead of v3.4.3.
+  `pcluster.yaml` pins v3.4.4 instead of v3.4.3.
 
 ### Upgrade notes
 
-- **New clusters:** use `latest`, or pin `vNEXT` in both the Script URL and
+- **New clusters:** use `latest`, or pin `v3.4.4` in both the Script URL and
   Args, as `parallelcluster-setup/pcluster.yaml` does. Give queues
   `pcluster-monitoring-compute-nodes`, not `AmazonSSMManagedInstanceCore`.
 - **Running clusters:** run the upgrade under Security on the
@@ -497,7 +497,7 @@ need nothing.
   queues' roles as the Security entry on the queue policy says. Compute
   nodes need nothing.
 - **Clusters pinned to an older tag** keep the issues above: earlier tags
-  are not changed. Move the pin to vNEXT, in the Script URL and in Args (on
+  are not changed. Move the pin to v3.4.4, in the Script URL and in Args (on
   AWS PCS, in the node lifecycle action or the user data), and run the
   upgrade on the running head or login node.
 - **The upgrade recreates the nginx container,** because its image
@@ -583,7 +583,7 @@ and on ports 9100 and 9400 of the RES stand-in, two files in
 node_exporter's textfile directory of those compute nodes, and a push to
 the Pushgateway. The commands of this section ran as printed, by the
 cluster's default user on the nodes, and from a workstation for the AWS CLI
-and `pcluster` commands, with the branch under test in place of vNEXT in
+and `pcluster` commands, with the branch under test in place of v3.4.4 in
 the upgrade command, the placeholders replaced and a prefix added to the
 IAM policies' names. These checks passed:
 - **Series from scrape targets.** Before the upgrade, Prometheus stored
