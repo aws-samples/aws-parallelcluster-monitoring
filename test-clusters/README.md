@@ -60,7 +60,7 @@ that `connect.sh` and `teardown.sh` read.
 ```bash
 cd test-clusters/
 cp config.env.example config.env   # then set REGION, SUBNET_ID and REF
-bash pc-create.sh --dryrun         # validates the configuration, creates nothing
+bash pc-create.sh --dryrun         # validates the configuration; creates only the compute nodes' IAM policy
 bash pc-create.sh                  # 15-25 minutes
 bash efs-create.sh                 # about 1 minute, for AWS PCS only
 bash pcs-create.sh                 # 10-20 minutes
@@ -91,10 +91,13 @@ bash teardown.sh                   # blocks until everything is deleted
   node groups with standard configuration (`MANAGED`), the AWS PCS console's
   default.
 - **IAM.** On ParallelCluster, the head node gets the README's quick-start
-  managed policies, and the queues only `AmazonSSMManagedInstanceCore`. On
-  AWS PCS, the login node gets the permissions that the README lists, the
-  compute nodes only `pcs:RegisterComputeNodeGroupInstance`, and every node
-  `AmazonSSMManagedInstanceCore`.
+  managed policies, and the queues only the policy of
+  `iam/monitoring-compute-node-policy.json`, for SSM access. On AWS PCS, the
+  login node gets the permissions that the README lists and
+  `AmazonSSMManagedInstanceCore`, and the compute nodes
+  `pcs:RegisterComputeNodeGroupInstance` and the same policy as the queues.
+  The scripts create that policy as `PREFIX-compute-nodes` when it doesn't
+  exist, the dry run included, and `teardown.sh` deletes it.
 - **Access.** The scripts reach the nodes through SSM, so no key pair is
   needed, and the dry run's `KeyPairValidator` warning is expected. Set
   `KEY_NAME` to add one.

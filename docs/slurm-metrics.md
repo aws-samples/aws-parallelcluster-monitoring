@@ -5,7 +5,7 @@ dashboards get their data from these sources:
 
 - **Slurm's native metrics.** slurmctld serves them itself, over HTTP, when
   `MetricsType=metrics/openmetrics` is set (Slurm 25.11 and later). On
-  ParallelCluster, Prometheus scrapes them at `localhost:6820/metrics/*`; 6820
+  ParallelCluster, Prometheus scrapes them at `127.0.0.1:6820/metrics/*`; 6820
   is the first port of ParallelCluster's `SlurmctldPort` range, 6820-6829.
   AWS PCS clusters use the same endpoints, on port 6817 of the PCS
   slurmctld.
@@ -179,8 +179,9 @@ On the head node:
   On the native path, the jobs are `slurm_openmetrics`,
   `slurm_openmetrics_jobs`, `slurm_openmetrics_partitions`,
   `slurm_openmetrics_scheduler` and `slurm_openmetrics_jobs_users_accts`, on
-  `localhost:6820`. On the Slurm exporter path, the job is `slurm_exporter`,
-  on `localhost:9092`.
+  `127.0.0.1:6820`. On the Slurm exporter path, the job is `slurm_exporter`,
+  on `127.0.0.1:9092`. Up to v3.4.3 the scrape URLs named `localhost`. The
+  series' `instance` label is still `localhost:6820` or `localhost:9092`.
 
 ## Switch back to the Slurm exporter
 
@@ -450,7 +451,8 @@ For DEBUG logging, add `Environment=SLURM_SNAPSHOT_DEBUG=1` in a drop-in of
 - `slurm_exporter.service` and `/usr/bin/prometheus-slurm-exporter` are
   removed, and nothing listens on 127.0.0.1:9092.
 - The `slurm_exporter` scrape job is replaced by five jobs on
-  `localhost:6820`, each with the label `slurm_endpoint`:
+  `127.0.0.1:6820`, each with the label `slurm_endpoint` and the `instance`
+  label `localhost:6820`:
   `slurm_openmetrics` (`/metrics/nodes`), `slurm_openmetrics_jobs`,
   `slurm_openmetrics_partitions` and `slurm_openmetrics_scheduler`, every
   60 s, and `slurm_openmetrics_jobs_users_accts`, every 120 s. Series of the
@@ -614,17 +616,20 @@ per-user cost figures and the job-to-node mapping:
   cost collector, as root, reads it.
 - **Only root can change the series:** it alone can write to the textfile
   directory (root:root 0755). The rules read the snapshot's series only from
-  the monitoring node's own node_exporter, so an exporter run by a Slurm job
-  can't change a panel through them. Prometheus drops series pushed to the
-  Pushgateway under a `slurm_snapshot_*` name, as it drops pushed cost
-  series, so a local user can't push look-alikes either.
+  the monitoring node's own node_exporter, and Slurm's native series only
+  from the jobs that scrape slurmctld. Prometheus also drops every `slurm_*`
+  series at the scrape when it comes from a compute node, a RES desktop or
+  the Pushgateway. So neither an exporter run by a Slurm job nor a push by
+  a local user can add to a Slurm panel. Up to v3.4.3 they could: the
+  panels read `slurm_*` series from every scrape target, and only the
+  snapshot's rules and the pushed `slurm_snapshot_*` names were guarded.
 - **No new IAM permission, credential or secret.** The snapshot uses the
   Slurm client on the node and the cluster's own Slurm authentication.
 
 To keep these series off the network, node_exporter would have to listen on
 127.0.0.1 only: on AWS PCS login nodes, where Prometheus scrapes it at
-`localhost:9100`; on ParallelCluster, with a static localhost scrape of the
-head node in place of its `ec2_instances` target. That changes how
+`127.0.0.1:9100`; on ParallelCluster, with a static scrape of the head node
+at 127.0.0.1 in place of its `ec2_instances` target. That changes how
 Prometheus scrapes the head node, so it isn't part of this release, and it
 is a possible follow-up.
 

@@ -251,11 +251,11 @@ Scheduling:
           - BucketName: <bucket>
             KeyName: aws-parallelcluster-monitoring/*
         AdditionalIamPolicies:
-          - Policy: arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+          - Policy: arn:aws:iam::<account-id>:policy/pcluster-monitoring-compute-nodes
       # keep your existing ComputeResources and Networking here
 ```
 
-From `S3Access`, ParallelCluster adds a policy to the queue's role that allows `s3:Get*` and `s3:List*` on `arn:aws:s3:::<bucket>/aws-parallelcluster-monitoring/*` only. The monitoring policy of [iam/README.md](../iam/README.md) stays off the queues.
+From `S3Access`, ParallelCluster adds a policy to the queue's role that allows `s3:Get*` and `s3:List*` on `arn:aws:s3:::<bucket>/aws-parallelcluster-monitoring/*` only. `pcluster-monitoring-compute-nodes` gives SSM access to the queue's nodes without letting a job read the Grafana admin password; leave it out when you don't reach the nodes through SSM (see [Compute nodes](../iam/README.md#compute-nodes) in iam/README.md). The monitoring policy of [iam/README.md](../iam/README.md) and `AmazonSSMManagedInstanceCore` stay off the queues.
 
 With `Args: [--offline]`, the node uses the version that the AMI holds and prints `Offline mode: using <tag> baked into this AMI (/opt/aws-parallelcluster-monitoring); no download`. To also check that the AMI holds the version you expect, put that version before the option:
 

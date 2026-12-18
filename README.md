@@ -103,7 +103,9 @@ stage. See [how the estimates are made](docs/cost-estimates.md).
 ## Quickstart — ParallelCluster
 
 In your `pcluster.yaml`, add the `CustomActions` under **both** `HeadNode`
-and each `SlurmQueue`, and the monitoring policy under `HeadNode` **only**:
+and each `SlurmQueue`, the monitoring policy under `HeadNode` **only**, and
+the compute nodes' policy under each queue whose nodes you reach through
+SSM:
 
 ```yaml
 HeadNode:
@@ -126,16 +128,32 @@ Scheduling:
             - latest
       Iam:
         AdditionalIamPolicies:
-          - Policy: arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+          - Policy: arn:aws:iam::<account-id>:policy/pcluster-monitoring-compute-nodes
 ```
 
-> **Keep the monitoring policy off the queues.** Compute nodes make no AWS
-> calls for monitoring: they run only node_exporter, and dcgm-exporter on
-> GPU nodes. On a compute node, the policy would let any job read and
-> change the Grafana admin password. `AmazonSSMManagedInstanceCore` on a
-> queue is only for SSM access to its nodes. Queues in the
-> [offline boot mode](docs/custom-ami.md#offline-boot-mode) also need
-> `Iam/S3Access` to the bucket that holds their `post-install.sh`.
+> **What a queue's role can do, every job can do.** On a compute node, the
+> instance metadata service answers every process, so every Slurm job can
+> use the queue's role. Compute nodes make no AWS calls for monitoring: they
+> run only node_exporter, and dcgm-exporter on GPU nodes. So:
+> - **Keep the monitoring policy off the queues.** It would let any job
+>   read and change the Grafana admin password.
+> - **Keep `AmazonSSMManagedInstanceCore` off the queues too.** It allows
+>   `ssm:GetParameter` on every parameter, so it lets any job read the
+>   Grafana admin password and the Cognito settings, of every cluster in
+>   the account. Up to v3.4.3 this quickstart gave it to the queues: for
+>   clusters created that way, see the `vNEXT` section of
+>   [CHANGELOG.md](CHANGELOG.md).
+> - **For SSM access to compute nodes, use
+>   `pcluster-monitoring-compute-nodes`,** the policy of
+>   [iam/monitoring-compute-node-policy.json](iam/monitoring-compute-node-policy.json).
+>   It allows Session Manager and Run Command and no parameter read, and
+>   it denies the Grafana parameters of every cluster. A queue that needs
+>   `AmazonSSMManagedInstanceCore` for other Systems Manager features gets
+>   both policies: the deny still holds. Leave `Iam` out of a queue whose
+>   nodes need no SSM access.
+>
+> Queues in the [offline boot mode](docs/custom-ami.md#offline-boot-mode)
+> also need `Iam/S3Access` to the bucket that holds their `post-install.sh`.
 
 > **What `latest` means.** Each node installs the release that
 > <https://github.com/aws-samples/aws-parallelcluster-monitoring/releases/latest>
@@ -148,9 +166,9 @@ Scheduling:
 > **Pinning a version.** Put the same release tag in the Script URL
 > (`…/aws-parallelcluster-monitoring/<tag>/post-install.sh`) and in `Args`,
 > as [parallelcluster-setup/pcluster.yaml](parallelcluster-setup/pcluster.yaml)
-> does with `v3.4.3`, so the script and the tree it installs come from one
-> release. Pin `v3.4.2` or later: earlier releases have the issues that the
-> `v3.4.2` and `v3.4.1` sections of [CHANGELOG.md](CHANGELOG.md) describe. On AWS PCS,
+> does with `vNEXT`, so the script and the tree it installs come from one
+> release. Pin `vNEXT` or later: earlier releases have the issues that the
+> `vNEXT`, `v3.4.2` and `v3.4.1` sections of [CHANGELOG.md](CHANGELOG.md) describe. On AWS PCS,
 > do the same in the
 > [node lifecycle action](#standard-configuration-node-lifecycle-actions):
 > the tag in the script location (`scriptLocation`) and in place of
@@ -163,7 +181,7 @@ For a complete working example, see
 Before you create the cluster, set its `Region` and replace the placeholders:
 the subnet, security group, key pair, account ID and cluster name.
 
-Generate the least-privilege policy:
+Generate the least-privilege policy for the head node:
 
 ```bash
 ./iam/render-policy.sh <cluster-name> <region> > policy.json
@@ -171,7 +189,16 @@ aws iam create-policy --policy-name pcluster-monitoring-<cluster-name> \
     --policy-document file://policy.json
 ```
 
-See [iam/README.md](iam/README.md) for details.
+Create the compute nodes' policy, once per account. It names no cluster, so
+the queues of every cluster use the same one:
+
+```bash
+aws iam create-policy --policy-name pcluster-monitoring-compute-nodes \
+    --policy-document file://iam/monitoring-compute-node-policy.json
+```
+
+Run both at the top of a checkout of this repository. See
+[iam/README.md](iam/README.md) for details.
 
 > **Quick start alternative**: use these AWS-managed policies instead (overbroad but functional),
 > also on the `HeadNode` only:
@@ -422,7 +449,28 @@ The **login node** instance profile needs:
 
 **Compute node groups** need only what PCS itself requires,
 `pcs:RegisterComputeNodeGroupInstance`. The monitoring stack on compute
-nodes makes no AWS calls.
+nodes makes no AWS calls. Every Slurm job can use its compute node's role,
+so:
+- For SSM access to compute nodes, attach the policy of
+  [iam/monitoring-compute-node-policy.json](iam/monitoring-compute-node-policy.json),
+  `pcluster-monitoring-compute-nodes` in the
+  [ParallelCluster quickstart](#quickstart--parallelcluster), and not
+  `AmazonSSMManagedInstanceCore`. The managed policy allows
+  `ssm:GetParameter` on every parameter, so it lets any job read the
+  Grafana admin password and the Cognito settings.
+- Never use the login node's instance profile for a compute node group.
+  With it, any job could also replace both.
+
+**Every account on a login node can use the login node's role.** There, the
+instance metadata service answers every local process, and AWS PCS has no
+setting like ParallelCluster's `Imds.Secured`. With the role, an account
+can read and replace the Grafana admin password and the Cognito settings of
+the cluster, and so sign in to Grafana as admin. The file permissions on the
+node's copies of the credentials and of these secrets protect nothing
+there. To limit the metadata service to some local users, see
+[Limit access to the Instance Metadata Service](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-metadata-limiting-access.html)
+in the Amazon EC2 User Guide. The stack was not validated with such a rule.
+Its installer and its timers call the metadata service as root.
 
 **Important**: the IAM role name must start with `AWSPCS` or use path
 `/aws-pcs/` (PCS requirement for compute-node-group instance profiles).
@@ -847,16 +895,46 @@ sudo RES_ENVIRONMENT_NAME=<your-res-env-name> bash /opt/aws-parallelcluster-moni
 
 This adds a `res_instances` Prometheus scrape job that discovers every
 running instance tagged `res:EnvironmentName=<your-res-env-name>` and labels
-them `instance_name="RES"`. Each re-run with `RES_ENVIRONMENT_NAME` replaces
-the job, with the same name or a new one, so `prometheus.yml` holds one RES
-job, for the last name given. A re-run of `install.sh` without the variable
-keeps the job on ParallelCluster. Two kinds of run start from a fresh
-`prometheus.yml`, so pass the variable to them too: a `post-install.sh`
-re-run, which downloads the tree again, and every run on AWS PCS, which
-copies `prometheus/prometheus-pcs.yml`. The installer reloads Prometheus
-itself, so the job takes effect without a manual restart. The head node's
-IAM role already has region-scoped `ec2:DescribeInstances`, so no IAM change
-is needed when RES is in the same region.
+them `instance_name="RES"`. The installer reloads Prometheus itself, so the
+job takes effect without a manual restart. The head node's IAM role already
+has region-scoped `ec2:DescribeInstances`, so no IAM change is needed when
+RES is in the same region.
+
+The installer saves the name in
+`/etc/aws-parallelcluster-monitoring/res.env`. Every later run adds the job
+again from the saved name, without the variable, on ParallelCluster and on
+AWS PCS: an `install.sh` re-run, a `post-install.sh` re-run and an upgrade.
+A run with `RES_ENVIRONMENT_NAME` set to another name replaces the saved
+name and the job, so `prometheus.yml` holds one RES job, for the last name
+given. A name is saved when it starts with a letter or a digit and holds
+only letters, digits, spaces and `+ - = . _ : / @`, up to 256 characters.
+Any other name works for that run, with a warning, and isn't saved.
+
+To check that discovery is on:
+
+```bash
+grep -c "job_name: 'res_instances'" /opt/aws-parallelcluster-monitoring/prometheus/prometheus.yml
+cat /etc/aws-parallelcluster-monitoring/res.env
+```
+
+It prints `1` and `RES_ENVIRONMENT_NAME=<your-res-env-name>`.
+
+> **Upgraded from v3.4.3 or earlier?** Up to v3.4.3 the name was not saved.
+> A `post-install.sh` re-run without the variable removed the job without a
+> message, and so did every run without it on AWS PCS. The upgrade commands
+> in the release notes of v3.4.1, v3.4.2 and v3.4.3 are such re-runs. If the
+> check prints `0`, run the command above once more. An upgrade to `vNEXT`
+> or later keeps a job that is still there: it reads the name from the job
+> before it replaces `prometheus.yml`.
+
+To turn RES discovery off, delete the saved name and the job, then re-run
+the installer:
+
+```bash
+sudo rm -f /etc/aws-parallelcluster-monitoring/res.env
+sudo sed -i '/^# BEGIN res_instances/,/^# END res_instances/d' /opt/aws-parallelcluster-monitoring/prometheus/prometheus.yml
+sudo bash /opt/aws-parallelcluster-monitoring/installer/install.sh
+```
 
 ### 2. Run the exporters on the RES desktops
 
@@ -970,13 +1048,13 @@ ParallelCluster HeadNode / PCS Login Node
 | Prometheus | v3.16.0 |
 | Pushgateway | v1.11.4 |
 | Node Exporter | v1.13.1 |
-| NGINX | `1.30-alpine` (stable branch, 1.30.8 at release) |
+| NGINX | 1.30.9 (`1.30.9-alpine`, pinned by digest) |
 | NVIDIA DCGM Exporter | 4.9.0 (`4.7.0-4.9.0`, pinned by digest, DCGM 4.7.0) |
 | prometheus-slurm-exporter | 1.8.0 (ParallelCluster without native Slurm metrics, SHA-256 verified) |
 | Docker Compose | 5.8.0 (Amazon Linux 2/2023 binary; Ubuntu and RHEL use the docker-ce repo's plugin) |
 | CloudWatch Exporter | v0.19.0 |
 
-Images are pinned in `compose/*.yml` and never use `latest`: NGINX tracks the 1.30 stable-branch tag (1.30.x patch releases), and dcgm-exporter is pinned by digest.
+Images are pinned in `compose/*.yml` and never use `latest`: every image names an exact version, and NGINX and dcgm-exporter also a digest. Docker Compose pulls an image only when the node doesn't have it, so an exact version is what makes an upgrade bring the images that the release names. An upgrade to `vNEXT` or later ends with the NGINX above. Up to v3.4.3, NGINX was pinned by the tag `1.30-alpine`, which moves with each 1.30.x patch release, and a head or login node kept the patch release of its first install through every installer run and upgrade. `sudo docker exec nginx nginx -v` prints the version that a node runs.
 
 ## Security
 
@@ -986,7 +1064,10 @@ Images are pinned in `compose/*.yml` and never use `latest`: NGINX tracks the 1.
 - **TLS**: self-signed cert with SANs (localhost, private IP, hostname)
 - **IMDS**: works with `Imds.Secured=true` via credential sidecar: a root timer writes the instance role's credentials to tmpfs, readable only by root and the monitoring containers, which read them through `credential_process`. Each container reads them again when its credentials expire, so a new key needs no restart — see [docs/imds-secured-design.md](docs/imds-secured-design.md)
 - **Network**: on the head/login node, Prometheus, the Pushgateway, the Slurm exporter (when used) and cloudwatch-exporter listen on 127.0.0.1, Grafana serves HTTP only on a Unix socket, and only nginx (80/443) and node_exporter (9100) listen on the network. The socket is in `/run/aws-parallelcluster-monitoring/grafana/`, where only root and Grafana's user (uid 472) can write, so no other local account can create or replace it. nginx serves the landing page and `/grafana/`, proxied to that socket, to every client, and `/prometheus/` and `/pushgateway/` only to local clients (the node itself and SSM port forwarding); it proxies no other path. Compute nodes run node_exporter (9100) and, on GPU nodes, dcgm-exporter (9400), which Prometheus scrapes over the network
-- **Local accounts on head and login nodes**: Prometheus (127.0.0.1:9090), the Pushgateway (127.0.0.1:9091), cloudwatch-exporter (127.0.0.1:9106) and the Slurm exporter (127.0.0.1:9092, on ParallelCluster without native metrics) trust every process on the node. Each port is free while its service restarts, at an image upgrade, a Docker restart or a crash, and a local process could listen there and answer in its place. The same holds for node_exporter's port 9100 — see [docs/cost-estimates.md](docs/cost-estimates.md#who-can-see-the-figures-and-who-can-change-them). On compute nodes without a GPU, nothing listens on port 9400, which Prometheus scrapes on every compute node: any process there, a Slurm job included, can serve `DCGM_*` series under that node's labels. They reach the Cluster Summary, GPU Node Details, GPU Health, GPU Node List and RES Node List dashboards, but no recording rule or cost figure
+- **Local accounts on head and login nodes**: Prometheus (127.0.0.1:9090), the Pushgateway (127.0.0.1:9091), cloudwatch-exporter (127.0.0.1:9106) and the Slurm exporter (127.0.0.1:9092, on ParallelCluster without native metrics) trust every process on the node. Each port is free while its service restarts, at an image upgrade, a Docker restart or a crash, and a local process could listen there and answer in its place. The same holds for node_exporter's port 9100 — see [docs/cost-estimates.md](docs/cost-estimates.md#who-can-see-the-figures-and-who-can-change-them). Prometheus scrapes these services at 127.0.0.1, the address where they listen, and not by the name `localhost`, which leads to `[::1]` first where `/etc/hosts` maps it there too. The Pushgateway takes pushes from every local account and every SSM port-forwarding client, under any labels. Prometheus drops pushed series named `slurm_*`, `cluster_cost_*`, `cluster:*`, `aws_efs_*`, `aws_fsx_*`, `node_textfile_*`, `aws_parallelcluster_monitoring_*` or `up`, so a push can't add to the Slurm, cost and storage panels, the recording rules or the alerts. It keeps the others, per-node names (`node_*`, `DCGM_*`) included, so a push can still add series to the panels that read node and GPU metrics
+- **Scrape targets on compute nodes and RES desktops**: these nodes run software that the stack doesn't control, and any process there, a Slurm job included, can listen on a scraped port while its exporter doesn't: port 9400 on a node without a GPU, port 9400 of a GPU node in the seconds after a reboot, before dcgm-exporter listens, and port 9100 where node_exporter isn't running. So Prometheus keeps from these targets only what an exporter serves about its own node. From port 9400 it keeps `DCGM_*` series and nothing else. From port 9100 it keeps everything except the names that only the monitoring node may supply: `slurm_*`, `cluster_cost_*`, `cluster:*`, `aws_efs_*` and `aws_fsx_*`. The ParallelCluster head node's own node_exporter keeps every name. Such a process can therefore still serve `DCGM_*` series from port 9400, or the node's own series from port 9100, under that node's labels, and they reach the panels that read node and GPU metrics, on Cluster Summary too. It can't add to the Slurm, cost and storage panels or to the recording rules, and the two alerts read only a compute node's port 9100, so it can raise them only for its own node. If you export your own series from compute nodes or RES desktops, for example through node_exporter's textfile collector, name them outside those five families: Prometheus now drops them otherwise. Prometheus sets no limit on how many series a target may send. On ParallelCluster, AWS principals that can tag instances decide what is scraped as a compute node or as the head node; the role that ParallelCluster 3.16 gives compute nodes can't tag
+- **Queue roles**: every Slurm job can use its compute node's role, because the instance metadata service answers every process there. Keep the head node's policy and `AmazonSSMManagedInstanceCore` off ParallelCluster queues and AWS PCS compute node groups: the managed policy lets any job read the Grafana admin password and the Cognito settings. For SSM access, use the policy of [iam/monitoring-compute-node-policy.json](iam/monitoring-compute-node-policy.json), which denies those parameters — see [iam/README.md](iam/README.md#compute-nodes)
+- **AWS PCS login nodes**: the instance metadata service answers every local process, and AWS PCS has no setting like `Imds.Secured`. So every account on a login node can use the node's role, and with it read and replace the Grafana admin password and the Cognito settings. The file permissions that protect the credentials on a ParallelCluster head node protect nothing there — see [IAM instance profile permissions](#3-iam-instance-profile-permissions)
 - **Docker network**: on the head/login node, cloudwatch-exporter runs on a Docker bridge network, `monitoring-head_default`. Docker gives it a subnet from its default address pools, usually 172.18.0.0/16, and the node routes that subnet to the bridge. If the node must reach hosts in that range, move the network: run `sudo docker compose -f /opt/aws-parallelcluster-monitoring/compose/head.yml -p monitoring-head down`, set `default-address-pools` in `/etc/docker/daemon.json` to an unused range, restart Docker (`sudo systemctl restart docker`) and re-run the installer (`sudo bash /opt/aws-parallelcluster-monitoring/installer/install.sh`)
 - **Native Slurm metrics**: on ParallelCluster with `MetricsType` set, slurmctld serves them on ports 6820-6829 without authentication, to every user and node of the cluster. They show what `sinfo` and `squeue` show. The default head node security group admits only the cluster's compute nodes and SSH; don't open these ports wider — see [docs/slurm-metrics.md](docs/slurm-metrics.md#security)
 - **Slurm snapshot**: node_exporter (9100) serves its series without authentication: pending jobs per reason, the memory of running jobs per user and per account, RPC counts and times per user, node states per partition, and the job-to-node mapping. Every host that can reach the head or login node's port 9100 can read them: on ParallelCluster every compute node, so any Slurm job; on PCS, what the login node's security groups admit. Slurm's `PrivateData` doesn't apply to them. The raw `squeue` and `scontrol` output stays root-only (0600) — see [docs/slurm-metrics.md](docs/slurm-metrics.md#security)

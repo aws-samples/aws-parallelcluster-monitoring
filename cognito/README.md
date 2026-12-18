@@ -129,6 +129,22 @@ The head or login node's role reads the parameter with `ssm:GetParameter`
 and `kms:Decrypt` through SSM. The IAM permissions in the README and in
 [iam/README.md](../iam/README.md) already grant both.
 
+Others can read the parameter too, and the client secret with it:
+- **Every principal of the account that may call `ssm:GetParameter` on
+  it.** The command above uses the default key, which every principal of
+  the account may use through Parameter Store, so no KMS permission is
+  needed.
+- **Every Slurm job, where a queue or a compute node group has
+  `AmazonSSMManagedInstanceCore`.** That policy allows `ssm:GetParameter`
+  on every parameter, and a job can use its compute node's role. Give
+  compute nodes the policy of
+  [iam/README.md](../iam/README.md#compute-nodes) instead, which denies
+  this parameter.
+- **On AWS PCS, every account on a login node.** It can use the login
+  node's role, and so read and also replace the parameter; see
+  [IAM instance profile permissions](../README.md#3-iam-instance-profile-permissions)
+  in the README.
+
 ### 4. Deploy the cluster, or re-run the installer on an existing cluster
 
 On cluster creation, the installer reads the parameter and configures
@@ -222,6 +238,14 @@ ParallelCluster and `/pcs/<cluster-id>` on AWS PCS.
 
 - The Cognito client secret is stored in SSM Parameter Store as a
   SecureString (KMS-encrypted at rest).
+- A queue or a compute node group whose role has
+  `AmazonSSMManagedInstanceCore` lets every Slurm job read the parameter.
+  Compute nodes get the policy of
+  [iam/README.md](../iam/README.md#compute-nodes) for SSM access, which
+  denies it.
+- On an AWS PCS login node, every local account can use the node's role,
+  and with it read and replace the parameter: the instance metadata
+  service answers every local process there.
 - At runtime, the installer, and `grafana-cognito-refresh.service` at
   every boot, write it to a file on tmpfs,
   `/run/grafana-secrets/cognito-client-secret`, with mode 0640 and owner
