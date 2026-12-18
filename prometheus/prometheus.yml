@@ -149,10 +149,9 @@ scrape_configs:
     #     CloudWatch storage series (aws_efs_*, aws_fsx_*). The Slurm and
     #     storage panels and the recording rules read these names without
     #     naming their source.
-    #   - The monitoring node's own node_exporter serves the Slurm snapshot
-    #     and the cost series from its root-only textfile directory. On
-    #     ParallelCluster it is a target of this job, with
-    #     instance_name="HeadNode", and keeps every name.
+    #   - The head node's own node_exporter serves the Slurm snapshot and the
+    #     cost series from its root-only textfile directory. It is a target
+    #     of this job, with instance_name="HeadNode", and keeps every name.
     # The rules set the temporary label __tmp_drop on a series to drop,
     # clear it where the series may stay, and the last rule drops what still
     # has it, so the label stays on no stored series. prometheus.yml,
