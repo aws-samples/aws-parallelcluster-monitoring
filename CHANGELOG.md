@@ -1,5 +1,95 @@
 # Changelog
 
+## Unreleased
+
+Tests and CI only. No file that a node runs changes, so clusters need no
+action.
+
+### Added
+
+- **An installer harness, `tests/installer/`.** It runs the real
+  `post-install.sh` and `installer/install.sh` as root in containers of the
+  supported operating systems, as a node runs them at boot, and checks what
+  they leave: files, owners and modes, the rendered configuration, the
+  commands that the installer ran and what it logged. `promtool` checks
+  every `prometheus.yml` that the installer rendered.
+  - **Nodes.** AWS ParallelCluster head, compute and GPU nodes; AWS PCS
+    login and compute nodes, with a launch template and in standard
+    configuration; an Amazon RES desktop.
+  - **Scenarios.** A first boot and a re-run, with the OS bootstrap and on a
+    node that has a container runtime; `latest`; `--compute-failure`;
+    `--prometheus-retention-size`; `--offline` and the AMI bake; Amazon RES
+    discovery; the Cluster Logs dashboard; the containers' AWS credentials;
+    and the change between the Slurm exporter and native Slurm metrics.
+  - **Operating systems.** Amazon Linux 2023 and 2, Ubuntu 22.04, 24.04 and
+    26.04, RHEL 9 and 10 (UBI images), Rocky Linux 9 and 10, pinned by
+    digest.
+  - **What stands in.** Stub commands answer for GitHub, IMDS, the AWS CLI,
+    Docker and systemd. No container of the stack starts and nothing calls
+    AWS, so the harness doesn't replace a test on a cluster.
+  - `tests/installer/matrix.sh pr` runs the 50 runs that need no network:
+    their containers have none. `tests/installer/matrix.sh full` adds 24
+    runs that install Docker, the Compose plugin and the NVIDIA Container
+    Toolkit from package repositories.
+- **Unit tests for shell code that had none.** They run the scripts as they
+  are, as an ordinary user, with stub commands and with the scripts'
+  absolute paths pointed into a temporary directory:
+  - `post-install.sh`: the arguments, the lookup of the latest release, the
+    download, `--offline`, the handoff to the installer, and
+    `--compute-failure`;
+  - `installer/platform/`: which platform and which role a node has;
+  - `installer/common.sh`: the choice of the OS script, the size cap on
+    Prometheus data, the Slurm metrics source, the component that a kept
+    failure names, the edit of root's crontab, the services that the
+    installer disables, the checksum of the Slurm exporter, and what keeps
+    secrets out of the install trace;
+  - `custom-metrics/refresh-grafana-cognito.sh`,
+    `refresh-grafana-password.sh` and `efa-metrics.sh`;
+  - `iam/render-policy.sh`, for a Region of each partition;
+  - that both Prometheus configurations load every file of
+    `prometheus/rules/`.
+- **CI.** Every pull request and every push to `main` now also runs the
+  installer harness without network, and the unit tests in an Amazon Linux 2
+  image, which has bash 4.2 and gawk 4.0. A second workflow,
+  `installer-full.yml`, runs the harness's full matrix every week, and on
+  changes to the installer or the harness. It also looks up the latest
+  release and downloads its tarball from GitHub with `post-install.sh`'s own
+  functions. A weekly run that fails without a change here shows that a
+  package, a repository or a download that node boots depend on has changed.
+- **[tests/README.md](tests/README.md)** says how to run every check
+  locally.
+
+### Fixed
+
+- **Four tests failed when the test runner ignores SIGHUP**, for example
+  under `nohup`: two of `test_installer_restarts.py` and two of
+  `test_manual_reload.py`. Their stand-in for Prometheus traps SIGHUP, and a
+  shell can't trap a signal that was ignored when it started. The tests now
+  start their processes with the default action for SIGHUP, and run a second
+  time with SIGHUP ignored.
+
+### Not covered
+
+- **The running stack.** No job starts the head node's containers, so
+  Grafana's provisioning, the path from nginx to Grafana, and Prometheus's
+  scrapes are still checked only on a cluster.
+- **What needs AWS:** `cognito/setup-grafana-client.sh`,
+  `parallelcluster-setup/build-ami.sh`, the scripts in `test-clusters/`, and
+  a smoke test on a live cluster.
+- **arm64.** The harness and its downloads are x86_64 only.
+- **Some cases of the installer**, which are left for the changes that
+  settle how it handles them: an AWS PCS cluster whose API gives no
+  slurmctld address, a `monitoring-role` tag with a value other than `login`
+  or `compute`, an Amazon RES desktop with neither `ec2-user` nor `ubuntu`,
+  an AWS PCS login node that can't read its instance ID, a download that
+  fails once, a package manager lock on Ubuntu 22.04 and 24.04, and an
+  Enterprise Linux 9 image that has `curl-minimal` instead of `curl`.
+- **The installer's package fallbacks** on a node that has Docker but lacks
+  jq or python3, and its wait loops.
+- **Upstream versions:** whether each pinned container image exists for both
+  architectures, and whether a newer version is out.
+- **The docs' content:** external links, and the commands and version
+  numbers that the docs give, apart from the Prometheus reload command.
 ## v3.4.4 — 2026-12-18
 
 Security fixes, and two bug fixes. Prometheus no longer keeps series under

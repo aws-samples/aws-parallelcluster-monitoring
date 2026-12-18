@@ -1082,15 +1082,21 @@ Images are pinned in `compose/*.yml` and never use `latest`: every image names a
 - [How the Cluster Costs estimates are made](docs/cost-estimates.md)
 - [Slurm metrics on ParallelCluster and AWS PCS: native metrics, the Slurm exporter and the Slurm snapshot](docs/slurm-metrics.md)
 - [Cognito SSO setup](cognito/README.md)
+- [Running the tests](tests/README.md)
 
 ## Roadmap
 
 - [ ] Amazon Managed Prometheus / Managed Grafana path
 - [ ] CDK module for automated deployment
-- [x] CI pipeline: static checks and unit tests on every push to `main` and
-  every pull request ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
-  Smoke tests on live clusters are still manual;
-  [test-clusters/](test-clusters/) creates the clusters.
+- [x] CI pipeline: static checks, unit tests and the installer run in OS
+  containers, on every push to `main` and every pull request
+  ([.github/workflows/ci.yml](.github/workflows/ci.yml)); the installer's
+  full matrix, which also installs Docker from each operating system's
+  repositories, every week
+  ([.github/workflows/installer-full.yml](.github/workflows/installer-full.yml)).
+  [tests/README.md](tests/README.md) says how to run them locally. Smoke
+  tests on live clusters are still manual; [test-clusters/](test-clusters/)
+  creates the clusters.
 
 ## License
 
