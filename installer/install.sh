@@ -242,10 +242,21 @@ case "${PLATFORM_NODE_TYPE}" in
         } >> "${nginx_dir}/openssl.cnf"
 
         log "TLS cert SANs: localhost, ${private_hostname:-n/a}, 127.0.0.1, ${private_ip:-n/a}"
-        openssl req -new -x509 -nodes -newkey rsa:4096 -days 3650 \
-            -keyout "${nginx_ssl_dir}/nginx.key" \
-            -out "${nginx_ssl_dir}/nginx.crt" \
-            -config "${nginx_dir}/openssl.cnf" >/dev/null 2>&1
+        # The key is created with mode 0600 on every OpenSSL. OpenSSL 1.0.2
+        # (Amazon Linux 2) creates it with the process umask, so 0644 under
+        # the usual 022, and writing over an existing key keeps that file's
+        # mode. So the old key is removed, and the new one is created under
+        # umask 077, in a subshell that leaves this script's umask alone.
+        # The certificate keeps its mode, 0644.
+        rm -f "${nginx_ssl_dir}/nginx.key"
+        (
+            umask 077
+            openssl req -new -x509 -nodes -newkey rsa:4096 -days 3650 \
+                -keyout "${nginx_ssl_dir}/nginx.key" \
+                -out "${nginx_ssl_dir}/nginx.crt" \
+                -config "${nginx_dir}/openssl.cnf" >/dev/null 2>&1
+        )
+        chmod 0644 "${nginx_ssl_dir}/nginx.crt"
         chown -R "${PLATFORM_USER}:${PLATFORM_USER}" "${nginx_ssl_dir}"
 
         # -------------------------------------------------------------

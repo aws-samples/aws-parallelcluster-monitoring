@@ -6,7 +6,8 @@ of a service in compose/head.yml. These tests run its scan and its table of
 listen addresses on strings and dicts, without Docker. They also run the
 installer's reload_nginx with bash and a stub docker, and check the
 directory of Grafana's socket, which the check can't see, how the installer
-creates it, and the image pins of compose/*.yml.
+creates it, the mode of nginx's TLS key, and the image pins of
+compose/*.yml.
 """
 import copy
 import glob
@@ -14,6 +15,7 @@ import importlib.util
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -378,6 +380,34 @@ NOT_CREATED = ("[monitoring-install][ERROR] systemd-tmpfiles could not create %s
                "socket\n" % SOCKET_DIR)
 
 
+# openssl req, as OpenSSL 1.0.2 writes its files: the key and the
+# certificate with the process umask, and over an existing file in place,
+# which keeps that file's mode.
+STUB_OPENSSL = r'''#!/bin/sh
+[ "$1" = req ] || exit 1
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -keyout|-out) : > "$2" || exit 1 ;;
+    esac
+    shift
+done
+'''
+# How v3.4.3 created the key and the certificate.
+V343_TLS_KEY = """openssl req -new -x509 -nodes -newkey rsa:4096 -days 3650 \\
+    -keyout "${nginx_ssl_dir}/nginx.key" \\
+    -out "${nginx_ssl_dir}/nginx.crt" \\
+    -config "${nginx_dir}/openssl.cnf" >/dev/null 2>&1
+"""
+
+
+def tls_key_block():
+    """The lines of install.sh that create nginx's key and certificate."""
+    lines = q.read(INSTALL_SH).split("\n")
+    start = lines.index('        rm -f "${nginx_ssl_dir}/nginx.key"')
+    end = lines.index('        chmod 0644 "${nginx_ssl_dir}/nginx.crt"')
+    return "\n".join(lines[start:end + 1]) + "\n"
+
+
 def images(text):
     """The image of every service of a compose file. For a reference
     written ${VARIABLE:-default}, the default."""
@@ -485,6 +515,78 @@ class SocketDirectoryInstallTest(unittest.TestCase):
         account = shell_function(q.read(COMMON_SH), "add_grafana_socket_owner")
         self.assertIn("    local id=%s name=monitoring-grafana\n" % uid, account)
         self.assertEqual(PASSWD.split()[-1], uid)
+
+
+class TlsKeyTest(unittest.TestCase):
+    """nginx's TLS key is created with mode 0600 on every OpenSSL. OpenSSL
+    1.0.2, on Amazon Linux 2, creates it with the process umask, 0644 under
+    the usual 022, and writes over an existing key in place. The lines of
+    install.sh run here with a stub openssl that writes its files that way."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.bin = os.path.join(self.dir, "bin")
+        self.ssl = os.path.join(self.dir, "nginx", "ssl")
+        os.makedirs(self.bin)
+        os.makedirs(self.ssl)
+        with open(os.path.join(self.bin, "openssl"), "w") as f:
+            f.write(STUB_OPENSSL)
+        os.chmod(os.path.join(self.bin, "openssl"), 0o755)
+
+    def create(self, block):
+        """Run block as install.sh does, under umask 022. Returns the result
+        and the modes of the key and the certificate."""
+        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"])
+        result = subprocess.run(
+            ["bash", "-c", 'set -euo pipefail\numask 022\nnginx_dir="$1/nginx"\nnginx_ssl_dir="$1/nginx/ssl"\n'
+             + block + 'umask\n', "_", self.dir],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=env)
+        return result, tuple(stat.S_IMODE(os.stat(os.path.join(self.ssl, name)).st_mode)
+                             for name in ("nginx.key", "nginx.crt"))
+
+    def leave_files(self, mode):
+        """A key and a certificate of an earlier run. Returns the key's inode."""
+        for name in ("nginx.key", "nginx.crt"):
+            path = os.path.join(self.ssl, name)
+            with open(path, "w") as f:
+                f.write("earlier\n")
+            os.chmod(path, mode)
+        return os.stat(os.path.join(self.ssl, "nginx.key")).st_ino
+
+    def test_a_new_key(self):
+        result, modes = self.create(tls_key_block())
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(modes, (0o600, 0o644))
+        # The installer's own umask is unchanged.
+        self.assertEqual(result.stdout, "0022\n")
+
+    def test_a_world_readable_key_of_an_earlier_run_is_replaced(self):
+        inode = self.leave_files(0o644)
+        result, modes = self.create(tls_key_block())
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(modes, (0o600, 0o644))
+        self.assertNotEqual(os.stat(os.path.join(self.ssl, "nginx.key")).st_ino, inode)
+        self.assertEqual(q.read(os.path.join(self.ssl, "nginx.key")), "")
+
+    def test_v343_left_the_key_world_readable(self):
+        # The negative control: the stub shows the defect with v3.4.3's lines.
+        result, modes = self.create(V343_TLS_KEY)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(modes, (0o644, 0o644))
+
+    def test_the_lines_of_install_sh(self):
+        lines = [line.strip() for line in tls_key_block().split("\n")[:-1]]
+        self.assertEqual(lines[:3], ['rm -f "${nginx_ssl_dir}/nginx.key"', "(", "umask 077"])
+        self.assertTrue(lines[3].startswith("openssl req "), lines[3])
+        self.assertEqual(lines[-2:], [")", 'chmod 0644 "${nginx_ssl_dir}/nginx.crt"'])
+        self.assertIn('-keyout "${nginx_ssl_dir}/nginx.key" \\', lines)
+        # No other command creates a key, and the directory's owner is set
+        # after the key exists, as before.
+        code = [line.strip() for line in q.read(INSTALL_SH).split("\n")]
+        self.assertEqual(len([line for line in code if line.startswith("openssl req ")]), 1)
+        end = code.index('chmod 0644 "${nginx_ssl_dir}/nginx.crt"')
+        self.assertEqual(code[end + 1], 'chown -R "${PLATFORM_USER}:${PLATFORM_USER}" "${nginx_ssl_dir}"')
 
 
 class ImagePinTest(unittest.TestCase):
