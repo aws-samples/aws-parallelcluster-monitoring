@@ -1,5 +1,558 @@
 # Changelog
 
+## vNEXT — YYYY-MM-DD
+
+Security fixes, and two bug fixes. Prometheus no longer keeps series under
+the stack's own names from scrape targets that the stack doesn't control: a
+process on a compute node, a Slurm job included, could add to the
+cluster-wide Slurm and storage panels. Prometheus now scrapes the services
+on its own node at 127.0.0.1 and not at `localhost`, which leads to `[::1]`
+first on some operating systems. An upgrade now brings the nginx that the
+release names, 1.30.9: until now a node kept the nginx patch release of its
+first install. The docs no longer give queues
+`AmazonSSMManagedInstanceCore`, which lets every Slurm job read the Grafana
+admin password and the Cognito settings: a new policy file gives compute
+nodes SSM access without that. The installer creates nginx's TLS key with
+mode 0600 on Amazon Linux 2 too. The bug fixes: this release installs on
+Amazon Linux 2 head nodes again, where v3.4.2 and v3.4.3 fail, and an
+upgrade no longer removes Amazon RES discovery. Upgrade every
+ParallelCluster head node and AWS PCS login node. Clusters created from the
+docs of v2.0 to v3.4.3 also need a change of their queues' IAM roles, which
+needs no upgrade: see the Security entry on the queue policy. Compute nodes
+need nothing.
+
+### Security
+
+- **Upgrade.** Run this release's installer on each ParallelCluster head
+  node and AWS PCS login node:
+
+  ```bash
+  tmp="$(mktemp)" &&
+      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+      sudo bash "${tmp}" vNEXT
+  ```
+
+  From v3.4.2 or v3.4.3 it recreates the nginx container and no other, so
+  the landing page and `/grafana/` don't answer for a moment. As on every
+  run, nginx gets a new self-signed certificate, and Prometheus reloads.
+  Amazon RES discovery stays on without `RES_ENVIRONMENT_NAME` (see Fixed).
+  From v3.4.1 or earlier, see Upgrade notes. `latest` resolves to vNEXT
+  once it is released.
+- **Verify**, after the upgrade, on the head or login node:
+
+  ```bash
+  sudo docker exec nginx nginx -v
+  curl -s http://127.0.0.1:9090/api/v1/status/config | grep -o '__tmp_drop' | wc -l
+  curl -s http://127.0.0.1:9090/api/v1/targets | grep -oE '"scrapeUrl":"http://(localhost|127\.0\.0\.1):[0-9]+' | sort | uniq -c
+  sudo stat -c '%a' /opt/aws-parallelcluster-monitoring/nginx/ssl/nginx.key
+  ```
+
+  1. The first command prints `nginx version: nginx/1.30.9`.
+  2. The second prints `5`, or `10` with Amazon RES discovery on: the
+     five rules of each job that scrapes compute nodes or RES desktops.
+     v3.4.3 prints `0`.
+  3. The third prints one line per port, each with `127.0.0.1` and none
+     with `localhost`: 9090, 9091 and 9106 everywhere, 6820 (5 targets) or
+     9092 on ParallelCluster, and 9100 on AWS PCS.
+  4. The fourth prints `600`.
+- **Series from scrape targets that the stack doesn't control reached the
+  cluster-wide panels, the recording rules and an alert.** Prometheus kept
+  every series that a scrape target served, under any metric name. The
+  Slurm and storage panels read their series without naming a source: 65
+  panel queries on Cluster Summary, Slurm Detail and Compute Node List
+  read `slurm_*` series that way, and 23 queries of the Storage dashboard
+  read `aws_efs_*` and `aws_fsx_*` series. Ten recording rules, the
+  fallback branch of the 19 node-state rules and the
+  `MonitoringInstallFailed` alert read their series from every target too.
+  So a series under one of these names, from any target, was added to the
+  real ones.
+  - **Who, and from where.**
+    - Any process on a compute node or an Amazon RES desktop that listens
+      on a scraped port while its exporter doesn't, a Slurm job included.
+      Prometheus scrapes port 9400 on every compute node, and nothing
+      listens there on a node without a GPU. On a GPU node the port is
+      free for some seconds after a reboot, before dcgm-exporter listens:
+      7 and 14 seconds were measured. Port 9100 is free where
+      node_exporter isn't running: on a compute node whose failed install
+      was kept with `--compute-failure=continue`, in a queue or node group
+      without the installer, and on a RES instance that didn't run the
+      launch script.
+    - On the head or login node, any local account, and any SSM
+      port-forwarding client, through the Pushgateway. It takes pushes
+      without authentication, and its scrape job keeps the labels of a
+      push, so a pushed series can carry the labels of any target. v3.0
+      and v3.4 dropped pushed cost and snapshot series; every other name
+      passed.
+  - **Impact.** Such a process could add series to the Slurm panels (job
+    counts, node states, top users and accounts, pending reasons and RPC
+    statistics), to the job column of Compute Node List and to the Storage
+    dashboard, make a panel fail with duplicate series, and raise
+    `MonitoringInstallFailed`. It could also serve any number of series:
+    Prometheus sets no limit. It could not change a cost figure: the cost
+    rules and panels already read only the monitoring node's own
+    node_exporter. It gave no access to a credential, a file or a command:
+    it changed what the dashboards show.
+  - **Affected releases.** Every release up to v3.4.3, on ParallelCluster
+    and AWS PCS:
+    - The Slurm panels have read their series without a source, and the
+      Pushgateway's scrape job has kept the labels of a push, since the
+      first release.
+    - Port 9400 is scraped on every compute node since v2.2 on
+      ParallelCluster and since v2.1 on AWS PCS. Before, only on GPU
+      instance types.
+    - RES desktops are scraped since v2.10.
+    - The ten rules exist since v2.3, and ParallelCluster head nodes load
+      them since v3.2. The storage panels exist since v2.6 and
+      `MonitoringInstallFailed` since v3.3.
+  - **The fix.**
+    - The jobs that scrape compute nodes and RES desktops (`ec2_instances`
+      and `res_instances`) keep from them only what an exporter serves
+      about its own node. From port 9400, only `DCGM_*` series. From port
+      9100, everything except the names that only the monitoring node may
+      supply: `slurm_*`, `cluster_cost_*`, `cluster:*`, `aws_efs_*` and
+      `aws_fsx_*`. node_exporter's own series pass, and so do the series
+      of your own textfiles. The ParallelCluster head node's own
+      node_exporter, which serves the Slurm snapshot and the cost figures,
+      keeps every name.
+    - The Pushgateway's scrape job also drops pushed series named
+      `slurm_*`, `cluster:*`, `aws_efs_*`, `aws_fsx_*`,
+      `aws_parallelcluster_monitoring_*` or `up`.
+    - The rules read Slurm's native series only from the jobs that scrape
+      slurmctld, and `MonitoringInstallFailed` reads only port 9100 of a
+      compute node. The dashboards are unchanged.
+  - **No manual fix.** The fix is in three Prometheus configuration files
+    and two rule files, and every run of an older release's installer
+    writes them again.
+  - **Verify:** the second Verify command.
+  - **What the stack still trusts.** This replaces the list in v3.4.2's
+    notes. That list said that a process on port 9400 could serve only
+    `DCGM_*` series, which reached no recording rule: up to v3.4.3
+    Prometheus kept every series from that port, under any name, and ten
+    rules read them. After this release:
+    - A process that listens on port 9400 of a compute node or RES
+      desktop while dcgm-exporter doesn't can serve `DCGM_*` series under
+      that node's labels. They reach the panels that read GPU metrics.
+    - A process that listens on port 9100 of a compute node or RES desktop
+      whose node_exporter isn't running can serve that node's own series,
+      but none of the reserved names. They reach the panels that read
+      node metrics, and it can raise the two alerts for its own node.
+    - Prometheus sets no limit on how many series a target sends.
+    - On ParallelCluster, AWS principals that can tag instances decide
+      what is scraped as a compute node or as the head node. The role
+      that ParallelCluster 3.16 gives compute nodes can't tag.
+    - On the head or login node, as before: a local process can answer on
+      a loopback port (9090, 9091, 9106, 9092) while its service restarts,
+      and on node_exporter's port 9100. The Pushgateway still takes pushes
+      from every local account under any labels: per-node names (`node_*`,
+      `DCGM_*`) and your own names pass.
+    - On AWS PCS login nodes, every local account can use the node's role
+      (see the entry on the queue policy).
+- **Scrape targets on the monitoring node were named `localhost`.** The 14
+  static targets of the head or login node's own services were written
+  `localhost:<port>`. Where `/etc/hosts` maps `localhost` to `::1` as well
+  as to 127.0.0.1, Prometheus dials `[::1]` first. The stack's services
+  listen on 127.0.0.1 only, and slurmctld on 0.0.0.0, so nothing of the
+  stack listens on `[::1]`, and every local account can.
+  - **What was seen,** on a RHEL 9.9 head node on v3.4.3: at every scrape
+    of ports 6820 and 9106, which get a new connection each time,
+    Prometheus tried `[::1]` first, was refused, and then connected to
+    127.0.0.1. Nothing listened on `[::1]` in this test.
+  - **Who, and from where.** Any account that can run a process on the head
+    or login node. A process that listens on `[::1]:<port>` gets
+    Prometheus's scrapes in place of the service, from the next new
+    connection on, while the service keeps running. On port 6820 (Slurm's
+    native metrics) or 9092 (the Slurm exporter) it supplies the series of
+    the Slurm panels and rules, on 9106 those of the Storage dashboard, on
+    9091 what a push could bring, and on 9090 Prometheus's own metrics.
+    nginx and Grafana reach Prometheus at 127.0.0.1, so `/prometheus/` and
+    the panels' queries were not affected. Neither were the cost figures:
+    on AWS PCS, node_exporter listens on every address.
+  - **Affected releases.** v2.12 to v3.4.3, on operating systems whose
+    hosts file maps `localhost` to `::1`. That was seen on RHEL 9.9, and
+    the RHEL 10.2 and Rocky Linux 10.3 base images have the mapping.
+    Amazon Linux 2023 and Ubuntu 22.04 and 24.04 don't. Since v2.12 the
+    services listen on 127.0.0.1 only; the targets on port 6820 exist
+    since v3.2.
+  - **The fix.** The 14 targets are written `127.0.0.1:<port>`, each with
+    the label `instance="localhost:<port>"` that the name gave it. So every
+    series keeps its labels, and dashboards, rules and stored data are not
+    disturbed.
+  - **No manual fix,** for the same reason: the targets are in the
+    Prometheus configuration files, which every run of an older release's
+    installer writes again.
+  - **Verify:** the third Verify command.
+- **An upgrade left nginx at the patch release of the node's first
+  install.** `compose/head.yml` named the tag `nginx:1.30-alpine`, which
+  moves with every 1.30.x patch release, and Docker Compose pulls an image
+  only when the node doesn't have it. So a head or login node kept the
+  nginx that it pulled at its first install, through every later installer
+  run and upgrade.
+  - **Impact.** Nodes whose image was pulled before 2026-12-14 run nginx
+    1.30.8 or an earlier 1.30 release. nginx 1.30.9 fixes six security
+    advisories (<https://nginx.org/en/security_advisories.html>). One of
+    them, CVE-2026-141128, "Segmentation fault in TLS 1.3 keepalive
+    connections", applies to what the stack's nginx does: it serves TLS on
+    port 443. It lets a remote client make an nginx worker process
+    restart.
+  - **Who, and from where.** A client that can open a TLS connection to
+    port 443 of the head or login node: what the node's security groups
+    admit. On ParallelCluster's default head node security group, that
+    includes the cluster's compute nodes, so any Slurm job.
+  - **Affected releases.** v2.12 to v3.4.3, which name `nginx:1.30-alpine`.
+    A node installed since 2026-12-14 got 1.30.9, and would have kept it
+    through later nginx releases.
+  - **The fix.** The image is pinned by patch release and by digest,
+    `nginx:1.30.9-alpine@sha256:83cc137b…`. The image string changes, so
+    the upgrade pulls that image and recreates the nginx container. The
+    other images already name an exact version. CI now requires an exact
+    version of every image, and a digest of nginx's.
+  - **Manual fix,** for a head or login node that stays on v2.12 to v3.4.3
+    for now:
+
+    ```bash
+    sudo docker compose -f /opt/aws-parallelcluster-monitoring/compose/head.yml -p monitoring-head pull nginx
+    sudo docker compose -f /opt/aws-parallelcluster-monitoring/compose/head.yml -p monitoring-head up -d nginx
+    ```
+
+    It pulls the image that the tag names today and recreates the nginx
+    container, and no other. Run it again after each nginx patch release:
+    only the upgrade ends that.
+  - **Verify:** the first Verify command.
+- **With the documented queue policy, every Slurm job could read the
+  Grafana admin password and the Cognito settings.** The README's
+  quickstart, `parallelcluster-setup/pcluster.yaml`, `docs/custom-ami.md`
+  and `iam/README.md` gave each queue `AmazonSSMManagedInstanceCore`, "only
+  for SSM access to its nodes". That policy allows `ssm:GetParameter` and
+  `ssm:GetParameters` on every parameter. On a compute node, the instance
+  metadata service answers every process, so every Slurm job can use the
+  queue's role. The installer stores the Grafana admin password as a
+  SecureString parameter under the default key, and `cognito/README.md`
+  stores the Cognito settings the same way. Every principal of the account
+  may use that key through Parameter Store.
+  - **Who, and from where.** Any Slurm job, on a cluster whose queues, or
+    AWS PCS compute node groups, have `AmazonSSMManagedInstanceCore`. It
+    could read `/parallelcluster/<cluster>/grafana/admin-password` and
+    `/parallelcluster/<cluster>/grafana/cognito`, or `/pcs/<cluster-id>/…`
+    on AWS PCS, for its own cluster and for every other cluster in the
+    account. With the password it could sign in to Grafana as admin:
+    compute nodes reach Grafana's sign-in page. It could not change the
+    parameters.
+  - **Affected.** Clusters whose queues were configured as the docs of
+    v2.0 to v3.4.3 say: the password is in Parameter Store since v2.0. The
+    issue is in the cluster's IAM configuration, not in the installed
+    release, so an upgrade alone doesn't end it.
+  - **The fix.** A new file, `iam/monitoring-compute-node-policy.json`,
+    one policy for the queues of every cluster and for AWS PCS compute
+    node groups:
+    - it allows what the SSM agent needs for Session Manager and Run
+      Command, a subset of `AmazonSSMManagedInstanceCore` without any
+      parameter action, so it adds no permission;
+    - it denies every `ssm` action on the Grafana parameters of every
+      cluster, and reads by path above them. A queue that keeps the
+      managed policy for other Systems Manager features gets both
+      policies: the deny wins.
+
+    The docs, the example configuration and `test-clusters/` give queues
+    this policy in place of the managed one. See
+    [iam/README.md](iam/README.md#compute-nodes).
+  - **Existing clusters.** Do this without waiting for an upgrade.
+    1. Create the policy, once per account, at the top of a checkout of
+       this release:
+
+       ```bash
+       aws iam create-policy --policy-name pcluster-monitoring-compute-nodes \
+           --policy-document file://iam/monitoring-compute-node-policy.json
+       ```
+
+    2. On ParallelCluster, put
+       `arn:aws:iam::<account-id>:policy/pcluster-monitoring-compute-nodes`
+       in place of `arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore`
+       under `Iam/AdditionalIamPolicies` of each queue in the cluster
+       configuration, then update the cluster. ParallelCluster applies
+       this change without a stop of the compute fleet:
+
+       ```bash
+       pcluster update-cluster --region <region> --cluster-name <cluster-name> --cluster-configuration <file>
+       ```
+
+       On AWS PCS, change the role of each compute node group:
+
+       ```bash
+       aws iam attach-role-policy --role-name <compute-node-group-role> \
+           --policy-arn arn:aws:iam::<account-id>:policy/pcluster-monitoring-compute-nodes
+       aws iam detach-role-policy --role-name <compute-node-group-role> \
+           --policy-arn arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+       ```
+
+    3. Check the roles with the IAM policy simulator. On ParallelCluster:
+
+       ```bash
+       for role in $(aws iam list-roles --path-prefix /parallelcluster/<cluster-name>/ --query 'Roles[].Arn' --output text); do
+           echo "${role}"
+           aws iam simulate-principal-policy --policy-source-arn "${role}" \
+               --action-names ssm:GetParameter ssm:GetParameters \
+               --resource-arns \
+                   arn:aws:ssm:<region>:<account-id>:parameter/parallelcluster/<cluster-name>/grafana/admin-password \
+                   arn:aws:ssm:<region>:<account-id>:parameter/parallelcluster/<cluster-name>/grafana/cognito \
+               --query 'EvaluationResults[].ResourceSpecificResults[].EvalResourceDecision' --output text
+       done
+       ```
+
+       It prints each role of the cluster, then a line of four decisions.
+       Only the head node's role, whose name holds `RoleHeadNode`, may
+       print `allowed`. A queue's role prints `explicitDeny` four times
+       with the new policy, and `implicitDeny` without any Systems Manager
+       policy. On AWS PCS:
+
+       ```bash
+       aws iam simulate-principal-policy --policy-source-arn <compute-node-group-role-arn> \
+           --action-names ssm:GetParameter ssm:GetParameters \
+           --resource-arns \
+               arn:aws:ssm:<region>:<account-id>:parameter/pcs/<cluster-id>/grafana/admin-password \
+               arn:aws:ssm:<region>:<account-id>:parameter/pcs/<cluster-id>/grafana/cognito \
+           --query 'EvaluationResults[].ResourceSpecificResults[].EvalResourceDecision' --output text
+       ```
+
+       It prints `explicitDeny` four times.
+    4. Replace the secrets that a job could have read. To see whether a
+       queue's role read them, look up `GetParameter` and `GetParameters`
+       in AWS CloudTrail's event history, which keeps 90 days: each event
+       names the role session that called. For the Grafana admin
+       password, from a workstation, with `parallelcluster` or `pcs` as
+       the platform:
+
+       ```bash
+       aws ssm put-parameter --region <region> --type SecureString --overwrite \
+           --name /<platform>/<cluster>/grafana/admin-password \
+           --value "$(openssl rand -hex 16)" --query Version --output text
+       ```
+
+       The head or login node applies the new password within 5 minutes.
+       To apply it at once, and to see that it was applied, on the node:
+
+       ```bash
+       sudo systemctl start grafana-password-refresh.service
+       sudo journalctl -u grafana-password-refresh.service -n 3 --no-pager
+       ```
+
+       The journal shows `Admin password updated in Grafana DB`. Sessions
+       that are already signed in to Grafana are not ended by the new
+       password. With Cognito SSO, replace the client secret too: create
+       a new app client with `cognito/setup-grafana-client.sh`, store its
+       ID and secret in the parameter, re-run the installer on the head or
+       login node, then delete the old app client, as
+       [cognito/README.md](cognito/README.md) describes.
+  - **AWS PCS login nodes.** A related exposure that this release
+    documents and doesn't change: on a login node, the instance metadata
+    service answers every local process, and AWS PCS has no setting like
+    ParallelCluster's `Imds.Secured`. So every account on a login node can
+    use the node's role, and with it read and replace the Grafana admin
+    password and the Cognito settings. No document said so. Never use the
+    login node's instance profile for a compute node group. See
+    [IAM instance profile permissions](README.md#3-iam-instance-profile-permissions)
+    in the README.
+- **On Amazon Linux 2, nginx's TLS key was readable by every local
+  account.** The installer ran `openssl req` under its own umask, 022.
+  OpenSSL 1.0.2, which Amazon Linux 2 has, then creates the key with mode
+  0644. Later OpenSSL versions create it 0600, but writing over an
+  existing key keeps that file's mode on every version.
+  - **Who, and from where.** Any account on an Amazon Linux 2 head node
+    could read `/opt/aws-parallelcluster-monitoring/nginx/ssl/nginx.key`,
+    the private key of nginx's self-signed certificate.
+  - **Affected releases.** v3.4.1 and earlier, on Amazon Linux 2 head
+    nodes, so on ParallelCluster 3.15 and earlier. v3.4.2 and v3.4.3 don't
+    install there (see Fixed).
+  - **The fix.** The installer removes the old key and creates the new one
+    under umask 077, so its mode is 0600 on every OpenSSL. The
+    certificate's mode stays 0644. Every installer run makes a new key
+    and certificate, so the upgrade replaces a key that others could
+    read.
+  - **No manual fix is given:** such a key should be replaced, not only
+    protected, and the upgrade does both.
+  - **Verify:** the fourth Verify command.
+
+### Fixed
+
+- **v3.4.2 and v3.4.3 didn't install on an Amazon Linux 2 head node.** The
+  entry of `/etc/tmpfiles.d/aws-parallelcluster-monitoring.conf` that
+  v3.4.2 added names the owner of Grafana's socket directory by number,
+  472. systemd 219, which Amazon Linux 2 has, looks a numeric owner up in
+  the user database, finds no user and rejects the entry. The journal
+  showed
+  `[/etc/tmpfiles.d/aws-parallelcluster-monitoring.conf:9] Unknown user '472'.`,
+  the install log ended with
+  `[monitoring-install][ERROR] systemd-tmpfiles could not create /run/aws-parallelcluster-monitoring/grafana, the directory of Grafana's socket`,
+  and ParallelCluster failed the cluster's creation.
+  - **Affected releases.** v3.4.2 and v3.4.3, on Amazon Linux 2 head
+    nodes, so on ParallelCluster 3.14 and 3.15. v3.4.1 installs there, so
+    those clusters couldn't take the security fixes of v3.4.2 and later.
+    Compute nodes don't run this step.
+  - **The fix.** Where `systemd-tmpfiles` refuses the entry and no user
+    has uid 472, the installer creates the system group and user
+    `monitoring-grafana` (uid and gid 472, no home directory, the shell
+    `/sbin/nologin`, a locked password) and runs `systemd-tmpfiles` again.
+    The entry itself is unchanged, so it also creates the directory at
+    every boot. Nobody can sign in as this account, and it adds no
+    access: Grafana's container already runs as uid 472. On every other
+    operating system `systemd-tmpfiles` accepts the entry, and the
+    installer creates no account.
+  - **Upgrade.** Run the upgrade under Security on the head node. From
+    v3.4.1, v3.4.2's Upgrade notes apply too. v3.4.2 and v3.4.3 have no
+    workaround there: install this release.
+  - **Check:** `getent passwd 472` prints
+    `monitoring-grafana:x:472:472:…` on Amazon Linux 2. On the other
+    operating systems the installer creates no account.
+- **An upgrade removed Amazon RES discovery.** The installer added the
+  `res_instances` scrape job only when `RES_ENVIRONMENT_NAME` was set for
+  that run. A `post-install.sh` re-run replaces `prometheus.yml` with the
+  template, and on AWS PCS every installer run copies its own template.
+  So a re-run without the variable removed the job, without a message.
+  The upgrade commands in the notes of v3.4.1, v3.4.2 and v3.4.3 are such
+  re-runs: a cluster with RES discovery on that ran one of them lost it.
+  - **Affected releases.** v2.10 to v3.4.3, on head and login nodes with
+    RES discovery on.
+  - **The fix.** The installer saves the environment name in
+    `/etc/aws-parallelcluster-monitoring/res.env`, and every later run
+    adds the job again from it, without the variable, on ParallelCluster
+    and on AWS PCS. Before this release's `post-install.sh` replaces
+    `prometheus.yml`, it reads the name from the job that is there and
+    saves it. So the upgrade to this release keeps a job that is still
+    there.
+  - **Where the job is gone,** turn discovery on again, once, as the
+    README's
+    [Monitoring Amazon RES desktops](README.md#monitoring-amazon-res-desktops)
+    says: re-run the installer with `RES_ENVIRONMENT_NAME` set. This
+    release then keeps it.
+  - **Check**, on the head or login node:
+
+    ```bash
+    grep -c "job_name: 'res_instances'" /opt/aws-parallelcluster-monitoring/prometheus/prometheus.yml
+    cat /etc/aws-parallelcluster-monitoring/res.env
+    ```
+
+    With discovery on, it prints `1` and `RES_ENVIRONMENT_NAME=<name>`.
+
+### Added
+
+- **`iam/monitoring-compute-node-policy.json`,** the policy for
+  ParallelCluster queues and AWS PCS compute node groups (see Security).
+- **CI.** `.github/ci/check-configs.sh` also checks `prometheus.yml` with
+  the native Slurm scrape jobs, runs the new rule test
+  `prometheus/tests/source_anchoring_test.yml`, in which series under the
+  stack's names from port 9400, a RES desktop and a push are recorded by
+  no rule and raise no alert, and fails when nginx's image has no patch
+  release and digest, or any image no exact version.
+- **Unit tests.**
+  - `cost/tests/test_scrape_trust.py` applies the relabel rules of the
+    three jobs as Prometheus does, checks that every metric name that a
+    dashboard or a rule reads is one that the filter reserves, a per-node
+    name or one of three listed names, that every static target is an
+    address with the label of its old name, and that every selector of
+    `pcs-compat.yml` names its source.
+  - `cost/tests/test_res_discovery.py` runs the two new installer
+    functions with bash, on the job as v2.10 wrote it and as this release
+    writes it.
+  - `cost/tests/test_iam_policies.py` checks the policy's three
+    statements against the parameters that the installer names, and that
+    it allows nothing beyond `AmazonSSMManagedInstanceCore`.
+  - `cost/tests/test_release_docs.py` checks that no example gives a
+    queue the managed policy, and that the commands in the README and in
+    this section are the same.
+  - `cost/tests/test_nginx.py` runs the socket directory's install with
+    stub commands, and the TLS key's creation with a stub `openssl` that
+    writes its files as OpenSSL 1.0.2 does.
+
+### Documentation
+
+- README:
+  - the quickstart gives queues `pcluster-monitoring-compute-nodes` and
+    says why, and the AWS PCS quickstart says the same for compute node
+    groups;
+  - a new paragraph says what every account on an AWS PCS login node can
+    do with the node's role;
+  - the Amazon RES section says that the name is saved, how to check
+    discovery and how to turn it off;
+  - the Components table names NGINX 1.30.9;
+  - the Security section has new bullets on scrape targets, queue roles
+    and AWS PCS login nodes;
+  - the pinning note uses vNEXT and says to pin vNEXT or later.
+- `iam/README.md` has a new section, Compute nodes, and the checks of the
+  new policy with the IAM policy simulator.
+- `cognito/README.md` says who else can read the Cognito parameter.
+- `docs/slurm-metrics.md` and `docs/cost-estimates.md` describe the scrape
+  targets at 127.0.0.1 and what Prometheus drops at the scrape.
+- `docs/imds-secured-design.md` says that nothing limits the metadata
+  service on AWS PCS login nodes.
+- `docs/custom-ami.md`, `parallelcluster-setup/pcluster.yaml` and
+  `test-clusters/` use the new policy on queues and compute nodes, and
+  `pcluster.yaml` pins vNEXT instead of v3.4.3.
+
+### Upgrade notes
+
+- **New clusters:** use `latest`, or pin `vNEXT` in both the Script URL and
+  Args, as `parallelcluster-setup/pcluster.yaml` does. Give queues
+  `pcluster-monitoring-compute-nodes`, not `AmazonSSMManagedInstanceCore`.
+- **Running clusters:** run the upgrade under Security on the
+  ParallelCluster head node or the AWS PCS login node, and change the
+  queues' roles as the Security entry on the queue policy says. Compute
+  nodes need nothing.
+- **Clusters pinned to an older tag** keep the issues above: earlier tags
+  are not changed. Move the pin to vNEXT, in the Script URL and in Args (on
+  AWS PCS, in the node lifecycle action or the user data), and run the
+  upgrade on the running head or login node.
+- **The upgrade recreates the nginx container,** because its image
+  changes, and no other container from v3.4.2 or v3.4.3. From v3.4.1 or
+  earlier, the Upgrade notes of the releases in between apply too: from
+  v3.4.1 the upgrade recreates four containers, as v3.4.2's notes
+  describe.
+- **Prometheus drops some series at the scrape.**
+  - From compute nodes and RES desktops: every series named `slurm_*`,
+    `cluster_cost_*`, `cluster:*`, `aws_efs_*` or `aws_fsx_*`, and from
+    port 9400 every series not named `DCGM_*`. If you export your own
+    series from these nodes, for example through node_exporter's textfile
+    collector, name them outside those five families.
+  - From the Pushgateway: also every series named `slurm_*`, `cluster:*`,
+    `aws_efs_*`, `aws_fsx_*`, `aws_parallelcluster_monitoring_*` or `up`.
+  - Series that Prometheus stored before the upgrade stay until they are
+    15 days old or the size cap removes them.
+  - If you maintain your own `prometheus.yml`, take over the
+    `metric_relabel_configs` of the `ec2_instances`, `res_instances` and
+    `pushgateway` jobs, and the static targets at 127.0.0.1 with their
+    `instance` labels.
+- **The scrape URLs of the monitoring node's own services show
+  `127.0.0.1`,** in Prometheus's target list and in its API. The series'
+  `job` and `instance` labels are unchanged, `instance="localhost:<port>"`
+  included.
+- **`MonitoringInstallFailed` fires only for port 9100 of a compute
+  node,** where node_exporter serves the failure that
+  `post-install.sh --compute-failure=continue` kept.
+- **Amazon RES discovery stays on through every installer run,** on AWS
+  PCS and on a `post-install.sh` re-run too, without
+  `RES_ENVIRONMENT_NAME`. New file on nodes with discovery on:
+  `/etc/aws-parallelcluster-monitoring/res.env`. To turn discovery off:
+
+  ```bash
+  sudo rm -f /etc/aws-parallelcluster-monitoring/res.env
+  sudo sed -i '/^# BEGIN res_instances/,/^# END res_instances/d' /opt/aws-parallelcluster-monitoring/prometheus/prometheus.yml
+  sudo bash /opt/aws-parallelcluster-monitoring/installer/install.sh
+  ```
+
+- **The docs' policy for queues changed,** from
+  `AmazonSSMManagedInstanceCore` to `pcluster-monitoring-compute-nodes`.
+  Nothing changes the roles of an existing cluster: do it as the Security
+  entry on the queue policy says. With the new policy alone, Session
+  Manager, port forwarding and Run Command work on compute nodes. Other
+  Systems Manager features, such as State Manager, Patch Manager and
+  Inventory, need the managed policy next to it.
+- **Amazon Linux 2 head nodes get a local account,** `monitoring-grafana`
+  (uid and gid 472, no login). No other operating system gets it.
+- **nginx's TLS key has mode 0600 on every operating system.** On Amazon
+  Linux 2 it was 0644. The key's owner is unchanged, the cluster's default
+  user, and nginx reads it as before.
+- **`test-clusters/`:** `pc-create.sh`, its dry run included, and
+  `pcs-create.sh` create the IAM policy `PREFIX-compute-nodes` when it
+  doesn't exist, and `teardown.sh` deletes it.
+
 ## v3.4.3 — 2026-12-17
 
 Bug fixes. On ParallelCluster clusters with CloudWatch logs off, the

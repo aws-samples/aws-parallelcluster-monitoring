@@ -10,6 +10,9 @@
     same blocks wherever the docs print them, and they name the file and
     the marker lines that the installer uses.
   - The README's NGINX row names the version that compose/head.yml pins.
+  - The release notes of the release that made these changes print the
+    same commands, and what they say the commands print follows from the
+    configuration.
 """
 import os
 import re
@@ -20,7 +23,11 @@ from .test_manual_reload import docs_in_scope, fenced_blocks, read
 from .test_units import shell_function
 
 README = os.path.join(q.REPO, "README.md")
+CHANGELOG = os.path.join(q.REPO, "CHANGELOG.md")
 IAM_README = os.path.join(q.REPO, "iam", "README.md")
+INSTALL_SH = os.path.join(q.REPO, "installer", "install.sh")
+POST_INSTALL = os.path.join(q.REPO, "post-install.sh")
+PASSWORD_REFRESH = os.path.join(q.REPO, "custom-metrics", "refresh-grafana-password.sh")
 EXAMPLE_CONFIG = os.path.join(q.REPO, "parallelcluster-setup", "pcluster.yaml")
 COMMON_SH = os.path.join(q.REPO, "installer", "common.sh")
 HEAD_YML = os.path.join(q.REPO, "compose", "head.yml")
@@ -37,6 +44,41 @@ cat /etc/aws-parallelcluster-monitoring/res.env"""
 RES_OFF = """sudo rm -f /etc/aws-parallelcluster-monitoring/res.env
 sudo sed -i '/^# BEGIN res_instances/,/^# END res_instances/d' /opt/aws-parallelcluster-monitoring/prometheus/prometheus.yml
 sudo bash /opt/aws-parallelcluster-monitoring/installer/install.sh"""
+# The commands of the release notes, in the order of the section.
+UPGRADE = """tmp="$(mktemp)" &&
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/%(version)s/post-install.sh -o "${tmp}" &&
+    sudo bash "${tmp}" %(version)s"""
+VERIFY = r"""sudo docker exec nginx nginx -v
+curl -s http://127.0.0.1:9090/api/v1/status/config | grep -o '__tmp_drop' | wc -l
+curl -s http://127.0.0.1:9090/api/v1/targets | grep -oE '"scrapeUrl":"http://(localhost|127\.0\.0\.1):[0-9]+' | sort | uniq -c
+sudo stat -c '%a' /opt/aws-parallelcluster-monitoring/nginx/ssl/nginx.key"""
+NGINX_FIX = """sudo docker compose -f /opt/aws-parallelcluster-monitoring/compose/head.yml -p monitoring-head pull nginx
+sudo docker compose -f /opt/aws-parallelcluster-monitoring/compose/head.yml -p monitoring-head up -d nginx"""
+QUEUE_UPDATE = """pcluster update-cluster --region <region> --cluster-name <cluster-name> --cluster-configuration <file>"""
+PCS_ATTACH = """aws iam attach-role-policy --role-name <compute-node-group-role> \\
+    --policy-arn arn:aws:iam::<account-id>:policy/pcluster-monitoring-compute-nodes
+aws iam detach-role-policy --role-name <compute-node-group-role> \\
+    --policy-arn arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"""
+QUEUE_CHECK_PC = """for role in $(aws iam list-roles --path-prefix /parallelcluster/<cluster-name>/ --query 'Roles[].Arn' --output text); do
+    echo "${role}"
+    aws iam simulate-principal-policy --policy-source-arn "${role}" \\
+        --action-names ssm:GetParameter ssm:GetParameters \\
+        --resource-arns \\
+            arn:aws:ssm:<region>:<account-id>:parameter/parallelcluster/<cluster-name>/grafana/admin-password \\
+            arn:aws:ssm:<region>:<account-id>:parameter/parallelcluster/<cluster-name>/grafana/cognito \\
+        --query 'EvaluationResults[].ResourceSpecificResults[].EvalResourceDecision' --output text
+done"""
+QUEUE_CHECK_PCS = """aws iam simulate-principal-policy --policy-source-arn <compute-node-group-role-arn> \\
+    --action-names ssm:GetParameter ssm:GetParameters \\
+    --resource-arns \\
+        arn:aws:ssm:<region>:<account-id>:parameter/pcs/<cluster-id>/grafana/admin-password \\
+        arn:aws:ssm:<region>:<account-id>:parameter/pcs/<cluster-id>/grafana/cognito \\
+    --query 'EvaluationResults[].ResourceSpecificResults[].EvalResourceDecision' --output text"""
+ROTATE = """aws ssm put-parameter --region <region> --type SecureString --overwrite \\
+    --name /<platform>/<cluster>/grafana/admin-password \\
+    --value "$(openssl rand -hex 16)" --query Version --output text"""
+APPLY_PASSWORD = """sudo systemctl start grafana-password-refresh.service
+sudo journalctl -u grafana-password-refresh.service -n 3 --no-pager"""
 
 
 def queue_lines(text):
@@ -57,6 +99,15 @@ def queue_lines(text):
         if stripped and not stripped.startswith("#"):
             found.append(stripped)
     return found
+
+
+def release_section():
+    """(version, text) of the CHANGELOG section of the release after v3.4.3,
+    which made these changes: the section right above v3.4.3's."""
+    lines = read(CHANGELOG).split("\n")
+    end = [i for i, line in enumerate(lines) if re.match(r"## v3\.4\.3 ", line)][0]
+    start = max(i for i, line in enumerate(lines[:end]) if line.startswith("## "))
+    return re.match(r"## (\S+) ", lines[start]).group(1), "\n".join(lines[start:end])
 
 
 def blocks_with(marker):
@@ -143,6 +194,72 @@ class ComponentsTest(unittest.TestCase):
         self.assertIsNotNone(image)
         rows = [line for line in read(README).split("\n") if line.startswith("| NGINX |")]
         self.assertEqual(rows, ["| NGINX | %s (`%s-alpine`, pinned by digest) |" % (image.group(1), image.group(1))])
+
+
+class ReleaseNotesTest(unittest.TestCase):
+    """The commands of the release notes that made these changes."""
+
+    def setUp(self):
+        self.version, self.text = release_section()
+        self.prose = " ".join(self.text.split())
+
+    def test_the_commands_are_the_documented_blocks(self):
+        # Every fenced block of the section, in order. The upgrade command
+        # names the release in the URL and in the argument, and the three
+        # blocks that the README also prints are the same there.
+        self.assertEqual(fenced_blocks(self.text), [
+            UPGRADE % {"version": self.version}, VERIFY, NGINX_FIX, QUEUE_POLICY, QUEUE_UPDATE, PCS_ATTACH,
+            QUEUE_CHECK_PC, QUEUE_CHECK_PCS, ROTATE, APPLY_PASSWORD, RES_CHECK, RES_OFF])
+
+    def test_the_second_verify_command_counts_five_rules_per_discovery_job(self):
+        self.assertIn("grep -o '__tmp_drop' | wc -l", VERIFY)
+        self.assertIn("The second prints `5`, or `10` with Amazon RES discovery on", self.prose)
+        for name, job in (("prometheus.yml", "ec2_instances"), ("prometheus-pcs.yml", "ec2_instances"),
+                          ("prometheus-res.yml", "res_instances")):
+            text = read(os.path.join(q.PROMETHEUS, name))
+            with self.subTest(config=name):
+                self.assertEqual(q.jobs(text)[job].count("__tmp_drop"), 5)
+                self.assertEqual(q.without_comments(text).count("__tmp_drop"), 5)
+
+    def test_the_third_verify_command_lists_the_same_node_targets(self):
+        # The ports that the section names, against the static targets.
+        self.assertIn("9090, 9091 and 9106 everywhere, 6820 (5 targets) or 9092 on ParallelCluster, and 9100 on "
+                      "AWS PCS", self.prose)
+        ports = {}
+        for name in ("prometheus.yml", "prometheus-pcs.yml", "scrape-slurm-native.yml", "scrape-slurm-exporter.yml"):
+            ports[name] = sorted(re.findall(r"- targets: \['127\.0\.0\.1:(\d+)'\]",
+                                            read(os.path.join(q.PROMETHEUS, name))))
+        self.assertEqual(ports, {"prometheus.yml": ["9090", "9091", "9092", "9106"],
+                                 "prometheus-pcs.yml": ["9090", "9091", "9100", "9106"],
+                                 "scrape-slurm-native.yml": ["6820"] * 5,
+                                 "scrape-slurm-exporter.yml": ["9092"]})
+
+    def test_the_manual_nginx_fix_uses_the_installers_compose_project(self):
+        self.assertIn('MONITORING_DIR_NAME="aws-parallelcluster-monitoring"', read(POST_INSTALL))
+        self.assertIn('MONITORING_HOME="/opt/${MONITORING_DIR_NAME}"', read(POST_INSTALL))
+        self.assertIn('docker compose -f "${MONITORING_HOME}/compose/head.yml" -p monitoring-head up -d nginx',
+                      read(INSTALL_SH))
+        for line in NGINX_FIX.split("\n"):
+            self.assertTrue(line.startswith("sudo docker compose -f /opt/aws-parallelcluster-monitoring/compose/"
+                                            "head.yml -p monitoring-head "), line)
+        self.assertEqual([line.split()[-2:] for line in NGINX_FIX.split("\n")],
+                         [["pull", "nginx"], ["-d", "nginx"]])
+
+    def test_the_password_rotation_names_the_installers_parameter_and_unit(self):
+        self.assertIn('GRAFANA_SSM_PARAM="/${PLATFORM}/${PLATFORM_CLUSTER_NAME}/grafana/admin-password"',
+                      read(INSTALL_SH))
+        self.assertIn("--name /<platform>/<cluster>/grafana/admin-password", ROTATE)
+        self.assertTrue(os.path.isfile(os.path.join(q.REPO, "systemd", "grafana-password-refresh.service")))
+        self.assertIn('echo "Admin password updated in Grafana DB"', read(PASSWORD_REFRESH))
+        self.assertIn("The journal shows `Admin password updated in Grafana DB`", self.prose)
+
+    def test_the_role_checks_name_the_installers_parameters(self):
+        for platform, cluster, block in (("parallelcluster", "<cluster-name>", QUEUE_CHECK_PC),
+                                         ("pcs", "<cluster-id>", QUEUE_CHECK_PCS)):
+            for parameter in ("admin-password", "cognito"):
+                with self.subTest(platform=platform, parameter=parameter):
+                    self.assertIn("arn:aws:ssm:<region>:<account-id>:parameter/%s/%s/grafana/%s"
+                                  % (platform, cluster, parameter), block)
 
 
 if __name__ == "__main__":
