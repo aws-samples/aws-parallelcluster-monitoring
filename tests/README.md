@@ -83,7 +83,7 @@ tests/installer/matrix.sh full
 `matrix.sh` runs as many at a time as the host has CPUs; `--jobs 4` sets
 another number. With 4 at a time, `pr` takes about one minute and `full`
 about six. The first run takes a few minutes more, for the images.
-`matrix.sh --list full` prints the runs, and `--ref v3.4.3` tests the tree of
+`matrix.sh --list full` prints the runs, and `--ref v3.4.4` tests the tree of
 a commit, branch or tag instead of the working tree.
 
 The last line of the output is `# 50/50 runs passed`, and the exit status is
@@ -102,7 +102,7 @@ To run one of them:
 
 ```bash
 tests/installer/run.sh al2023 pc-head retention
-tests/installer/run.sh --ref v3.4.3 ubuntu2404 pcs-login default
+tests/installer/run.sh --ref v3.4.4 ubuntu2404 pcs-login default
 ```
 
 The arguments are an operating system, a role and a scenario.

@@ -68,16 +68,13 @@
 #                        with RES_ENVIRONMENT_NAME=res-a, =res-b and without
 #                        it, then a post-install.sh re-run with res-b. After
 #                        each run: the number of res_instances jobs and the
-#                        name they filter on. When the installer saves the
-#                        name (res_environment_name in installer/common.sh,
-#                        from v3.4.4): res.env after each run with the
-#                        variable, the run without it keeps the job for
-#                        res-b on every platform, and so does a last
-#                        post-install.sh re-run without it. Before that, the
-#                        run without the variable keeps the job on
-#                        ParallelCluster, where prometheus.yml is edited in
-#                        place, and drops it on PCS, where every run starts
-#                        again from prometheus-pcs.yml.
+#                        name they filter on. The installer saves the name
+#                        (res_environment_name in installer/common.sh), so
+#                        also: res.env after each run with the variable;
+#                        the run without it keeps the job for res-b on
+#                        every platform, and so does a last post-install.sh
+#                        re-run without it. The scenario fails on v3.4.3
+#                        and earlier, which didn't save the name.
 #   latest-redirect      Any role. Pre-baked runtime. post-install.sh latest
 #                        resolves the tag from the releases/latest redirect
 #                        and installs it, with no REST API or branch request.
@@ -652,7 +649,6 @@ res_state() {
 }
 
 scenario_res_twice() {
-    local kept_jobs=1 kept_name=res-b saves=0
     local env_file=/etc/aws-parallelcluster-monitoring/res.env
     unset RES_ENVIRONMENT_NAME
     post_install boot localtest
@@ -661,14 +657,7 @@ scenario_res_twice() {
     check "[boot] log has 'skipping OS bootstrap (${expected})'" has_text "skipping OS bootstrap (${expected})" "${LOG}"
     role_checks
     res_state boot 0 none
-    # From v3.4.4 the installer saves the name, and later runs keep the job.
-    if grep -q '^res_environment_name()' "${TREE}/installer/common.sh"; then
-        saves=1
-        check "[res] boot: no ${env_file}" test ! -e "${env_file}"
-    elif [[ "${platform}" == pcs ]]; then
-        kept_jobs=0 kept_name=none
-    fi
-    echo "# info: the installer saves the RES environment name: ${saves}"
+    check "[res] boot: no ${env_file}" test ! -e "${env_file}"
     export RES_ENVIRONMENT_NAME=res-a
     installer res-a
     check_rc "[res] res-a: install.sh" "${rc}" /w/res-a.out
@@ -676,38 +665,35 @@ scenario_res_twice() {
     check "[res] res-a: output has 'RES discovery enabled for environment: res-a'" \
         has_text 'RES discovery enabled for environment: res-a' /w/res-a.out
     res_state res-a 1 res-a
-    [[ "${saves}" == 1 ]] && res_saved res-a res-a
+    res_saved res-a res-a
     export RES_ENVIRONMENT_NAME=res-b
     installer res-b
     check_rc "[res] res-b: install.sh" "${rc}" /w/res-b.out
     check "[res] res-b: output ends with '[monitoring-install] Done.'" ends_done /w/res-b.out
     res_state res-b 1 res-b
-    [[ "${saves}" == 1 ]] && res_saved res-b res-b
+    res_saved res-b res-b
     unset RES_ENVIRONMENT_NAME
     installer none
     check_rc "[res] no variable: install.sh" "${rc}" /w/none.out
     check "[res] no variable: output ends with '[monitoring-install] Done.'" ends_done /w/none.out
-    if [[ "${saves}" == 1 ]]; then
-        check "[res] no variable: output has 'RES discovery enabled for environment: res-b'" \
-            has_text 'RES discovery enabled for environment: res-b' /w/none.out
-    else
-        check_not "[res] no variable: output has no 'RES discovery enabled'" has_text 'RES discovery enabled' /w/none.out
-    fi
-    res_state none "${kept_jobs}" "${kept_name}"
+    # The installer saved the name, so the run without the variable keeps
+    # the job, also on PCS, where every run starts from prometheus-pcs.yml.
+    check "[res] no variable: output has 'RES discovery enabled for environment: res-b'" \
+        has_text 'RES discovery enabled for environment: res-b' /w/none.out
+    res_state none 1 res-b
+    res_saved none res-b
     export RES_ENVIRONMENT_NAME=res-b
     post_install upgrade localtest
     unset RES_ENVIRONMENT_NAME
     check_rc "[res] post-install.sh re-run with res-b" "${rc}" /w/upgrade.out /w/upgrade.err
     check "[res] post-install.sh re-run: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
     res_state upgrade 1 res-b
-    if [[ "${saves}" == 1 ]]; then
-        # The upgrade of the release notes, which doesn't pass the variable.
-        post_install upgrade-none localtest
-        check_rc "[res] post-install.sh re-run without the variable" "${rc}" /w/upgrade-none.out /w/upgrade-none.err
-        check "[res] post-install.sh re-run without the variable: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
-        res_state upgrade-none 1 res-b
-        res_saved upgrade-none res-b
-    fi
+    # The upgrade of the release notes, which doesn't pass the variable.
+    post_install upgrade-none localtest
+    check_rc "[res] post-install.sh re-run without the variable" "${rc}" /w/upgrade-none.out /w/upgrade-none.err
+    check "[res] post-install.sh re-run without the variable: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    res_state upgrade-none 1 res-b
+    res_saved upgrade-none res-b
 }
 # res_saved <label> <name>: the RES environment name that the installer saved.
 res_saved() {
