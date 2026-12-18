@@ -14,6 +14,7 @@ stand-in process named prometheus, and install_changed on temp files.
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -77,6 +78,21 @@ def runtimeinfo(last_config_time, success):
             % ("true" if success else "false", last_config_time))
 
 
+def default_sighup():
+    """For preexec_fn: give the child the default action for SIGHUP. A runner
+    can start the tests with SIGHUP ignored, as nohup does. A child inherits
+    that, and a shell can't trap a signal that was ignored when it started,
+    so the stand-ins would never see the SIGHUP that these tests send."""
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
+
+
+def ignore_sighup(test):
+    """Ignore SIGHUP in the test process until the test ends, as under nohup."""
+    previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    # None: the handler was not set from Python, and signal() doesn't take it.
+    test.addCleanup(signal.signal, signal.SIGHUP, signal.SIG_DFL if previous is None else previous)
+
+
 def write(path, text):
     with open(path, "w") as f:
         f.write(text)
@@ -104,7 +120,7 @@ class ReloadPrometheusTest(unittest.TestCase):
         path = os.path.join(self.dir, name)
         write(path, text)
         os.chmod(path, 0o755)
-        proc = subprocess.Popen([path], env=dict(os.environ, STUB=self.dir))
+        proc = subprocess.Popen([path], env=dict(os.environ, STUB=self.dir), preexec_fn=default_sighup)
         self.addCleanup(proc.wait)
         self.addCleanup(proc.kill)
         ready = os.path.join(self.dir, name + "-ready")
@@ -179,6 +195,14 @@ class ReloadPrometheusTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.dir, "other-hup")))
         self.assertFalse(os.path.exists(os.path.join(self.dir, "hup")))
         self.assertIsNone(other.poll())
+
+
+class ReloadPrometheusWithSighupIgnoredTest(ReloadPrometheusTest):
+    """The same tests, started as under nohup."""
+
+    def setUp(self):
+        ignore_sighup(self)
+        super().setUp()
 
 
 class InstallChangedTest(unittest.TestCase):

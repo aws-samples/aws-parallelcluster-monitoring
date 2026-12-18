@@ -28,7 +28,7 @@ import time
 import unittest
 
 from . import test_queries as q
-from .test_installer_restarts import PROMETHEUS, runtimeinfo, write
+from .test_installer_restarts import PROMETHEUS, default_sighup, ignore_sighup, runtimeinfo, write
 
 README = os.path.join(q.REPO, "README.md")
 CHANGELOG = os.path.join(q.REPO, "CHANGELOG.md")
@@ -197,7 +197,7 @@ class ReloadByHandTest(unittest.TestCase):
     def start_process(self, name, text):
         path = os.path.join(self.dir, name)
         self.script(path, text)
-        proc = subprocess.Popen([path], env=dict(os.environ, STUB=self.dir))
+        proc = subprocess.Popen([path], env=dict(os.environ, STUB=self.dir), preexec_fn=default_sighup)
         self.addCleanup(proc.wait)
         self.addCleanup(proc.kill)
         ready = os.path.join(self.dir, name + "-ready")
@@ -230,7 +230,8 @@ class ReloadByHandTest(unittest.TestCase):
         env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], STUB=self.dir)
         self.addCleanup(self.stop_sentinel)
         result = subprocess.run(["bash", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                universal_newlines=True, env=env, start_new_session=True, timeout=30)
+                                universal_newlines=True, env=env, start_new_session=True, timeout=30,
+                                preexec_fn=default_sighup)
         deadline = time.time() + 2
         while time.time() < deadline and not all(
                 os.path.exists(os.path.join(self.dir, MARKERS[name])) for name in expected):
@@ -265,6 +266,14 @@ class ReloadByHandTest(unittest.TestCase):
         self.assertEqual(result.returncode, -signal.SIGHUP)
         self.assertNotIn("after:", result.stdout)
         self.assertEqual(signaled, {"sentinel"})
+
+
+class ReloadByHandWithSighupIgnoredTest(ReloadByHandTest):
+    """The same tests, started as under nohup."""
+
+    def setUp(self):
+        ignore_sighup(self)
+        super().setUp()
 
 
 class CheckTest(unittest.TestCase):
