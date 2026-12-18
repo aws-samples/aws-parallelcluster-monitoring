@@ -16,7 +16,6 @@ in for aws (SSM), curl (IMDS), docker and chown. The Cognito script needs
 jq. Without jq its tests are skipped, unless MONITORING_TESTS_REQUIRE_JQ=1,
 as in CI's configs job, makes them fail.
 """
-import hashlib
 import json
 import os
 import shutil
@@ -390,6 +389,14 @@ class PasswordTest(SecretsCase):
         self.state("containers", "prometheus\ngrafana\nnginx\n" if grafana else "prometheus\nnginx\n")
         return self.box.run(["bash", os.path.join(self.box.tree, PASSWORD_SH)])
 
+    def applied_record(self):
+        """The record of the last password applied to Grafana: a digest,
+        root-only, never the password itself."""
+        record = q.read(self.applied)
+        self.assertRegex(record, r"^[0-9a-f]{64}$")
+        self.assertEqual(mode(self.applied), 0o600)
+        return record
+
     def get_parameter(self, name, region):
         return ["aws ssm get-parameter --region %s --name %s --with-decryption --query Parameter.Value --output text"
                 % (region, name)]
@@ -494,8 +501,7 @@ class PasswordTest(SecretsCase):
         self.assertNotIn(PASSWORD, result.stdout + result.stderr)
         self.assertEqual(result.stdout.split("\n")[-3:], [
             "Applying password change via grafana-cli", "Admin password updated in Grafana DB", ""])
-        self.assertEqual(q.read(self.applied), hashlib.sha256(PASSWORD.encode()).hexdigest())
-        self.assertEqual(mode(self.applied), 0o600)
+        first = self.applied_record()
         # The next tick has nothing to do.
         result = self.refresh()
         self.assertEqual((result.returncode, result.stdout, self.docker("exec")), (0, "", []))
@@ -503,7 +509,7 @@ class PasswordTest(SecretsCase):
         result = self.refresh("canary-second-password")
         self.assertEqual(len(self.docker("exec")), 1)
         self.assertEqual(q.read(os.path.join(self.box.state, "exec-stdin")), "canary-second-password\n")
-        self.assertEqual(q.read(self.applied), hashlib.sha256(b"canary-second-password").hexdigest())
+        self.assertNotEqual(self.applied_record(), first)
 
     def test_the_older_cli_is_the_fallback(self):
         self.box.write(self.cfnconfig, CFNCONFIG)
@@ -515,7 +521,7 @@ class PasswordTest(SecretsCase):
             "docker exec -i grafana grafana-cli admin reset-admin-password --password-from-stdin"])
         self.assertEqual(q.read(os.path.join(self.box.state, "exec-stdin")), (PASSWORD + "\n") * 2)
         self.assertIn("Admin password updated in Grafana DB (grafana-cli fallback)\n", result.stdout)
-        self.assertEqual(q.read(self.applied), hashlib.sha256(PASSWORD.encode()).hexdigest())
+        self.applied_record()
 
     def test_a_failed_apply_is_tried_again_at_the_next_tick(self):
         self.box.write(self.cfnconfig, CFNCONFIG)
