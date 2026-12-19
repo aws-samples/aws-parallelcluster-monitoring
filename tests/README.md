@@ -48,7 +48,8 @@ What they cover:
   `test_grafana_secrets.py`, `test_efa_metrics.py`).
 - **Files that must agree with each other**: the Prometheus configs, rules
   and dashboard queries, the systemd units, the nginx configuration, the IAM
-  policy template, and the commands that the docs give.
+  policy templates and what they allow, the pinned versions, and the
+  commands and the release that the docs give.
 
 The shell tests run the scripts that a node runs, unchanged, as an ordinary
 user. A script that names absolute paths, such as `/etc` or `/opt`, runs from

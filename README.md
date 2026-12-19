@@ -533,9 +533,9 @@ rendered policy lets the role create the admin password once, and never
 overwrite a parameter. A role that still has the permissions that this
 README listed up to v3.4.4 can replace both; the `vNEXT` section of
 [CHANGELOG.md](CHANGELOG.md) has the commands that move it to the rendered
-policy. The file permissions on the
-node's copies of the credentials and of these secrets protect nothing
-there. To limit the metadata service to some local users, see
+policy. The file permissions on the node's copies of the credentials and of
+these secrets protect nothing there. To limit the metadata service to some
+local users, see
 [Limit access to the Instance Metadata Service](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-metadata-limiting-access.html)
 in the Amazon EC2 User Guide. The stack was not validated with such a rule.
 Its installer and its timers call the metadata service as root.
@@ -729,9 +729,9 @@ metrics without GPU metrics. The failure still shows:
   error again;
 - in `/var/log/parallelcluster-monitoring-install.log` on the node, when the
   installer ran: its output and its full command trace, which only root can
-  read and which goes nowhere else. A failure in `post-install.sh` itself, such as a failed
-  download or, with `--offline`, a missing bake marker, comes before the
-  installer runs, so that log doesn't cover it;
+  read and which goes nowhere else. A failure in `post-install.sh` itself,
+  such as a failed download or, with `--offline`, a missing bake marker,
+  comes before the installer runs, so that log doesn't cover it;
 - in the node's journal: `journalctl -t aws-parallelcluster-monitoring`.
   On ParallelCluster with CloudWatch cluster logs on, the WARN line is also
   in the node's system log stream (`<host>.<instance-id>.system-messages` on

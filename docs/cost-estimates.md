@@ -644,8 +644,8 @@ Prometheus reads the cost figures only from the monitoring node's
 node_exporter: every rule and panel selects them with S. The Pushgateway
 is off by default, and Prometheus then has no scrape job for it. When it
 is on (`--pushgateway=on`), it accepts unauthenticated pushes from every
-local user, so Prometheus drops
-pushed series at scrape, with two rules: those named `cluster_cost_*`,
+local user, so Prometheus drops pushed series at scrape, with two rules:
+those named `cluster_cost_*`,
 `cluster:cluster_cost_*`, `slurm_snapshot_*` or `node_textfile_*`, and those
 named `slurm_*`, `cluster:*`, `aws_efs_*`, `aws_fsx_*`,
 `aws_parallelcluster_monitoring_*` or `up`. Exporters run by Slurm jobs on

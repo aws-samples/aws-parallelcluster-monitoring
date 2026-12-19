@@ -27,6 +27,9 @@
 #                     # example 20GB. Default: a quarter of the disk that
 #                     # holds Docker's data. Data older than 15 days is
 #                     # deleted either way.
+#     - --pushgateway=on
+#                     # HeadNode only: run the Pushgateway, for metrics that
+#                     # you push yourself. Default: off.
 #     - --offline     # SlurmQueues on a custom AMI built with build-ami.sh
 #                     # only: boot from what the AMI holds, with no download.
 #                     # Needs Script: s3://... and Iam/S3Access; see

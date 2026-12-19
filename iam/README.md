@@ -145,8 +145,8 @@ HeadNode:
 
 Don't add it to your `SlurmQueues`. Compute nodes make no AWS calls for
 monitoring, and the policy can read the Grafana admin password and the
-Cognito settings, so on a compute node any job could do that. Don't give queues
-`AmazonSSMManagedInstanceCore` either: it lets any job read the password
+Cognito settings, so on a compute node any job could do that. Don't give
+queues `AmazonSSMManagedInstanceCore` either: it lets any job read the password
 and the Cognito settings. For SSM access to their nodes, queues get the
 policy of [Compute nodes](#compute-nodes).
 Queues in the offline boot mode also need `Iam/S3Access`; see
