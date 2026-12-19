@@ -9,7 +9,12 @@ list that is too old. promtool runs those queries
 
 And Storage: the panels read the gauges of the CloudWatch exporter, each a
 Sum or an Average over one period. promtool runs their queries
-(promtool/storage_queries_test.yml)."""
+(promtool/storage_queries_test.yml).
+
+And the GPU figures: GPU Health counts the XID errors that dcgm-exporter
+counted in its window, for one fleet, and the cluster's GPU figures leave out
+the GPUs of RES desktops. promtool runs their queries
+(promtool/gpu_health_test.yml)."""
 import json
 import os
 import re
@@ -25,6 +30,14 @@ F10_QUERY = ('query_result(sort_desc(max by (instance_id) (max_over_time('
 F10_REGEX = '/instance_id="([^"]+)"/'
 LIST_LINK = ('/grafana/d/compute-node-details/?var-node=${__data.fields["Node Name"]}'
              '&var-node_instance_id=${__data.fields["Instance ID"]}')
+GPU_LIST_LINK = ('/grafana/d/hpcsyl6zhqk/?var-gpu_node=${__data.fields.hostname}'
+                 '&var-instance_id=${__data.fields["Instance ID"]}')
+# (dashboard, its tables, their row link, {field: the name that the link reads it by}).
+LISTS = (
+    (("compute-node-list.json",), 2, LIST_LINK, {"nodename": "Node Name", "instance_id": "Instance ID"}),
+    (("pcs", "login-node-list.json"), 1, LIST_LINK, {"nodename": "Node Name", "instance_id": "Instance ID"}),
+    (("gpu-node-list.json",), 1, GPU_LIST_LINK, {"hostname": "hostname", "instance_id": "Instance ID"}),
+)
 # The idle nodes are those in the sinfo states idle and plnd, without the
 # powered-down nodes (idle~). The idle CPUs are those of Cluster Summary's
 # CPUs Idle, which a recording rule counts once for each node.
@@ -49,7 +62,8 @@ PER_NODE = ('(count by (instance_id) (max by (instance_id, %s) (' + JOB_NODES + 
 JOB_ROWS = "max by (instance_id, nodename, jobid, jobname, user) (" + JOB_NODES + ") and on() " + JOBS_FRESH
 NO_JOBS = "No running jobs, or the job list is more than 150 s old"
 
-EXPORTER_CONFIG = os.path.normpath(os.path.join(DASHBOARDS, os.pardir, os.pardir, "cloudwatch-exporter", "config.yml"))
+REPO = os.path.normpath(os.path.join(DASHBOARDS, os.pardir, os.pardir))
+EXPORTER_CONFIG = os.path.join(REPO, "cloudwatch-exporter", "config.yml")
 STORAGE_QUERIES = os.path.join(HERE, "promtool", "storage_queries_test.yml")
 # Storage: bytes and operations per second are the Sum over one period,
 # divided by the period's 60 seconds. EFS has a Sum only for the minutes with
@@ -64,6 +78,40 @@ STORAGE_PER_SECOND = {
     "EFS Throughput (bytes/sec)": (EFS_PER_SECOND, "Bps", (
         "aws_efs_data_read_iobytes_sum", "aws_efs_data_write_iobytes_sum", "aws_efs_metadata_iobytes_sum")),
 }
+# GPU Health: the XID errors that dcgm-exporter counted in its window of 5
+# minutes, for the fleet that the dashboard's Fleet variable selects. The
+# counters file is the one of the directory that the container mounts.
+COUNTERS = os.path.join(REPO, "dcgm", "counters.csv")
+COMPUTE_GPU_YML = os.path.join(REPO, "compose", "compute.gpu.yml")
+COUNTERS_DIR = "/etc/aws-parallelcluster-monitoring/dcgm"
+GPU_QUERIES = os.path.join(HERE, "promtool", "gpu_health_test.yml")
+FLEET = '{instance_name="$fleet"}'
+COMPUTE = '{instance_name="Compute"}'
+FLEET_QUERY = "label_values(DCGM_FI_DEV_GPU_UTIL_RATIO, instance_name)"
+XID_COUNT = "DCGM_EXP_XID_ERRORS_COUNT" + FLEET
+# A GPU counts once, whatever the number of its XID codes. The stat reads 0
+# while the fleet has GPUs, and has no value without them.
+XID_STAT = ("count(max by (instance_id, gpu) (max_over_time(" + XID_COUNT + "[1h])) > 0) "
+            "or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO" + FLEET + "))")
+XID_GRAPH = "sum by (instance_id, gpu, xid) (" + XID_COUNT + ") > 0"
+XID_TABLE = [
+    "max by (instance_id, gpu, xid) (max_over_time(" + XID_COUNT + "[1h])) > 0",
+    "min by (instance_id, gpu, xid) (min_over_time(timestamp(" + XID_COUNT + " > 0)[1h:30s])) * 1000",
+    "max by (instance_id, gpu, xid) (max_over_time(timestamp(" + XID_COUNT + " > 0)[1h:30s])) * 1000",
+]
+THROTTLED = {
+    "Thermal throttling (share of time)": "DCGM_FI_DEV_GPU_THERMAL_THROTTLE_SECONDS_TOTAL",
+    "Power throttling (share of time)": "DCGM_FI_DEV_GPU_POWER_THROTTLE_SECONDS_TOTAL",
+    "Sync-boost throttling (share of time)": "DCGM_FI_DEV_GPU_SYNC_BOOST_THROTTLE_SECONDS_TOTAL",
+    "Board-limit throttling (share of time)": "DCGM_FI_DEV_GPU_LIMIT_THROTTLE_SECONDS_TOTAL",
+    "Reliability throttling (share of time)": "DCGM_FI_DEV_GPU_RELIABILITY_THROTTLE_SECONDS_TOTAL",
+}
+# The cluster's GPU figures on Cluster Summary.
+CLUSTER_GPUS = {
+    "Total GPUs": "count(DCGM_FI_DEV_GPU_UTIL_RATIO" + COMPUTE + ") or vector(0)",
+    "Avg GPU Util": "avg(DCGM_FI_DEV_GPU_UTIL_RATIO" + COMPUTE + ") * 100",
+}
+DCGM_SELECTOR_RE = re.compile(r"\b(DCGM_[A-Z0-9_]+)(\{[^}]*\})?")
 # CloudWatch has these for each file server or storage target, in percent.
 STORAGE_HIGHEST = {
     "CPU Utilization": "aws_fsx_cpuutilization_average",
@@ -103,6 +151,16 @@ def panel(dashboard, title):
     return found[0]
 
 
+def queries(dashboard):
+    """The Prometheus queries of a dashboard's panels (CloudWatch targets have no expr)."""
+    return [t["expr"] for p in panels(dashboard) for t in p.get("targets") or [] if t.get("expr")]
+
+
+def dcgm_selectors(expr):
+    """The matcher block of every DCGM series of an expression ("" for none)."""
+    return [block for _, block in DCGM_SELECTOR_RE.findall(expr)]
+
+
 def exporter_metrics():
     """{series name: (period_seconds, range_seconds)} for the metrics of
     cloudwatch-exporter/config.yml. The exporter names a series
@@ -140,29 +198,32 @@ class ComputeNodeDetailsTest(unittest.TestCase):
 
 
 class ListLinksTest(unittest.TestCase):
-    """F10 (AC 48, U): the row links of Compute Node List and Login Node List
-    open the clicked row's instance. Compute Node List has two tables, the
-    nodes and their jobs, with the same link."""
+    """F10 (AC 48, U): the row links of the node lists open the clicked row's
+    instance. Compute Node List has two tables, the nodes and their jobs,
+    with the same link."""
 
     def test_links_pass_the_instance_id(self):
-        for parts, count in ((("compute-node-list.json",), 2), (("pcs", "login-node-list.json"), 1)):
+        for parts, count, link, fields in LISTS:
             tables = [p for p in panels(load(*parts)) if p["type"] == "table"]
             self.assertEqual(len(tables), count, parts)
             for table in tables:
                 with self.subTest(dashboard="/".join(parts), table=table["title"]):
-                    self.assertEqual([l["url"] for l in table["fieldConfig"]["defaults"]["links"]], [LIST_LINK])
-                    # The link reads the "Node Name" and "Instance ID" fields: the table must keep
-                    # them, visible.
+                    self.assertEqual([l["url"] for l in table["fieldConfig"]["defaults"]["links"]], [link])
+                    # The link reads the node's name and the "Instance ID" field: the table must
+                    # keep them, visible.
                     organize = [t for t in table["transformations"] if t["id"] == "organize"]
                     self.assertEqual(len(organize), 1)
                     options = organize[0]["options"]
-                    self.assertEqual(options["renameByName"]["nodename"], "Node Name")
-                    self.assertEqual(options["renameByName"]["instance_id"], "Instance ID")
-                    for field in ("nodename", "instance_id"):
+                    for field, read_as in sorted(fields.items()):
+                        if read_as == field:
+                            self.assertIn("${__data.fields.%s}" % field, link)
+                        else:
+                            self.assertIn('${__data.fields["%s"]}' % read_as, link)
+                            self.assertEqual(options["renameByName"][field], read_as)
                         self.assertFalse(options["excludeByName"].get(field, False))
+                    names = set(fields) | set(fields.values()) | {options["renameByName"][f] for f in fields}
                     for override in table["fieldConfig"].get("overrides", []):
-                        if override["matcher"].get("options") in ("Instance ID", "instance_id", "Node Name",
-                                                                  "nodename"):
+                        if override["matcher"].get("options") in names:
                             for prop in override["properties"]:
                                 self.assertFalse(prop["id"] == "custom.hidden" and prop["value"], override)
 
@@ -246,6 +307,152 @@ class ClusterSummaryTest(unittest.TestCase):
                 p = panel(dashboard, title)
                 self.assertEqual([t["expr"] for t in p["targets"]], [expr])
                 self.assertEqual(p["description"], what + R14_DESCRIPTION)
+
+
+class GpuTest(unittest.TestCase):
+    """GPU Health counts XID errors from the count that dcgm-exporter keeps
+    for its window, for the fleet that its Fleet variable selects. Cluster
+    Summary and GPU Node List read the GPUs of compute nodes only."""
+
+    def setUp(self):
+        self.health = load("gpu-health.json")
+
+    def test_counters_file_has_the_xid_count(self):
+        rows = {}
+        with open(COUNTERS, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+        for line in lines:
+            if line.strip() and not line.startswith("#"):
+                name, kind = [field.strip() for field in line.split(",")[:2]]
+                self.assertNotIn(name, rows)
+                rows[name] = kind
+        self.assertEqual(rows["DCGM_EXP_XID_ERRORS_COUNT"], "gauge")
+        # The code of the last XID error stays.
+        self.assertEqual(rows["DCGM_FI_DEV_XID_ERROR"], "gauge")
+
+    def test_dcgm_exporter_reads_the_counters_file_of_the_mounted_directory(self):
+        # A mount of counters.csv alone would keep the file that the
+        # container started with, after the installer replaces it.
+        with open(COMPUTE_GPU_YML, encoding="utf-8") as f:
+            text = f.read()
+        service = text[text.index("\n  dcgm-exporter:\n"):]
+        command = re.search(r'^    command:\n((?:      - "[^"\n]*"\n)+)', service, re.M)
+        volumes = re.search(r'^    volumes:\n((?:      - "[^"\n]*"\n)+)', service, re.M)
+        self.assertEqual(re.findall(r'"([^"]*)"', command.group(1)), ["-f", COUNTERS_DIR + "/counters.csv"])
+        self.assertEqual(re.findall(r'"([^"]*)"', volumes.group(1)),
+                         ["__MONITORING_HOME__/dcgm:" + COUNTERS_DIR + ":ro"])
+        self.assertTrue(os.path.isfile(COUNTERS))
+        # Nothing is mounted over the directory of the image's own files.
+        self.assertNotIn(":/etc/dcgm-exporter", service)
+
+    def test_fleet_variable_defaults_to_the_compute_nodes(self):
+        v = variable(self.health, "fleet")
+        self.assertEqual((v["type"], v["query"], v["definition"], v["label"]),
+                         ("query", FLEET_QUERY, FLEET_QUERY, "Fleet"))
+        self.assertEqual((v["current"]["value"], v["current"]["text"]), ("Compute", "Compute"))
+        self.assertEqual((v["multi"], v["includeAll"], v["refresh"], v["hide"]), (False, False, 1, 0))
+
+    def test_every_gpu_health_query_selects_the_fleet(self):
+        exprs = queries(self.health)
+        self.assertEqual(len(exprs), 25)
+        for expr in exprs:
+            with self.subTest(expr=expr):
+                selectors = dcgm_selectors(expr)
+                self.assertTrue(selectors)
+                self.assertEqual(set(selectors), {FLEET})
+
+    def test_cluster_figures_read_the_compute_nodes_only(self):
+        summary = load("ParallelCluster.json")
+        for title, expr in sorted(CLUSTER_GPUS.items()):
+            with self.subTest(panel=title):
+                p = panel(summary, title)
+                self.assertEqual([t["expr"] for t in p["targets"]], [expr])
+                self.assertIn("RES Node List", p["description"])
+                self.assertIn("Fleet set to RES", p["description"])
+        table = panel(load("gpu-node-list.json"), "GPU Nodes")
+        self.assertEqual(len(table["targets"]), 4)
+        for target in table["targets"]:
+            with self.subTest(target=target["refId"]):
+                self.assertEqual(set(dcgm_selectors(target["expr"])), {COMPUTE})
+        self.assertIn("RES Node List", table["description"])
+
+    def test_xid_errors_come_from_the_count_of_the_window(self):
+        stat = panel(self.health, "GPUs with XID error (last 1h)")
+        self.assertEqual([t["expr"] for t in stat["targets"]], [XID_STAT])
+        graph = panel(self.health, "XID errors (count in the exporter's 5-minute window)")
+        self.assertEqual([(t["expr"], t["legendFormat"]) for t in graph["targets"]],
+                         [(XID_GRAPH, "{{instance_id}} GPU{{gpu}} XID {{xid}}")])
+        # The empty graph says why it is empty. A graph draws the missing
+        # values of a field whose note is "" as 0, so no override sets that.
+        self.assertEqual(graph["fieldConfig"]["defaults"]["noValue"], "No XID error in this time range")
+        self.assertNotIn("overrides", graph["fieldConfig"])
+        table = panel(self.health, "XID errors in the last hour")
+        self.assertEqual([(t["expr"], t["format"], t["instant"]) for t in table["targets"]],
+                         [(expr, "table", True) for expr in XID_TABLE])
+        # The gauge of the last XID code keeps its value for days, and a
+        # first error is no change of it.
+        for expr in queries(self.health):
+            self.assertNotIn("DCGM_FI_DEV_XID_ERROR", expr)
+            self.assertNotIn("changes(", expr)
+        for p in (stat, graph, table):
+            with self.subTest(panel=p["title"]):
+                self.assertIn("DCGM_EXP_XID_ERRORS_COUNT", p["description"])
+                self.assertIn("until the installer runs on it again or the node is replaced", p["description"])
+
+    def test_xid_table_shows_when_the_errors_were_seen(self):
+        table = panel(self.health, "XID errors in the last hour")
+        options = [t for t in table["transformations"] if t["id"] == "organize"][0]["options"]
+        # An instant query's Time is the time of viewing.
+        self.assertEqual(options["excludeByName"], {"Time": True})
+        self.assertEqual([options["renameByName"][name] for name in sorted(options["indexByName"],
+                                                                         key=options["indexByName"].get)],
+                         ["Instance", "GPU", "XID", "Most in 5 minutes", "First seen", "Last seen"])
+        units = {o["matcher"]["options"]: [p["value"] for p in o["properties"] if p["id"] == "unit"]
+                 for o in table["fieldConfig"]["overrides"] if o["matcher"]["id"] == "byName"}
+        self.assertEqual(units, {"First seen": ["dateTimeAsIso"], "Last seen": ["dateTimeAsIso"]})
+        self.assertEqual(table["fieldConfig"]["defaults"]["unit"], "none")
+        self.assertEqual(table["options"]["sortBy"], [{"displayName": "Last seen", "desc": True}])
+
+    def test_throttling_is_a_share_of_time(self):
+        for title, metric in sorted(THROTTLED.items()):
+            with self.subTest(panel=title):
+                p = panel(self.health, title)
+                self.assertEqual([t["expr"] for t in p["targets"]], ["rate(%s%s[5m])" % (metric, FLEET)])
+                defaults = p["fieldConfig"]["defaults"]
+                # From 0 to 100 %: without the bounds, a graph of zeros gets an axis up to 10000 %.
+                self.assertEqual((defaults["unit"], defaults["min"], defaults["max"]), ("percentunit", 0, 1))
+
+    def test_no_gpu_stat_shows_0_for_no_value(self):
+        # Without a GPU that sends data, the XID stat and Avg GPU Util have
+        # no value: they say so, and don't read 0.
+        for name in ("gpu-health.json", "ParallelCluster.json", "gpu-node-list.json"):
+            self.assertNotIn('"noValue": "0"', read(name), name)
+        no_value = {(name, title): panel(load(name), title)["fieldConfig"]["defaults"].get("noValue")
+                    for name, title in (("gpu-health.json", "Total GPUs"),
+                                        ("gpu-health.json", "GPUs with XID error (last 1h)"),
+                                        ("gpu-health.json", "GPUs with row-remap failure"),
+                                        ("ParallelCluster.json", "Total GPUs"),
+                                        ("ParallelCluster.json", "Avg GPU Util"))}
+        self.assertEqual(no_value, {("gpu-health.json", "Total GPUs"): None,
+                                    ("gpu-health.json", "GPUs with XID error (last 1h)"): "No GPUs",
+                                    ("gpu-health.json", "GPUs with row-remap failure"): None,
+                                    ("ParallelCluster.json", "Total GPUs"): None,
+                                    ("ParallelCluster.json", "Avg GPU Util"): "No GPUs"})
+
+    def test_the_promtool_cases_run_the_panels_queries(self):
+        with open(GPU_QUERIES) as f:
+            tested = set(re.findall(r"^      - expr: (.*)$", f.read(), re.M))
+        shown = set()
+        for expr in queries(self.health):
+            for fleet in ("Compute", "RES"):
+                shown.add(expr.replace("$fleet", fleet))
+        shown.update(queries(load("ParallelCluster.json")) + queries(load("gpu-node-list.json")))
+        for expr in sorted(tested):
+            with self.subTest(expr=expr):
+                self.assertIn(expr, shown)
+        for expr in [XID_STAT, XID_GRAPH] + XID_TABLE + sorted(CLUSTER_GPUS.values()):
+            with self.subTest(expr=expr):
+                self.assertIn(expr.replace("$fleet", "Compute"), tested)
 
 
 class StorageTest(unittest.TestCase):

@@ -66,11 +66,19 @@ services:
     # DCP profiling metrics (SM_ACTIVE / SM_OCCUPANCY / TENSOR / FP64 /
     # FP32 / FP16 / DRAM_ACTIVE) used by gpu-health.json and the
     # Compute Pipeline row on gpu.json.
+    # The container mounts the dcgm directory, not counters.csv alone: a
+    # mount of the file would keep the file that the container started
+    # with after the installer replaces it. The directory has a path of
+    # its own in the container, because a mount on /etc/dcgm-exporter
+    # would hide the files that the image keeps there. When a release
+    # changes this command or this mount, Compose recreates nvidia-dcgm at
+    # the installer's next run on the node, and dcgm-exporter then reads
+    # the new counters file.
     command:
       - "-f"
-      - "/etc/dcgm-exporter/counters.csv"
+      - "/etc/aws-parallelcluster-monitoring/dcgm/counters.csv"
     volumes:
-      - "__MONITORING_HOME__/dcgm/counters.csv:/etc/dcgm-exporter/counters.csv:ro"
+      - "__MONITORING_HOME__/dcgm:/etc/aws-parallelcluster-monitoring/dcgm:ro"
     deploy:
       resources:
         reservations:
