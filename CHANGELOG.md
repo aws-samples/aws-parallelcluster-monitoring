@@ -660,33 +660,39 @@ clusters and an EC2 instance that stood in for an Amazon RES desktop:
   c6i.xlarge head node, a queue with one static and one dynamic c6i.xlarge
   node, a queue with one dynamic g4dn.xlarge GPU node, an FSx for Lustre
   Persistent 2 file system of 2.4 TiB and an EFS file system: the head node
-  was created with v3.4.4 and upgraded in place, and the compute nodes
-  started with this release;
+  ran the release before this one and was upgraded in place, and the GPU
+  nodes started with this release;
 - ParallelCluster 3.16.3, Amazon Linux 2023, the Slurm exporter path,
   CloudWatch logs on, a `Name` key in the cluster's `Tags`, a c6i.large
   head node and a queue with one static and one dynamic c6i.large node:
-  created with this release from the README's quickstart;
+  created with this release from the README's quickstart. Before it, a
+  cluster of the same configuration, whose head node ran v3.4.4, was
+  upgraded in place and then deleted;
 - AWS PCS, Slurm 26.05, a t3.medium login node and a compute node group in
   two queues, with one static t3.medium node and one powered-down node, on
   Amazon Linux 2023, a static g4dn.xlarge GPU node on Ubuntu 24.04, and an
-  EFS file system: created with v3.4.4. The login node and the GPU node
-  were upgraded in place, and the CPU node stayed on v3.4.4.
+  EFS file system: the login node and the GPU node ran the release before
+  this one and were upgraded in place, and the CPU node stayed on v3.4.4.
 
-The validation ran in two rounds on these clusters. The first round ran
-every check, and six failed. What they found is corrected: in the queries
-of the Slurm stats on Cluster Summary and Slurm Detail and the description
-of their Slurm data stat, in the exporter's request for the size of an EFS
-file system, in three texts of the Storage dashboard, in the screenshot
-tool, and in the wording of these notes, of the README and of
-`docs/slurm-metrics.md`. The second round ran on the corrected release,
-which the two head nodes and the login node got with the upgrade command.
-It ran every check that the corrections touch, and again the render of
-every dashboard, the Verify commands and the checks of the earlier
-releases. A result marked "first round" below was not taken again: the
-corrections change none of the files, queries and texts that its check
-reads, and none of the files that a compute node runs. The entries below
-name the six failures of the first round, each with what the second round
-saw in its place.
+The validation ran in three rounds on these clusters. The results below are
+those of the third round, which ran every check again, because the base of
+this release had changed: it is built on v3.4.5, with that release's
+installer, images, Grafana settings and Prometheus configuration. In that
+round the base was v3.4.5 as it was one commit before its tag, a commit
+that only puts the version in place of a placeholder: below, "the release
+before this one" is that base, and "the tag v3.4.5" the published release.
+On AWS PCS the login node and the GPU node installed the tag too, and were
+upgraded from it once more. The first two rounds ran before this release
+had that base. The first found six failures and the second one. What they
+found is corrected: in the queries of the Slurm stats on Cluster Summary
+and Slurm Detail and the description of their Slurm data stat, in the
+exporter's request for the size of an EFS file system, in three texts of
+the Storage dashboard, in the screenshot tool, and in the wording of these
+notes, of the README and of `docs/slurm-metrics.md`. One of these
+corrections, a text of `docs/slurm-metrics.md`, failed again in the third
+round: see below. Each node that was upgraded had run an earlier build of
+this release, and was put on v3.4.4 or on the release before this one by
+that release's own installer.
 
 The test fixtures were Slurm jobs, a second partition over a queue's nodes,
 a maintenance reservation, node states set with `scontrol` while
@@ -697,381 +703,405 @@ job of Prometheus that was pointed for four minutes at a path that
 slurmctld doesn't serve, an fio job that read 100 MiB/s from the FSx for
 Lustre file system and 20 MiB/s from each cluster's EFS file system, files
 written to the EFS file systems, a CUDA program that caused one Xid 31
-error, and a test exporter on port 9400 of the RES stand-in that served one
-GPU utilization series. The commands of this section, those of the README's
-section What the stack costs in CloudWatch and those of the section
-Screenshots for the README of `test-clusters/README.md` ran as printed, by
-the default user of each node, and from a workstation for the AWS CLI
-commands and the screenshot tool, with the branch under test in place of
-vNEXT and the placeholders replaced. Every dashboard was rendered in
-headless Chrome through nginx, signed in as admin, over an SSM port
-forward. These checks passed:
-- **The upgrade from v3.4.4** (first round). The upgrade command took 11
-  seconds on the ParallelCluster head node and 20 seconds on the AWS PCS
-  login node. On both it recreated the cloudwatch-exporter container and no
-  other: the other five containers kept their IDs and start times,
-  Prometheus reloaded, and nginx answered every probe during the run with
-  200. Grafana listed the same dashboards before and after, 13 on
-  ParallelCluster and 12 on AWS PCS, each once, with the same uid, title
-  and address. The old addresses of the rebuilt dashboards opened them: the
-  four of ParallelCluster, and the three that AWS PCS has. The Verify
-  commands printed what Fixed describes, on v3.4.4 and after the upgrade.
-  22 seconds after the upgrade the second command still printed nothing and
-  the fourth `0`, as the Upgrade notes say for the first minute.
-- **The upgrade to the corrected release** (second round). The two head
-  nodes and the login node ran the release as it was in the first round. On
-  them the upgrade command ended with status 0 after 9, 12 and 16 seconds,
-  recreated and restarted no container, and Prometheus reloaded. nginx
-  answered every probe during the runs with 200. Compared by SHA-256, each
-  node then held the files of the corrected release. Such an upgrade keeps
-  the cloudwatch-exporter container, which reads its configuration when it
-  starts, so the README's `sudo docker restart cloudwatch-exporter`
-  followed on each node. Grafana listed the same 13 and 12 dashboards, each
-  once, with the uid, title and address of the first round. The Verify
-  commands printed what Fixed describes, with `4` in the fourth on the two
-  clusters with native Slurm metrics and `0` on the one with the Slurm
-  exporter. A later run of the upgrade on the AWS PCS login node again
-  recreated and restarted no container.
-- **GPU compute nodes** (first round). On the AWS PCS GPU node on v3.4.4,
-  drained first, the upgrade restarted Docker and recreated the nvidia-dcgm
-  container and no other. node-exporter kept its ID and started again by
-  itself, and a test container without a restart policy stopped and didn't
-  start again. The command for GPU compute nodes under Verify printed
-  `-f /etc/dcgm-exporter/counters.csv` before the upgrade and
-  `-f /etc/aws-parallelcluster-monitoring/dcgm/counters.csv` after it. On a
-  ParallelCluster GPU node that had started with this release, the upgrade
-  restarted Docker, both containers started again by themselves, and the
-  two Slurm jobs on the node kept running. In the second round a
-  ParallelCluster GPU node started with the corrected release, and the
-  command printed the new path there too.
-- **The fresh install** (first round). The cluster created from the
-  README's quickstart installed this release without an error, its six
-  containers ran, and the Verify commands printed what Fixed describes for
-  a head node with the Slurm exporter. The README's command for RES
-  desktops installed node_exporter on the stand-in, and both of the
-  stand-in's targets were up in the `res_instances` job of the first
-  cluster's head node.
-- **Storage** (first round). For the 37 minutes of the steady read, FSx
-  Throughput read 104.81 to 104.89 MB/s and FSx IOPS 99.95 to 100.03 read
-  operations a second, where fio read 100 MiB/s, which is 104.86 MB/s, in
-  100 operations a second. EFS Throughput read 20.98 MB/s on both
-  platforms, where fio read 20 MiB/s, which is 20.97 MB/s. Each one-minute
-  step of these read figures, 38 on ParallelCluster and 50 on AWS PCS,
-  equalled CloudWatch's Sum of its minute divided by 60. On the samples of
-  the EFS read, v3.4.4's query returned 0. Client connections read 3 for
-  each file system that three instances mounted, which is CloudWatch's Sum
-  of one minute. Free Capacity read 2.23 TiB, CloudWatch's Sum over both
+error, a test container without a restart policy, and a test exporter on
+port 9400 of the RES stand-in that served one GPU utilization series. The
+commands of this section, those of the README's section What the stack
+costs in CloudWatch and those of the section Screenshots for the README of
+`test-clusters/README.md` ran as printed, by the default user of each node,
+and from a workstation for the AWS CLI commands and the screenshot tool,
+with the branch under test in place of vNEXT and the placeholders replaced.
+Every dashboard was rendered in headless Chrome through nginx, signed in as
+admin, over an SSM port forward, on Grafana 13.3.3 and Prometheus v3.17.0.
+These checks passed:
+- **The upgrade from the release before this one.** The upgrade command
+  took 10.5 seconds on the ParallelCluster head node and 19 seconds on the
+  AWS PCS login node, and 18 seconds on that login node from the tag
+  v3.4.5. Each time it recreated the cloudwatch-exporter container and no
+  other: the other four containers kept their IDs and start times,
+  Prometheus reloaded, nginx answered every probe during the run with 200
+  and kept its certificate. Compared by SHA-256, each node then held the
+  files of this release. Grafana listed 13 dashboards on ParallelCluster
+  and 12 on AWS PCS, each once, with the uid, title and address that they
+  have on v3.4.4. The old addresses of the rebuilt dashboards opened them:
+  the four of ParallelCluster, and the three that AWS PCS has. Before the
+  upgrade the Verify commands printed what Fixed says of v3.4.4, on the
+  release before this one and, on AWS PCS, on the tag v3.4.5 too. After it
+  they printed what Fixed describes. The second and the third command still
+  printed nothing 6 and 10 seconds after the upgrade, and printed their
+  lines 90 and 95 seconds after it: the Upgrade notes give up to a minute.
+  A further run of the upgrade, on the new cluster and on the AWS PCS login
+  node, recreated and restarted no container.
+- **The upgrade from v3.4.4.** A ParallelCluster head node with the Slurm
+  exporter ran v3.4.4, with v3.4.4's IAM policy. The upgrade command took
+  43 seconds. It recreated every container once and removed the
+  Pushgateway, as v3.4.5's notes say of an upgrade from v3.4.4. The landing
+  page was away for at most 0.7 seconds and Grafana for at most 8.5. nginx
+  kept its certificate, the node then held the files of this release, and
+  the policy of v3.4.4 kept working. Before the upgrade the Verify commands
+  printed what Fixed says of v3.4.4.
+- **GPU compute nodes.** A ParallelCluster GPU node that started with this
+  release ran dcgm-exporter 4.10.0 with the new counters file. Put on the
+  release before this one, it served no XID count, and the command for GPU
+  compute nodes under Verify printed `-f /etc/dcgm-exporter/counters.csv`.
+  The upgrade then restarted Docker, which was down for 8 seconds, and
+  recreated the nvidia-dcgm container and no other. node-exporter kept its
+  ID and started again by itself, the command printed
+  `-f /etc/aws-parallelcluster-monitoring/dcgm/counters.csv`, and the Slurm
+  job on the node kept running. On the AWS PCS GPU node the upgrade took 18
+  seconds from the release before this one, with the node drained first,
+  and 9 seconds from the tag v3.4.5, each time with the same result. In the
+  first of the two, a test container without a restart policy stopped and
+  didn't start again.
+- **The fresh install.** The cluster created from the README's quickstart
+  installed this release without an error line. Its five containers ran,
+  each from an image named by its version and digest, and its head node and
+  its static compute node held the files of this release. The Verify
+  commands printed what Fixed describes for a head node with the Slurm
+  exporter. The README's command for RES desktops installed node_exporter
+  on the stand-in, and both of the stand-in's targets were up in the
+  `res_instances` job of the first cluster's head node.
+- **Storage.** During the steady read, FSx Throughput read 104.81 to 104.94
+  MB/s and FSx IOPS 99.95 to 100.08 read operations a second, where fio
+  read 100 MiB/s, which is 104.86 MB/s, in 100 operations a second. EFS
+  Throughput read 20.98 MB/s on both platforms, where fio read 20 MiB/s,
+  which is 20.97 MB/s. Each one-minute step of these read figures, 28 on
+  ParallelCluster and 40 on AWS PCS, equalled CloudWatch's Sum of its
+  minute divided by 60. On the samples of the EFS read on AWS PCS, v3.4.4's
+  query returned 0 at 53 of 56 steps. Client connections read 3 for each
+  file system that three instances mounted, which is CloudWatch's Sum of
+  one minute. Free Capacity read 2.23 TiB, CloudWatch's Sum over both
   storage targets, and `lfs df` printed the same available space to within
   4 MiB. The four utilization panels had data, each equal to CloudWatch's
   highest value among the file system's file servers or storage targets. A
   write to EFS that crossed two minutes showed in two one-minute steps on
-  ParallelCluster, and a write of 30 seconds in one step on AWS PCS, with 0
-  in the steps around them. On v3.4.4, the same AWS PCS login node had read
-  15 client connections for 3 clients, a Free Capacity of 1.12 TiB for the
-  file system with 2.23 TiB free, a 0 in two utilization stats whose
-  queries returned nothing, "No data" in the two utilization graphs, and
-  one write datapoint at six scrapes in a row. In the second round, under
-  the same load, the read series of FSx Throughput read 105 MB/s at every
-  reading of a poll of 200 seconds, Free Capacity read 2.23 TiB, and the
-  four utilization panels had data.
-- **The size of an EFS file system** (second round). In the first round
-  CloudWatch had the size of one of the Region's two EFS file systems every
-  20 minutes and of the other every 15. The exporter asked for the last 10
-  minutes, and Storage (total) and EFS Storage Bytes lacked the first file
-  system for 8 to 9 of every 20 minutes and the second for 3 to 4 of every
-  15. With the corrected request for 30 minutes, the series had a sample of
-  both file systems, in each of the three storage classes, at every scrape
-  after the exporter's restart: at 63 scrapes in 62 minutes on
-  ParallelCluster, and at 90 scrapes in 89 minutes on AWS PCS. On the first
-  cluster's head node before the restart, with the earlier request, it had
-  a sample at 20 of 36 scrapes for the first file system and at 27 of 36
-  for the second. The exporter sent 3 requests for the size of each file
-  system at a scrape, before and after. Files were written to both file
-  systems, and wherever the size changed the sample was CloudWatch's value.
-  A new size showed on the panels about 12 minutes after the minute of
-  CloudWatch's first datapoint with it, and the size on the panels was
-  about 12 to 30 minutes old, within the 10 to 40 minutes that the notes
-  give. Storage (total) listed both file systems on all three clusters.
+  ParallelCluster, and a write of 29 seconds in one step on AWS PCS, with 0
+  in the steps around them. On the release before this one, the same AWS
+  PCS login node had read 15 client connections for 3 clients, a Free
+  Capacity of 1.12 TiB for the file system with 2.23 TiB free, and a 0 in
+  two utilization stats whose queries returned nothing.
+- **The size of an EFS file system.** The series had a sample of both of
+  the Region's EFS file systems, in each of the three storage classes, at
+  every scrape after the upgrade: at 66 scrapes in 65 minutes on
+  ParallelCluster, and at 53 scrapes on AWS PCS. On the release before this
+  one, on AWS PCS, one file system had no sample at 4 of 14 scrapes and the
+  other at 8 of 14. The exporter sent 3 requests for the size of each file
+  system at a scrape. A new size showed on the panels about 12 minutes
+  after the minute of CloudWatch's first datapoint with it, and the size on
+  the panels was about 12 to 30 minutes old, within the 10 to 40 minutes
+  that the notes give. While a file was written to one file system, EFS
+  published two different sizes two minutes apart. Until the next
+  publication the exporter's sample was at times the average of the two, at
+  9 of 15 scrapes on the ParallelCluster head node and at 7 of 11 on the
+  AWS PCS login node, and from then on it was a datapoint's value again.
+  The request is for the Average over 5 minutes, as the two panels'
+  descriptions say. "The newest datapoint" of Fixed and "its newest size"
+  of the Upgrade notes are exact whenever the two datapoints of a
+  publication agree, as they did in every other publication.
 - **The CloudWatch exporter's requests.** The requests were counted with
   the README's command, twice, about 10 minutes apart, where Prometheus
-  scrapes the exporter once a minute. On v3.4.4, in the first round on both
-  platforms, the exporter sent 18 `ListMetrics` requests at each scrape,
-  and 7 `GetMetricStatistics` requests at a scrape for the FSx for Lustre
-  file system of 2.4 TiB. On the corrected release, in the second round, it
-  sent 17 `ListMetrics` requests between the two readings on each of the
-  three nodes, and 12 `GetMetricStatistics` requests at a scrape for that
-  file system: 5 more, for its metadata server, its object storage server
-  and its three storage targets. For the Region's two EFS file systems
-  together it sent 16 to 18 at a scrape, by the number of their byte
-  metrics that had traffic in the last three hours: 9 for one file system
-  at the most. The counter that Prometheus stored on the first cluster
-  showed the list requested every 11 minutes, with 17 requests each time:
-  the exporter keeps the list for 600 seconds and asks again at its next
-  scrape. The README's way to leave the utilization metrics out ran in the
-  second round on the cluster with the Slurm exporter and on AWS PCS. After
-  the change and the restart, the exporter served no utilization series,
-  and on ParallelCluster it sent 7 requests at a scrape for the FSx for
-  Lustre file system, where it had sent 12. The two utilization stats read
-  "No data" from Prometheus's next scrape of the exporter, 39 to 44 seconds
-  after the restart on ParallelCluster and 52 seconds after it on AWS PCS.
-  The two utilization graphs kept the earlier samples of their time range,
-  and read "No data" at a time range that started after the restart. The
-  other panels kept their data. The upgrade then put the release's file
-  back and didn't restart the exporter, and a second restart brought the
-  series back. In the first round the README had said that all four panels
-  then read "No data".
-- **Cluster Logs** (first round). On the new cluster the dashboard opened
-  on the last hour and without refresh, with a text filter and no log-group
-  picker. At 1920 x 1080 it started four queries when it loaded, one for
-  each panel in view, each over one hour, and none in the next 10 minutes,
-  with its tab visible, then hidden, then in front again. The README's two
-  `aws logs` commands listed those four queries and no other, and each
-  query had scanned the same 6,400 records and 981,613 bytes.
-- **CPUs, each node once.** In the first round, with a node in two
-  partitions and native metrics on ParallelCluster, `sinfo -h -o %C`
-  printed `3/9/0/12` and CPUs Allocated read 3, where the partitions add up
-  to 5. With the Slurm exporter it printed `2/2/0/4`, and CPUs Allocated
-  read 2 and CPUs Idle 2. In the second round on AWS PCS, with the compute
-  node group in two queues, it printed `1/3/0/4` and CPUs Allocated read 1,
-  where v3.4.4 had read 2 on the same cluster. In the second round with the
-  Slurm exporter, a down node and a drained node read CPUs Allocated 0 and
-  CPUs Idle 0, where `sinfo` printed `0/0/4/4`. With a draining node that
-  ran a 1-CPU job and a powered-down node, where `sinfo` printed `1/2/1/4`,
-  CPUs Allocated read 2 and CPUs Idle 0: the free CPU of the draining node
-  counted as allocated, as Fixed says, and `sinfo`'s 2 idle CPUs were the
-  powered-down node's.
-- **Node states** (second round). The powered-down dynamic node counted
-  under Powered down and not under Nodes Idle, on all three clusters, and
-  CPUs Idle was `sinfo`'s idle figure less that node's CPUs: 7 of 11 on
-  ParallelCluster with native metrics, 2 of 4 with the Slurm exporter, and
-  2 of 3 on AWS PCS. With a maintenance reservation on a node,
-  Reserved/other read 1 and the five figures added up to Total Nodes, on
-  all three clusters. On ParallelCluster with native metrics and on AWS
-  PCS, the Partitions table of Slurm Detail counted that node under
-  Reserved/other. On AWS PCS a drained node counted under Nodes Down/Drain,
-  on Cluster Summary and in Partitions. With the Slurm exporter, a down
-  node and a drained node read Nodes Down/Drain 2 of Total Nodes 2.
-- **Compute Node List.** In the first round a node with four running jobs
-  of one user had one row, with Jobs 4 and Users 1, and Jobs on compute
-  nodes had four rows, as many as the lines that the Check's command
-  printed. With the snapshot's timer stopped and the jobs cancelled, more
-  than three minutes later the Jobs and Users columns were empty and the
-  job table read "No running jobs, or the job list is more than 150 s old",
-  on all three clusters. On AWS PCS, with the timer started again, both
-  showed the job that still ran. In the second round on AWS PCS, a node
+  scrapes the exporter once a minute. On the release before this one, on
+  AWS PCS, the exporter sent 18 `ListMetrics` requests at each scrape, and
+  7 `GetMetricStatistics` requests at a scrape for the FSx for Lustre file
+  system of 2.4 TiB. On this release it sent 17 `ListMetrics` requests
+  between the two readings on each of the three nodes, and 12
+  `GetMetricStatistics` requests at a scrape for that file system: 5 more,
+  for its metadata server, its object storage server and its three storage
+  targets. For an EFS file system with read, write and metadata traffic it
+  sent 9 at a scrape, 3 of them for its size. The counter that Prometheus
+  stored showed the list requested every 11 minutes on all three nodes,
+  with 17 requests each time, which is 1.55 requests a minute: the exporter
+  keeps the list for 600 seconds and asks again at its next scrape. The
+  README's example then comes to about 974,000 requests in 30 days. The
+  README's way to leave the utilization metrics out ran on the new cluster
+  and on AWS PCS. After the change and the restart, the exporter served no
+  utilization series, and on ParallelCluster it sent 7 requests at a scrape
+  for the FSx for Lustre file system, where it had sent 12. The two
+  utilization stats read "No data" from Prometheus's next scrape of the
+  exporter, 24 to 29 seconds after the restart on ParallelCluster and 4
+  seconds after it on AWS PCS. The two utilization graphs kept the earlier
+  samples of their time range, and read "No data" at a time range that
+  started after the restart. The other panels kept their data. The upgrade
+  then put the release's file back and didn't restart the exporter, and a
+  second restart brought the series back.
+- **Cluster Logs.** On the new cluster, whose head node has the IAM policy
+  of v3.4.5, the dashboard opened on the last hour and without refresh,
+  with a text filter and no log-group picker. At 1920 x 1080 it started
+  four queries when it loaded, one for each panel in view, each over one
+  hour, and none in the next 10 minutes, with its tab visible, then hidden,
+  then in front again. The README's two `aws logs` commands listed those
+  four queries and no other, and each query had scanned the same 8,505
+  records and 2,003,811 bytes.
+- **CPUs, each node once.** With a node in two partitions and native
+  metrics on ParallelCluster, `sinfo -h -o %C` printed `3/9/0/12` and CPUs
+  Allocated read 3, where the partitions add up to 5. With the Slurm
+  exporter it printed `2/2/0/4`, and CPUs Allocated read 2, where the
+  partitions add up to 4. On AWS PCS, with the compute node group in two
+  queues, it printed `1/3/0/4` and CPUs Allocated read 1, where the release
+  before this one had read 2 on the same node. With the Slurm exporter, a
+  down node and a drained node read CPUs Allocated 0 and CPUs Idle 0, where
+  `sinfo` printed `0/0/4/4`. With a draining node that ran a 1-CPU job and
+  a powered-down node, where `sinfo` printed `1/2/1/4`, CPUs Allocated read
+  2 and CPUs Idle 0: the free CPU of the draining node counted as
+  allocated, as Fixed says, and `sinfo`'s 2 idle CPUs were the powered-down
+  node's.
+- **Node states.** The powered-down dynamic node counted under Powered down
+  and not under Nodes Idle, on all three clusters, and CPUs Idle was
+  `sinfo`'s idle figure less that node's CPUs: 7 of 11 on ParallelCluster
+  with native metrics, 2 of 4 with the Slurm exporter, and 2 of 3 on AWS
+  PCS. With a maintenance reservation on a node, Reserved/other read 1 and
+  the five figures added up to Total Nodes, on all three clusters. On
+  ParallelCluster with native metrics and on AWS PCS, the Partitions table
+  of Slurm Detail counted that node under Reserved/other. On AWS PCS a
+  drained node counted under Nodes Down/Drain. With the Slurm exporter, a
+  down node and a drained node read Nodes Down/Drain 2 of Total Nodes 2.
+- **Compute Node List.** A node with four running jobs of one user had one
+  row, with Jobs 4 and Users 1, and Jobs on compute nodes had four rows, as
+  many as the lines that the Check's command printed. On AWS PCS, a node
   with two jobs and a node with one job had one row each, with Jobs 2 and
-  Jobs 1, and the job table had three rows. The Check ran as it is worded
-  now. `sinfo -N` printed Slurm's node names in its first column, and
-  `squeue -h -t RUNNING -w` with such a name printed 2 lines for a
-  ParallelCluster node whose Jobs column read 2, and 1 line for an AWS PCS
-  node whose Jobs column read 1. The table's Node Name was the same name on
-  ParallelCluster and the operating system's host name on AWS PCS, as the
-  Check says. In the first round the Check didn't say which name the
-  command takes, and with the table's name of an AWS PCS node the command
-  printed `squeue: error: Invalid node name`.
-- **A Slurm source down** (second round). During each outage the queries of
-  the Slurm stats were read every 5 seconds on the node, and both
-  dashboards were opened through nginx. On ParallelCluster with native
-  metrics, slurmctld was stopped for 4 minutes with 3 running and 2 pending
-  jobs. The four scheduler stats read "No data" from 10 seconds after the
-  stop and the job stats from 35 seconds, each from the first failed scrape
-  of its own endpoint. The node and CPU stats kept their figures until 105
-  seconds after the stop, and from 110 seconds every Slurm stat read "No
-  data". After the start, the scheduler stats were back after 10 seconds,
-  the node and CPU stats after 20, and the job stats after 35, with "No
-  data" until then. No stat read 0 where Slurm had a figure, and Jobs Over
-  Time had a gap and no dip. The backfill count started again at 0 with
-  slurmctld, as its description says. In the first round Jobs Running and
-  Jobs Pending had read 0 under a Slurm data that read Current, from 45 to
-  106 seconds after the stop and once more after the start. On AWS PCS, the
-  controller was unreachable from the login node for 4 minutes 33 seconds,
-  with 3 running jobs and 1 pending. The job stats read "No data" from 7
-  seconds after the cut, at the first failed scrape of the jobs endpoint,
-  and the scheduler stats from 42 seconds. Slurm data read Current, and the
-  node and CPU stats kept their figures, until 2 minutes 41 seconds after
-  the cut. Then Slurm data read Missing and every Slurm stat "No data", the
-  two stats over 24 hours kept their value, and the empty pending-reason
-  panel read its new text. In the 112 readings of the 20 stats' queries,
-  each stat had its figure or no result. After the cut ended, the scheduler
-  stats were back after 9 seconds, the job stats after 34, and Slurm data
-  with the node and CPU stats after 38. With the Slurm exporter stopped for
-  150 seconds, with 2 running, 1 suspended and 2 pending jobs, the node,
-  job and scheduler stats read "No data" from 55 seconds after the stop, at
-  Prometheus's next scrape of the exporter. CPUs Allocated and CPUs Idle
-  followed 25 seconds later, when Slurm data read Missing. With slurmctld
-  stopped for 200 seconds and the exporter running, the same stats read "No
-  data" from 55 seconds after the stop, and the CPU stats and Missing
-  followed 15 seconds later. After each start the node, job and scheduler
-  figures were back after 25 seconds, and the CPU stats and Current after
-  50. On the first cluster, the scrape job of slurmctld's jobs endpoint
-  failed alone for 4 minutes. The eight job stats kept their last figures
-  for 2 minutes, which the fixture's reload of Prometheus causes, and then
-  read "No data" until the endpoint answered again. None read 0 in place of
-  a figure, Slurm data read Current throughout, and the node, CPU and
-  scheduler stats kept live figures.
-- **Jobs with the Slurm exporter** (second round). With 2 running, 1
-  suspended and 2 pending jobs, Jobs Running read 2 and Jobs Pending 2 on
-  Cluster Summary, and Total Running Now 2, Total Pending Now 2 and
-  Suspended 1 on Slurm Detail, as `squeue` counted them. Without a job,
-  Jobs Running and Jobs Pending read 0.
-- **Slurm Detail** (second round). On all three clusters it had no row
-  License Usage and no panel Slurm Licenses, and the table Account Usage
-  had no limit column. Backfill Cycles per Minute carried no info badge,
-  where it had carried Grafana's on v3.4.4 in the first round. The Check of
-  the backfill stat ran as it is worded now. While backfill cycles ran,
-  "Backfill cycles (since sdiag's reset)" equalled `Total cycles` in 4 of
-  12 readings on ParallelCluster and in 7 of 12 on AWS PCS, and was one
-  cycle behind in the others: the scrape that it showed was up to a minute
-  old. Once the cycles had stopped it equalled `Total cycles` in every
-  reading: in 16 on ParallelCluster, from 34 seconds after the last cycle,
-  and in 10 on AWS PCS, from 67 seconds after it. In the first round the
-  Check said that the stat equals `Total cycles`, without the scrape's
-  delay.
-- **XID errors** (first round). A healthy GPU on this release served
-  `DCGM_EXP_XID_ERRORS_COUNT` with the value 0, on both platforms, and the
-  stat read 0. While the AWS PCS GPU node was still on v3.4.4 and the login
-  node upgraded, the stat read "Not all GPUs report". On ParallelCluster
-  the test program caused one Xid 31: 91 seconds after the kernel logged
-  it, the stat read 1, the graph had a line for the GPU and the code, and
-  the table gave the time first seen as 6 seconds after the kernel's line.
-  68 minutes after the error the stat read 0 and the table "No XID error in
-  the last hour", where v3.4.4's query still returned 1. In the second
-  round the GPU node that started with the corrected release served the
-  count with the value 0, and the stat read 0.
-- **The GPUs of RES desktops** (first round). With the stand-in's GPU
-  series scraped, Total GPUs read 1 and Avg GPU Util the figure of the
-  compute GPU, GPU Node List listed no RES host, and GPU Health counted the
-  compute GPU with Fleet set to Compute and the stand-in's with Fleet set
-  to RES. On RES Node List, a click on the stand-in's GPU % offered View
-  GPU node details, which opened the stand-in on GPU Node Details with
-  Fleet set to RES. A bookmark of that page without `var-fleet` showed no
-  data, as the Upgrade notes say. In the second round, with the stand-in
-  still scraped, Total GPUs read 1 and GPU Node List listed the compute
-  node only.
-- **A replaced GPU node** (first round). The dynamic GPU node powered down
-  and came back as a new instance, whose ID sorts after the old one's. GPU
-  Node List's row linked to the new instance. GPU Node Details, opened from
-  that row, sent 176 queries, which all named the new instance, at the
-  default time range and at one hour. A bookmark without an instance ID
-  opened the new instance too.
-- **Every panel** (second round). On the corrected release every panel of
-  every dashboard was on its page and none had an error badge: 255 panels
-  on 14 pages of each ParallelCluster cluster, and 284 on 15 pages of AWS
-  PCS. No stat or graph lacked a unit, where the same render of v3.4.4 in
-  the first round found 100 without one on ParallelCluster and 96 on AWS
-  PCS. On the first cluster 226 panels showed data, 2 were text panels, 23
+  Jobs 1, and the job table had three rows. With the snapshot's timer
+  stopped and the jobs cancelled, more than three minutes later the Jobs
+  and Users columns were empty and the job table read "No running jobs, or
+  the job list is more than 150 s old", on all three clusters. On AWS PCS,
+  with the timer started again, both showed the job that then ran.
+  `sinfo -N` printed Slurm's node names in its first column, and
+  `squeue -h -t RUNNING -w` with such a name printed 4 and 2 lines for the
+  two ParallelCluster nodes whose Jobs column read 4 and 2, and 1 line for
+  an AWS PCS node whose Jobs column read 1. The table's Node Name was the
+  same name on ParallelCluster and the operating system's host name on AWS
+  PCS, as the Check says.
+- **A Slurm source down.** During each outage the queries of the Slurm
+  stats were read every 5 seconds on the node, and both dashboards were
+  opened through nginx. On ParallelCluster with native metrics, slurmctld
+  was stopped for 4 minutes with 4 running and 2 pending jobs. The four
+  scheduler stats read "No data" from 25 seconds after the stop and the job
+  stats from 50 seconds, each from the first failed scrape of its own
+  endpoint. The node and CPU stats kept their figures, and Slurm data read
+  Current, until 120 seconds after the stop. From 125 seconds every Slurm
+  stat read "No data" and Slurm data read Missing. After the start, the
+  scheduler stats were back after 25 seconds, the node and CPU stats and
+  Current after 35, and the job stats after 50, with "No data" until then.
+  No stat read 0 where Slurm had a figure, and Jobs Over Time had a gap and
+  no dip. The backfill count started again at 0 with slurmctld, as its
+  description says. On AWS PCS, the controller was unreachable from the
+  login node for 4 minutes 33 seconds, with 3 running jobs and 1 pending.
+  The job stats read "No data" from 8 seconds after the cut, at the first
+  failed scrape of the jobs endpoint, and the scheduler stats from 43
+  seconds. Slurm data read Current, and the node and CPU stats kept their
+  figures, until 2 minutes 12 seconds after the cut. Then Slurm data read
+  Missing and every Slurm stat "No data", in the same reading, and the two
+  stats over 24 hours kept their value. In the 106 readings of the 20
+  stats' queries, each stat had its figure or no result. After the cut
+  ended, Slurm data, the node and CPU stats and the scheduler stats were
+  back within 12 seconds, and the job stats after 35. Before the snapshot's
+  node data ended, three tables of Slurm Detail showed their row with the
+  memory, which the snapshot supplies, and with empty cells for the CPUs
+  and the jobs, and no cell read 0. With the Slurm exporter stopped for 150
+  seconds, with 2 running, 1 suspended and 2 pending jobs, every Slurm stat
+  read "No data" and Slurm data read Missing from 30 seconds after the
+  stop, at Prometheus's next scrape of the exporter, within the same 5
+  seconds. After the start all were back after 60 seconds, together. With
+  slurmctld stopped for 200 seconds and the exporter running, the node, job
+  and scheduler stats read "No data" from 25 seconds after the stop, and
+  the CPU stats and Missing followed 20 seconds later. After that start the
+  node, job and scheduler figures were back after 5 seconds, and the CPU
+  stats and Current after 25. On the first cluster, the scrape job of
+  slurmctld's jobs endpoint failed alone for 4 minutes. The eight job stats
+  kept their last figures for 75 seconds, which the fixture's reload of
+  Prometheus causes, and then read "No data" until the endpoint answered
+  again. None read 0 in place of a figure, Slurm data read Current
+  throughout, and the node, CPU and scheduler stats kept live figures. The
+  statements of Fixed and of the Upgrade notes about a Slurm source that is
+  down held against these readings, and so did the description of the Slurm
+  data stat on both dashboards.
+- **Jobs with the Slurm exporter.** With 2 running, 1 suspended and 2
+  pending jobs, Jobs Running read 2 and Jobs Pending 2 on Cluster Summary,
+  and Total Running Now 2, Total Pending Now 2 and Suspended 1 on Slurm
+  Detail, as `squeue` counted them. Without a job, Jobs Running and Jobs
+  Pending read 0.
+- **Slurm Detail.** On all three clusters it had no row License Usage and
+  no panel Slurm Licenses, and the table Account Usage had no limit column.
+  Backfill Cycles per Minute carried no info badge. While backfill cycles
+  ran, "Backfill cycles (since sdiag's reset)" equalled `Total cycles` in 6
+  of 12 readings on ParallelCluster and in 3 of 12 on AWS PCS, and was one
+  or two cycles behind in the others: the scrape that it showed was up to a
+  minute old. Once the cycles had stopped it equalled `Total cycles` in
+  every reading: in 16 on ParallelCluster, from 72 seconds after the last
+  cycle, and in 10 on AWS PCS, from 201 seconds after it.
+- **XID errors.** A healthy GPU on this release, with dcgm-exporter 4.10.0,
+  served `DCGM_EXP_XID_ERRORS_COUNT` with the value 0, on both platforms,
+  and the stat read 0. While the AWS PCS GPU node was still on the release
+  before this one and the login node upgraded, the stat read "Not all GPUs
+  report". On ParallelCluster the test program caused one Xid 31: 104
+  seconds after the kernel logged it, the stat read 1, the graph had a line
+  for the GPU and the code, and the table gave the time first seen as 3
+  seconds after the kernel's line. 68 minutes after the error the stat read
+  0 and the table "No XID error in the last hour", where v3.4.4's query
+  still returned 1.
+- **The GPUs of RES desktops.** With the stand-in's GPU series scraped,
+  Total GPUs read 1 and Avg GPU Util the figure of the compute GPU, GPU
+  Node List listed no RES host, and GPU Health counted the compute GPU with
+  Fleet set to Compute and the stand-in's with Fleet set to RES. On RES
+  Node List, a click on the stand-in's GPU % offered View GPU node details,
+  which opened the stand-in on GPU Node Details with Fleet set to RES, in 9
+  of 10 loads of that address. In the first of the ten, the first page
+  after a sign-in, every panel carried an error badge and the page sent no
+  query, while nginx answered each of its requests with 200. The cause was
+  not found. No other of this round's 91 renders, and none of its 424 loads
+  of Cluster Summary and Slurm Detail during the outages, showed it. A
+  bookmark of that page without `var-fleet` showed no data, as the Upgrade
+  notes say.
+- **A replaced GPU node.** The dynamic GPU node powered down and came back
+  as a new instance, whose ID sorts after the old one's. GPU Node List's
+  row linked to the new instance. GPU Node Details, opened from that row,
+  sent 176 queries that named the new instance and none that named the old
+  one, at the default time range and at one hour. A bookmark without an
+  instance ID opened the new instance too.
+- **Every panel.** Every panel of every dashboard was on its page and none
+  had an error badge: 255 panels on 14 pages of each ParallelCluster
+  cluster, and 311 on 16 pages of AWS PCS. No stat or graph lacked a unit.
+  On the first cluster 228 panels showed data, 2 were text panels, 21
   showed a text that says why they have no data, such as "No swap" or "No
   EFA data", and 4 read "No data": three NVLink panels of GPU Health, whose
   descriptions say why, and one panel of Cluster Logs whose query matched
   no record of the last hour. On AWS PCS 227 showed data and 2 were text
-  panels. The 55 others were the RES dashboards, without a RES desktop, and
-  the swap, EFA, NVLink and XID panels, which say why. On the cluster with
-  the Slurm exporter 156 showed data, 2 were text panels, 33 showed a text
-  of their own and 64 read "No data": 54 on the GPU and RES dashboards,
-  without a GPU node and without RES discovery, 8 on Compute Node Details,
-  which had opened on the dynamic node that had powered down, and showed
-  data once the running node was chosen, one panel of Cluster Logs and the
-  table of RES Node List.
+  panels. The 82 others were the RES dashboards, without a RES desktop, and
+  the swap, EFA, NVLink and XID panels, which say why. On the new cluster
+  157 showed data, 2 were text panels, 33 showed a text of their own and 63
+  read "No data": 54 on the GPU and RES dashboards, without a GPU node and
+  without RES discovery, 8 on Compute Node Details, which had opened on the
+  dynamic node that had powered down, and showed data once the running node
+  was chosen, and the table of RES Node List.
 - **The rebuilt dashboards.** The 108 panels of the four old dashboards map
-  to the rebuilt ones in 136 pairs of an old and a new panel. In the second
-  round's render of the first cluster, the new panel of each pair was on
-  its page, 115 times with data and 21 times with a text of its own, and
-  every unit showed. In the first round the pages sent no `irate` query:
-  the EFA and NVLink error rates were taken over 5 minutes, and the CPU,
-  disk and network rates over Grafana's rate interval. On AWS PCS, in the
-  first round, the overview of Compute Node Details equalled the operating
-  system's figures on three nodes: the CPUs as `nproc` prints them, the
-  memory as `MemTotal`, the root disk in use as `df`, and "No swap". GPU
-  Node Details read 40.7 W and clocks of 1.59 GHz and 5 GHz, where
-  `nvidia-smi` printed 40.84 W, 1590 MHz and 5000 MHz.
-- **The screenshots** (second round). The two blocks of Screenshots for the
-  README ran as printed, from a checkout of the corrected release, with
-  puppeteer-core 25 and Chrome 159, against the first cluster with jobs on
-  its CPU node and its GPU node, pending jobs and the storage load on. Both
-  ended with status 0, and the script wrote seven files. Each image was
-  looked at. Each shows its page with its panels: Cluster Summary its 22
-  panels, Compute Node List both tables, Compute Node Details every row,
-  GPU Node List its node and Cluster Costs every row. None shows an
-  instance ID, an address, an account number or a file system ID: instance
-  IDs show as the script's placeholders. The files hold image data only.
-  They are the images of `docs/screenshots/`. In the first round the script
-  ended with status 0 and wrote five of the seven images without panel
-  content.
-- **The `Name` tag** (first round). On the new cluster, whose `Tags` have a
-  `Name` key, the head node's `Name` tag held that key's value, its targets
-  had `instance_name="HeadNode"`, and no series carried the tag's value.
-  The Status of Cluster Costs read OK, and HeadNode Details showed data in
-  21 panels and "No swap" in the last. In the second round the Status read
-  OK and HeadNode Details showed data in 21 panels again.
-- **Login Node List** (first round). On AWS PCS its table was "Login node
-  that runs the monitoring stack", with the login node's row, and the row's
-  link opened Compute Node Details for the login node.
-- **Upgrade notes.** In the first round, Idle CPU-hours (last 24h) started
-  again at the upgrade, GPU Node Details had the tag `dcgm`,
-  `aws_efs_client_connections_sum` was the count of one minute, and
+  to the rebuilt ones in 136 pairs of an old and a new panel. In the render
+  of the first cluster, the new panel of each pair was on its page, 115
+  times with data and 21 times with a text of its own, and every unit
+  showed. The pages sent no `irate` query: the EFA and NVLink error rates
+  were taken over 5 minutes, and the CPU, disk and network rates over
+  Grafana's rate interval. On AWS PCS, the overview of Compute Node Details
+  equalled the operating system's figures on three nodes: the CPUs as
+  `nproc` prints them, the memory as `MemTotal`, the root disk in use as
+  `df`, the time since boot as `uptime -s`, and "No swap". GPU Node Details
+  read 40.8 W and clocks of 1.59 GHz and 5 GHz, where `nvidia-smi` printed
+  40.93 W, 1590 MHz and 5000 MHz.
+- **The screenshots.** The two blocks of Screenshots for the README ran as
+  printed, from a copy of this release's files, with puppeteer-core 25 and
+  Chrome 159, against the first cluster. For the hour before, that cluster
+  had held one state: two jobs on its CPU node, two on its GPU node, two
+  pending jobs and the storage load on. Both blocks ended with status 0,
+  and the script wrote seven files. Each image was looked at. Each shows
+  its page with its panels: Cluster Summary its 22 panels, Compute Node
+  List both tables, Compute Node Details every row, GPU Node List its node
+  and Cluster Costs every row. The figures of Cluster Summary are those
+  that `squeue` and `sinfo` gave at the shots. None shows an instance ID,
+  an address, an account number or a file system ID: instance IDs show as
+  the script's placeholders. The files hold image data only. They are the
+  images of `docs/screenshots/`.
+- **The `Name` tag.** On the new cluster, whose `Tags` have a `Name` key,
+  the head node's `Name` tag held that key's value, its target had
+  `instance_name="HeadNode"`, and no series carried the tag's value. The
+  rules that the Slurm snapshot and the cost collector feed had series, the
+  Status of Cluster Costs read OK, and HeadNode Details showed data in 21
+  panels and "No swap" in the last. On the cluster with such a key that ran
+  v3.4.4, the head node's target carried the tag's value and the snapshot's
+  rule had no series. After its upgrade the target had
+  `instance_name="HeadNode"` and the Status read OK. That upgrade recreates
+  Prometheus, so for five minutes after it HeadNode Details showed the head
+  node's series under both names: two values in several stats, 4 CPUs for a
+  node with 2, and an error badge on Load per CPU. Six minutes after the
+  upgrade it showed one value in each stat.
+- **Login Node List.** On AWS PCS its table was "Login node that runs the
+  monitoring stack", with the login node's row, and the row's link opened
+  Compute Node Details for the login node.
+- **Upgrade notes.** After the upgrade from the release before this one,
+  CPUs Allocated and CPUs Idle had no result for 28 seconds. The rule
+  behind Idle CPU-hours (last 24h) had no sample from before the upgrade,
+  and neither had the CPU Allocation graph of Cluster Summary, which reads
+  the same rule. GPU Node Details had the tag `dcgm`,
+  `aws_efs_client_connections_sum` was the count of one minute,
   `aws_fsx_free_data_storage_capacity_sum` held the free space of the file
-  system. In the second round, `aws_efs_storage_bytes_average` had the
-  storage classes Total, Standard and IA and a sample at every scrape, and
-  the statements of Fixed and of these notes about a Slurm source that is
-  down held against the readings above.
-- **No regression** (second round). v3.4.4's Verify commands printed
+  system, and the exporter no longer served
+  `aws_fsx_free_data_storage_capacity_average` and
+  `aws_efs_total_iobytes_sum`. `aws_efs_storage_bytes_average` had the
+  storage classes Total, Standard and IA and a sample at every scrape.
+- **No regression.** v3.4.4's Verify commands printed
   `nginx version: nginx/1.30.9`, `10` on the cluster with RES discovery on
   and `5` on the two others, one line for each port with 127.0.0.1 and none
-  with `localhost`, and `600`. v3.4.2's Verify commands printed what
-  v3.4.2's notes describe. The fifth printed, for Prometheus and Grafana,
-  the start times of the morning, from before any upgrade, and for
-  cloudwatch-exporter the time of its last restart. v3.4.3's Check commands
-  printed what v3.4.3's notes describe. The landing page answered 200,
-  `http://` redirected to `https://`, Grafana's health and login pages
-  answered 200, `/prometheus/` and `/pushgateway/` answered 200 on the node
-  and through SSM port forwarding and 403 through the node's private IP,
-  and `/slurmexporter/` answered nginx's 404. On the AWS PCS login node,
-  the credentials files had their owner, group and modes, Grafana listened
-  on its Unix socket only, and the listening addresses and ports were those
-  of v3.4.4.
+  with `localhost`, and `600`. They listed no port 9091, because the
+  Pushgateway is off since v3.4.5, as its notes say of this command.
+  v3.4.2's Verify commands printed what v3.4.2's notes describe. The fifth
+  printed the start times, which show what this release's upgrade
+  recreated: Prometheus and Grafana had started with the upgrade to the
+  release before this one, or with the install, and cloudwatch-exporter
+  with this release's upgrade, or with its last restart. v3.4.3's Check
+  commands printed what v3.4.3's notes describe. The landing page answered
+  200, `http://` redirected to `https://`, Grafana's health and login pages
+  answered 200, `/prometheus/` answered 200 on the node and through SSM
+  port forwarding and 403 through the node's private IP, `/slurmexporter/`
+  answered nginx's 404, and `/pushgateway/` answered 404 from every client,
+  as v3.4.5's notes say. On the AWS PCS login node, the credentials
+  directory and its file had their owner, group and modes, Grafana listened
+  on its Unix socket only, and the listening addresses were those of the
+  second round, without port 9091, which is closed since v3.4.5.
 
-One check of the second round failed, and what it found is not fixed:
-- **When Slurm data switches.** `docs/slurm-metrics.md` says of AWS PCS and
-  of ParallelCluster with native metrics that, once the snapshot's node
-  data ends, every Slurm stat reads "No data" and Slurm data reads Missing.
-  The stat's description on both dashboards says of Missing that the Slurm
-  panels read "No data". On ParallelCluster with native metrics every Slurm
-  stat read "No data" from 110 seconds after slurmctld stopped, and Slurm
-  data read Current until 135 seconds and Missing from 140: for about 30
-  seconds a green Current stood above stats that all read "No data". The
-  rule behind Slurm data stays present while the last scrape of any of
-  slurmctld's endpoints answered, and one of them is scraped every 2
-  minutes, so this can last up to about a minute. On AWS PCS the two
-  switched at the same reading. After a source came back, Slurm data read
-  Missing while stats already showed their figures: for 25 seconds with the
-  Slurm exporter, for 10 seconds with native metrics on ParallelCluster,
-  and for about 30 seconds on AWS PCS. No stat showed a figure that Slurm
-  didn't have, and the end states were right. The entry under Fixed and the
-  Upgrade notes don't say that the two switch together, and held.
+One check failed. What it found is corrected in this release, after the
+validation, and the corrected text was not checked live:
+- **When Slurm data switches.** For AWS PCS and ParallelCluster with native
+  metrics, `docs/slurm-metrics.md` said that Slurm data switches after the
+  stats, not with them, and that it reads Missing at the next evaluation of
+  the rules after the last of slurmctld's endpoints failed its scrape. In
+  the third round, on ParallelCluster, the last endpoint failed its scrape
+  about 75 seconds after slurmctld stopped. At the next evaluation of the
+  rules Slurm data still read Current, because the snapshot's node data was
+  still fresh. It read Missing from the evaluation after that, the one at
+  which the node and CPU stats lost their figures: with them, not after
+  them. In the second round it had read Missing 30 seconds after them,
+  because one endpoint had still answered its last scrape when the
+  snapshot's node data ended. The two sentences now give both cases. No
+  figure was wrong in either round. In the third round the description of
+  the stat on both dashboards held, and so did every bound of that section:
+  "No data" in the job and scheduler stats within about a minute, the node
+  and CPU figures and Current for up to about 3 minutes, Missing at most
+  about a minute after every stat read "No data", and Current at most 30
+  seconds after the first stat was back.
+
+After the validation this release changed in texts only. It took the tag
+v3.4.5 as its base, which differs from the validated base in the version
+that seven files name. These notes, the README, `docs/slurm-metrics.md` and
+a comment of a test file name v3.4.5 where they mean the release before
+this one. The two sentences above were corrected, and this subsection and
+the images of `docs/screenshots/` were added. No file that a service of the
+stack reads changed.
 
 Not validated live: EFA hardware, so the EFA panels showed their own text
 and their 5-minute windows were seen only in the queries; NVLink, and nodes
 with several GPUs; a real Amazon RES environment and a RES desktop with a
 GPU, for which an instance with RES's tags and a test exporter stood in,
 and so the link from RES Node List to GPU Node Details on a real desktop; a
-replaced RES desktop on RES Node Details; on AWS PCS, a fresh install of
-this release, Amazon RES discovery, an XID error, a replaced GPU node, a
-stop of slurmctld itself, which AWS PCS runs, the jobs endpoint failing
-alone for minutes, and an FSx for Lustre file system of the cluster's own,
-for which the Region's other one stood in; on the corrected release, the
-upgrade from v3.4.4, the fresh install and the upgrade of a GPU compute
-node, which ran in the first round and whose installer and Compose files
-the corrections don't change; the corrected release on the AWS PCS compute
-nodes; the scheduler endpoint failing alone for longer than 25 seconds, and
-a Slurm snapshot that is stale while slurmctld answers; FSx for Lustre file
-systems larger than 2.4 TiB; a node in the state `down` with native Slurm
-metrics; several AWS PCS login nodes; Slurm 25.11 on AWS PCS; Slurm
-accounting; a cluster with CloudWatch logs off; upgrades from v3.4.3 or
-earlier; head and login nodes on RHEL, Rocky Linux, Ubuntu and Amazon Linux
-2; arm64; ParallelCluster 3.14 and 3.15; custom AMIs; Amazon Cognito; the
-AWS GovCloud (US) and China Regions; and the CloudWatch bill itself, for
-which the exporter's request counter and the bytes that the queries
-scanned stand in.
+replaced RES desktop on RES Node Details; the two corrected sentences of
+`docs/slurm-metrics.md`, which are written against the two measured runs,
+and in the third round the case in which Slurm data switches later than the
+node and CPU stats; a node that was created with the release it was
+upgraded from; the upgrade from the release before this one on a cluster
+with a `Name` key in its `Tags`, and on a head node with the Slurm
+exporter; the upgrade of a GPU compute node from v3.4.4; on AWS PCS, a
+fresh install of this release, the upgrade from v3.4.4 in one step, Amazon
+RES discovery, an XID error, a replaced GPU node, a stop of slurmctld
+itself, which AWS PCS runs, the jobs endpoint failing alone for minutes, an
+FSx for Lustre file system of the cluster's own, for which the Region's
+other one stood in, and compute nodes that start with this release; on the
+ParallelCluster cluster with native metrics, a compute node without a GPU
+that starts with this release; the Pushgateway turned on; the browser's
+console during the one page load that showed error badges; the scheduler
+endpoint failing alone for longer than 25 seconds, and a Slurm snapshot
+that is stale while slurmctld answers; FSx for Lustre file systems larger
+than 2.4 TiB; a node in the state `down` with native Slurm metrics; several
+AWS PCS login nodes; Slurm 25.11 on AWS PCS; Slurm accounting; a cluster
+with CloudWatch logs off; upgrades from v3.4.3 or earlier; head and login
+nodes on RHEL, Rocky Linux, Ubuntu and Amazon Linux 2; arm64;
+ParallelCluster 3.14 and 3.15; custom AMIs; Amazon Cognito; the AWS
+GovCloud (US) and China Regions; and the CloudWatch bill itself, for which
+the exporter's request counter and the bytes that the queries scanned stand
+in.
 
 ## v3.4.5 — 2026-12-19
 
