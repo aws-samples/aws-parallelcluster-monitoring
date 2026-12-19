@@ -1142,11 +1142,15 @@ restart the exporter, which reads the file only when it starts:
 sudo docker restart cloudwatch-exporter
 ```
 
-CPU Utilization, Disk IOPS Util %, FSx Disk Throughput Utilization % and FSx
-CPU Utilization % then read "No data". The other panels don't change. An
-upgrade puts the release's file back, and doesn't restart the exporter. So
-the exporter keeps your configuration until it next starts, and then reads
-the release's file. Make the change again after each upgrade.
+The two stats, CPU Utilization and Disk IOPS Util %, then read "No data"
+within about a minute, from Prometheus's next scrape of the exporter. The
+two graphs, FSx Disk Throughput Utilization % and FSx CPU Utilization %, end
+at the restart and keep the earlier samples of their time range: they read
+"No data" once the dashboard's time range starts after the restart. The
+other panels don't change. An upgrade puts the release's file back, and
+doesn't restart the exporter. So the exporter keeps your configuration until
+it next starts, and then reads the release's file. Make the change again
+after each upgrade.
 
 ### Prices
 
