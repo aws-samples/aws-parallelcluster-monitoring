@@ -130,6 +130,10 @@ case "${PLATFORM_NODE_TYPE}" in
         # before prometheus.yml changes, so an invalid value stops the install
         # with the file as the last good run left it.
         prometheus_retention="$(prometheus_retention_size)"
+        # Whether the Pushgateway runs (pushgateway_choice): off unless
+        # --pushgateway=on, or an earlier run, turned it on. Read here for
+        # the same reason.
+        pushgateway="$(pushgateway_choice)"
         # Pick the right Prometheus config for the platform.
         if [[ "${PLATFORM}" == "pcs" ]]; then
             cp "${MONITORING_HOME}/prometheus/prometheus-pcs.yml" \
@@ -157,6 +161,12 @@ case "${PLATFORM_NODE_TYPE}" in
                 SLURM_METRICS_SOURCE=exporter
             }
         fi
+        # The Pushgateway's scrape job and nginx route, and the Compose
+        # profile of its container: all three with the Pushgateway on, none
+        # of them otherwise (set_pushgateway). On AWS PCS the file is a new
+        # copy of the template; on ParallelCluster an in-place re-run finds
+        # the block as the last run left it.
+        set_pushgateway "${pushgateway}"
         # Amazon RES (Research and Engineering Studio) VDI discovery — opt-in.
         # With a RES environment name, add the res_instances scrape job, so
         # RES desktops populate the RES Node List / Details dashboards. The
@@ -388,11 +398,19 @@ case "${PLATFORM_NODE_TYPE}" in
 
         # Cluster cost collector (systemd timer, every 60 s). Prometheus
         # reloads its configuration last (SIGHUP, no restart) so that it
-        # loads rules/cost.yml and the Pushgateway drop rule; a failure there
+        # loads rules/cost.yml and this run's scrape jobs; a failure there
         # leaves every collector installed.
-        delete_legacy_cost_push_group
+        if [[ "${pushgateway}" == on ]]; then
+            delete_legacy_cost_push_group
+        fi
         install_cost_collector
         reload_prometheus_load_rules
+        # The Pushgateway is off: remove its container, which Compose leaves
+        # alone. After the reloads of nginx and Prometheus, so that no route
+        # and no scrape job points at its port once it is free.
+        if [[ "${pushgateway}" != on ]]; then
+            remove_pushgateway_container
+        fi
         ;;
 
     compute)

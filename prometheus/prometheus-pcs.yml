@@ -37,8 +37,9 @@ rule_files:
   - /etc/prometheus/rules/*.yml
 
 scrape_configs:
-  # The targets on this node (pushgateway, cloudwatch_exporter,
-  # prometheus_server, login_node) are written 127.0.0.1:<port>, the address
+  # The targets on this node (cloudwatch_exporter, prometheus_server,
+  # login_node, and pushgateway when it is on) are written
+  # 127.0.0.1:<port>, the address
   # where their services listen, not localhost: where /etc/hosts also maps
   # localhost to ::1, Prometheus would dial [::1] first, where the stack's
   # loopback services don't listen and any local account can. Each keeps
@@ -88,24 +89,14 @@ scrape_configs:
       - targets: ['__SLURMCTLD_IP__:6817']
         labels: {slurm_endpoint: 'jobs-users-accts'}
 
-  - job_name: 'pushgateway'
-    honor_labels: true
-    static_configs:
-      - targets: ['127.0.0.1:9091']
-        labels: {instance: 'localhost:9091'}
-    # Cost figures and the Slurm snapshot's series come only from root-only
-    # textfiles. Every local user can push here, and honor_labels lets a
-    # push copy the textfile series' labels, so drop look-alikes.
-    metric_relabel_configs:
-      - source_labels: [__name__]
-        regex: 'cluster_cost_.+|cluster:cluster_cost_.+|slurm_snapshot_.+|node_textfile_.+'
-        action: drop
-      # The names behind the Slurm and storage panels, the recording rules
-      # and the alerts come only from the stack's own sources (see the
-      # ec2_instances job), so drop them here too.
-      - source_labels: [__name__]
-        regex: 'slurm_.+|cluster:.+|aws_efs_.+|aws_fsx_.+|aws_parallelcluster_monitoring_.+|up'
-        action: drop
+  # The Pushgateway's scrape job. The Pushgateway is off by default, and
+  # nothing of the stack then listens on 127.0.0.1:9091, where any local
+  # account could, so no job scrapes that port. With post-install.sh
+  # --pushgateway=on, installer/install.sh puts the job of
+  # prometheus/scrape-pushgateway.yml between the BEGIN and END lines, and
+  # every run without it empties the block.
+  # BEGIN pushgateway
+  # END pushgateway
 
   - job_name: 'cloudwatch_exporter'
     scrape_interval: 60s

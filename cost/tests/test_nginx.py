@@ -1,4 +1,5 @@
-"""nginx on head and login nodes (nginx/conf.d/nginx.conf).
+"""nginx on head and login nodes (nginx/conf.d/nginx.conf, and
+nginx/pushgateway.location when the Pushgateway is on).
 
 .github/ci/check-nginx-proxy.py, which CI runs on the output of nginx -T,
 fails when a proxy_pass target isn't the listen address or the Unix socket
@@ -25,6 +26,10 @@ from . import test_queries as q
 from .test_units import shell_function
 
 NGINX_CONF = os.path.join(q.REPO, "nginx", "conf.d", "nginx.conf")
+# The Pushgateway's route, which the installer copies next to nginx.conf
+# only when the Pushgateway is on.
+PUSHGATEWAY_LOCATION = os.path.join(q.REPO, "nginx", "pushgateway.location")
+INCLUDE_LOCATIONS = "include /etc/nginx/conf.d/*.location;"
 SCRIPT = os.path.join(q.REPO, ".github", "ci", "check-nginx-proxy.py")
 COMMON_SH = os.path.join(q.REPO, "installer", "common.sh")
 INSTALL_SH = os.path.join(q.REPO, "installer", "install.sh")
@@ -62,8 +67,9 @@ def bind(source, target=None, read_only=False):
     return mount
 
 
-# compose/head.yml as `docker compose config --format json` prints it, with
-# the keys that the check reads.
+# compose/head.yml as `docker compose config --format json` prints it with
+# the Pushgateway on (COMPOSE_PROFILES=pushgateway), with the keys that the
+# check reads. HEAD_DEFAULT, below, is the default: without the Pushgateway.
 HEAD = {"services": {
     "pushgateway": {"network_mode": "host", "command": ["--web.listen-address=127.0.0.1:9091"]},
     "prometheus": {"network_mode": "host", "command": [
@@ -85,6 +91,8 @@ HEAD = {"services": {
 }}
 HEAD_LISTENERS = {"unix:" + SOCKET: "grafana", "127.0.0.1:9090": "prometheus",
                   "127.0.0.1:9091": "pushgateway", "127.0.0.1:9106": "cloudwatch-exporter"}
+# Without its profile, Compose has no pushgateway service.
+HEAD_DEFAULT = {"services": {name: svc for name, svc in HEAD["services"].items() if name != "pushgateway"}}
 
 # The last lines of v3.4's nginx.conf before its closing brace.
 V34_BLOCK = ("  \n"
@@ -98,20 +106,75 @@ def location(target):
     return "location /x/ {\n  proxy_pass %s;\n}\n" % target
 
 
+def with_pushgateway_location():
+    """nginx.conf as nginx loads it with the Pushgateway on: the location
+    file in place of the include line."""
+    text = q.read(NGINX_CONF)
+    if text.count(INCLUDE_LOCATIONS) != 1:
+        raise AssertionError("nginx.conf doesn't include the location files once")
+    return text.replace(INCLUDE_LOCATIONS, q.read(PUSHGATEWAY_LOCATION))
+
+
 class RepositoryConfigTest(unittest.TestCase):
 
-    def test_the_three_targets_are_services(self):
-        passed, errors = cnp.check(q.read(NGINX_CONF), HEAD)
+    def test_the_two_targets_are_services(self):
+        # The default: no Pushgateway, and no route to its port.
+        passed, errors = cnp.check(q.read(NGINX_CONF), HEAD_DEFAULT)
+        self.assertEqual(errors, [])
+        self.assertEqual(passed, ["proxy_pass %s: grafana" % SOCKET_TARGET,
+                                  "proxy_pass http://127.0.0.1:9090/: prometheus"])
+        # Outside its comments, nginx.conf doesn't name the Pushgateway's port.
+        self.assertNotIn("9091", " ".join(cnp.tokens(q.read(NGINX_CONF))))
+
+    def test_with_the_pushgateway_on_its_route_is_a_service_too(self):
+        passed, errors = cnp.check(with_pushgateway_location(), HEAD)
         self.assertEqual(errors, [])
         self.assertEqual(passed, ["proxy_pass %s: grafana" % SOCKET_TARGET,
                                   "proxy_pass http://127.0.0.1:9090/: prometheus",
                                   "proxy_pass http://127.0.0.1:9091/: pushgateway"])
 
+    def test_the_pushgateway_route_fails_without_the_pushgateway(self):
+        # With the Pushgateway off, nothing of the stack listens on its
+        # port, and any local account could: nginx would serve that
+        # account's content at Grafana's origin. Up to v3.4.4 the route was
+        # part of nginx.conf.
+        passed, errors = cnp.check(with_pushgateway_location(), HEAD_DEFAULT)
+        self.assertEqual(len(passed), 2)
+        self.assertEqual(errors, ["proxy_pass http://127.0.0.1:9091/: no service of compose/head.yml listens on "
+                                  "127.0.0.1:9091"])
+
+    def test_the_location_file_is_the_route_with_the_local_only_rule(self):
+        code = [line.strip() for line in q.read(PUSHGATEWAY_LOCATION).split("\n")
+                if line.strip() and not line.lstrip().startswith("#")]
+        self.assertEqual(code, ["location /pushgateway/ {", "allow 127.0.0.1;", "allow ::1;", "deny all;",
+                                "proxy_pass http://127.0.0.1:9091/;", "proxy_set_header Host $http_host;", "}"])
+
+    def test_nginx_conf_includes_the_location_files_in_its_https_server(self):
+        servers = re.findall(r"^server \{\n(.*?)^\}", q.read(NGINX_CONF), re.M | re.S)
+        self.assertEqual(len(servers), 2)
+        self.assertNotIn("include", servers[0])
+        self.assertEqual([line.strip() for line in servers[1].split("\n") if line.strip().startswith("include")],
+                         [INCLUDE_LOCATIONS])
+        # In the directory that compose/head.yml mounts as nginx's conf.d,
+        # where the installer copies the file.
+        self.assertIn("      - '__MONITORING_HOME__/nginx/conf.d:/etc/nginx/conf.d/'\n",
+                      service_block(q.read(HEAD_YML), "nginx"))
+        # The image's own nginx.conf includes conf.d/*.conf at the http
+        # level, where a location block would be an error: the file has
+        # another suffix.
+        self.assertFalse(PUSHGATEWAY_LOCATION.endswith(".conf"))
+        self.assertEqual(sorted(os.listdir(os.path.dirname(NGINX_CONF))), ["nginx.conf"])
+
+    def test_the_pushgateway_starts_only_with_its_profile(self):
+        block = service_block(q.read(HEAD_YML), "pushgateway")
+        self.assertIn("    profiles: ['pushgateway']\n", block)
+        self.assertEqual(q.read(HEAD_YML).count("profiles:"), 1)
+
     def test_v3_4_route_fails(self):
         text = q.read(NGINX_CONF)
         text = text[:text.rindex("}")] + V34_BLOCK + "}"
-        passed, errors = cnp.check(text, HEAD)
-        self.assertEqual(len(passed), 3)
+        passed, errors = cnp.check(text, HEAD_DEFAULT)
+        self.assertEqual(len(passed), 2)
         self.assertEqual(errors, ["proxy_pass http://localhost:8080/: " + NOT_A_FORM])
 
 

@@ -5,6 +5,9 @@ Cost series are trusted only from the monitoring node's own node_exporter
 (design D13). Raw cluster_cost_* and node_textfile_* series must be selected
 with S, recording-rule outputs with {job=""}, the pushgateway job must drop
 cost look-alikes, and it must stay the only job with honor_labels: true.
+The Pushgateway is off by default: its job is in
+prometheus/scrape-pushgateway.yml, which the installer puts into
+prometheus.yml only when the operator turns it on.
 Standard-library regex scans are enough, because the expressions and the
 configs are ours.
 """
@@ -20,6 +23,10 @@ RULES = os.path.join(PROMETHEUS, "rules", "cost.yml")
 DASHBOARD = os.path.join(REPO, "grafana", "dashboards", "costs.json")
 CONFIGS = ("prometheus.yml", "prometheus-pcs.yml")
 ALL_CONFIGS = CONFIGS + ("prometheus-res.yml",)
+# The Pushgateway's scrape job, which the installer puts into the configs'
+# pushgateway block when the Pushgateway is on.
+PUSHGATEWAY_FRAGMENT = "scrape-pushgateway.yml"
+EMPTY_PUSHGATEWAY_BLOCK = "  # BEGIN pushgateway\n  # END pushgateway\n"
 # Review finding 60: the Notice says what the totals leave out.
 UNPRICED_SENTENCE = (
     "Month and since-start totals leave out a resource for the time it was unpriced or its volumes "
@@ -156,6 +163,17 @@ def jobs(text):
     return found
 
 
+def pushgateway_fragment():
+    """The Pushgateway's scrape job as the installer puts it into
+    prometheus.yml (set_scrape_block in installer/common.sh):
+    prometheus/scrape-pushgateway.yml without its leading comment and empty
+    lines, indented by two spaces."""
+    lines = read(os.path.join(PROMETHEUS, PUSHGATEWAY_FRAGMENT)).split("\n")
+    while lines and (lines[0].startswith("#") or not lines[0]):
+        lines.pop(0)
+    return "\n".join("  " + line if line else line for line in lines)
+
+
 def drop_rule_problems(name, text):
     job = jobs(text).get("pushgateway")
     if job is None:
@@ -243,11 +261,22 @@ class DashboardTest(unittest.TestCase):
 
 class ConfigsTest(unittest.TestCase):
     def test_pushgateway_drops_cost_look_alikes(self):
+        text = pushgateway_fragment()
+        self.assertEqual(list(jobs(text)), ["pushgateway"])
+        self.assertEqual(drop_rule_problems(PUSHGATEWAY_FRAGMENT, text), [])
+        self.assertTrue(HONOR_RE.search(jobs(text)["pushgateway"]))
+
+    def test_the_configs_have_no_pushgateway_job_until_it_is_turned_on(self):
+        # Off by default: with no Pushgateway, nothing of the stack listens
+        # on its port, so no job may scrape it. The block is where the
+        # installer puts the job.
         for name in CONFIGS:
             with self.subTest(config=name):
                 text = read(os.path.join(PROMETHEUS, name))
-                self.assertEqual(drop_rule_problems(name, text), [])
-                self.assertTrue(HONOR_RE.search(jobs(text)["pushgateway"]))
+                self.assertNotIn("pushgateway", jobs(text))
+                self.assertEqual(text.count(EMPTY_PUSHGATEWAY_BLOCK), 1)
+                self.assertNotIn("9091", without_comments(text))
+                self.assertEqual(drop_rule_problems(name, text), ["%s: no pushgateway job" % name])
 
     def test_pushgateway_is_the_only_honor_labels_job(self):
         for name in ALL_CONFIGS:
@@ -255,6 +284,13 @@ class ConfigsTest(unittest.TestCase):
                 text = read(os.path.join(PROMETHEUS, name))
                 self.assertGreater(len(jobs(text)), 0)
                 self.assertEqual(honor_labels_problems(name, text), [])
+                # As shipped, no job has it: the Pushgateway's is elsewhere.
+                self.assertIsNone(HONOR_RE.search(without_comments(text)))
+                # And with the Pushgateway on, only its job.
+                with_job = text.replace(EMPTY_PUSHGATEWAY_BLOCK, "  # BEGIN pushgateway\n" + pushgateway_fragment()
+                                        + "  # END pushgateway\n") if name in CONFIGS else text
+                self.assertEqual(honor_labels_problems(name, with_job), [])
+                self.assertEqual(len(HONOR_RE.findall(without_comments(with_job))), 1 if name in CONFIGS else 0)
 
     def test_parallelcluster_config_loads_cost_rules(self):
         text = without_comments(read(os.path.join(PROMETHEUS, "prometheus.yml")))
@@ -292,18 +328,20 @@ class SelfCheckTest(unittest.TestCase):
         self.assertEqual(len(rule_output_problems(rule_expressions(other))[0]), 1)
 
     def test_drop_scan_catches_a_missing_or_weakened_rule(self):
-        for name in CONFIGS:
-            text = read(os.path.join(PROMETHEUS, name))
-            block = DROP_RULE_RE.search(text).group(0)
-            for label, copy in (
-                    ("removed", text.replace(block, "")),
-                    ("keep", text.replace("action: drop", "action: keep")),
-                    ("regex", text.replace(DROP_REGEX, "cluster_cost_.+|node_textfile_.+")),
-                    ("other job", text.replace(block, "").replace(
-                        "  - job_name: 'cloudwatch_exporter'\n",
-                        "  - job_name: 'cloudwatch_exporter'\n" + block))):
-                with self.subTest(config=name, mutation=label):
-                    self.assertNotEqual(drop_rule_problems(name, copy), [])
+        # The Pushgateway's job, and another one after it.
+        name = PUSHGATEWAY_FRAGMENT
+        other = "\n  - job_name: 'cloudwatch_exporter'\n    scrape_interval: 60s\n"
+        text = pushgateway_fragment() + other
+        self.assertEqual(drop_rule_problems(name, text), [])
+        block = DROP_RULE_RE.search(text).group(0)
+        for label, copy in (
+                ("removed", text.replace(block, "")),
+                ("keep", text.replace("action: drop", "action: keep")),
+                ("regex", text.replace(DROP_REGEX, "cluster_cost_.+|node_textfile_.+")),
+                ("other job", text.replace(block, "").replace(other, other + block))):
+            with self.subTest(mutation=label):
+                self.assertNotEqual(copy, text)
+                self.assertNotEqual(drop_rule_problems(name, copy), [])
 
     def test_honor_labels_scan_catches_another_job(self):
         for name in ALL_CONFIGS:

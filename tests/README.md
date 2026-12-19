@@ -76,9 +76,9 @@ tests/installer/matrix.sh full
 
 | Set | Runs | What |
 |---|---|---|
-| `pr` | 50 | Every scenario that starts from a node with a container runtime, on Amazon Linux 2023, Amazon Linux 2 and Ubuntu 24.04. The containers run with `--network none` |
+| `pr` | 52 | Every scenario that starts from a node with a container runtime, on Amazon Linux 2023, Amazon Linux 2 and Ubuntu 24.04. The containers run with `--network none` |
 | `network` | 24 | The scenarios that install Docker, the Compose plugin and the NVIDIA Container Toolkit from package repositories: a first boot on each of the nine OS images, the AMI bake and the boots from a baked AMI |
-| `full` | 74 | Both |
+| `full` | 76 | Both |
 
 `matrix.sh` runs as many at a time as the host has CPUs; `--jobs 4` sets
 another number. With 4 at a time, `pr` takes about one minute and `full`
@@ -86,7 +86,7 @@ about six. The first run takes a few minutes more, for the images.
 `matrix.sh --list full` prints the runs, and `--ref v3.4.4` tests the tree of
 a commit, branch or tag instead of the working tree.
 
-The last line of the output is `# 50/50 runs passed`, and the exit status is
+The last line of the output is `# 52/52 runs passed`, and the exit status is
 0, when every run passes. For each failed run, `matrix.sh` prints its failed
 checks and the end of its install log. Everything else is in the results
 directory, which the output names (set `HARNESS_RESULTS` to choose it):
@@ -132,6 +132,7 @@ in full):
 | `fail-late`, `fail-early`, `fail-dcgm` | `--compute-failure=continue` when the install fails after or before the installer starts, or when only dcgm-exporter fails |
 | `opts` | The arguments of `post-install.sh` |
 | `retention` | The size cap on Prometheus data: the default, a given size, a saved size and an invalid one |
+| `pushgateway` | The Pushgateway: off by default, turned on and kept on, turned off again, and an invalid choice |
 | `logs` | The Cluster Logs dashboard with CloudWatch logs on and off, and in another partition |
 | `credentials` | The containers' AWS credentials at boot, after the key rotates, and with IMDS down |
 | `slurm-metrics` | The Slurm exporter, native Slurm metrics, and the change between them |

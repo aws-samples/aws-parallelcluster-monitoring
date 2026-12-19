@@ -44,10 +44,11 @@
 # After every install on a head or login role, the role's checks include how
 # the installer starts and reloads the stack (stack_checks): nginx starts
 # before the rest, nginx and Prometheus reload without a restart, no
-# container is restarted, killed, stopped or removed, and the node has
-# Grafana's socket directory, the containers' AWS configuration and
-# credentials, and the Slurm snapshot. Neither the Cognito client secret nor
-# the Grafana admin password may be in any output.
+# container is restarted, killed, stopped or removed (but the Pushgateway's,
+# through Compose, while the Pushgateway is off, which is the default), and
+# the node has Grafana's socket directory, the containers' AWS configuration
+# and credentials, and the Slurm snapshot. Neither the Cognito client secret
+# nor the Grafana admin password may be in any output.
 #
 # Scenarios. "Pre-baked runtime" (state/fake-runtime): the docker stub
 # answers as Docker and the Compose plugin do on an AMI that has them, so the
@@ -128,6 +129,18 @@
 #                        installed tree, /usr/local/bin and the rendered files
 #                        stay as they were; removing prometheus.env and
 #                        re-running restores the default.
+#   pushgateway          pc-head, pcs-login, pcsla-login. Pre-baked runtime.
+#                        The Pushgateway, off by default. After the first
+#                        boot, prometheus.yml has no pushgateway job, nginx
+#                        no route to it, and Compose removes its container
+#                        after the stack's 'up -d'. PUSHGATEWAY=on on an
+#                        install.sh re-run adds the job with both drop rules
+#                        and the route, removes nothing and saves the choice;
+#                        a re-run without the variable and a post-install.sh
+#                        re-run keep it on; --pushgateway=off turns it off
+#                        again; --pushgateway=maybe exits 2 before any
+#                        download; PUSHGATEWAY=maybe in install.sh's
+#                        environment fails before compose up.
 #   logs                 pc-head. Pre-baked runtime. The Cluster Logs
 #                        dashboard, in four installs: in the aws-us-gov
 #                        partition (its 7 Logs panels name the log group's ARN
@@ -355,8 +368,8 @@ case "${SCENARIO}" in
     opts)
         [[ "${ROLE}" == pc-compute ]] || setup_error "opts needs pc-compute"
         fake_runtime=1 ;;
-    retention)
-        [[ "${monitoring_node}" == 1 ]] || setup_error "retention needs a head or login role"
+    retention|pushgateway)
+        [[ "${monitoring_node}" == 1 ]] || setup_error "${SCENARIO} needs a head or login role"
         fake_runtime=1 ;;
     bake|offline-boot|baked-default)
         [[ "${ROLE}" == pc-compute || "${ROLE}" == pc-gpu ]] || setup_error "${SCENARIO} needs pc-compute or pc-gpu"
@@ -470,12 +483,15 @@ same_content() { [[ -r "$1" && -r "$2" && "$(sha256sum < "$1")" == "$(sha256sum 
 GRAFANA_SOCKET_DIR=/run/aws-parallelcluster-monitoring/grafana
 CREDS_DIR=/run/prometheus-ec2-creds
 SNAPSHOT_ENV=/etc/aws-parallelcluster-monitoring/slurm-snapshot.env
+# The Pushgateway choice that the installer saves (pushgateway_choice).
+PUSHGATEWAY_ENV=/etc/aws-parallelcluster-monitoring/pushgateway.env
+PUSHGATEWAY_RM="docker compose -f ${TREE}/compose/head.yml -p monitoring-head rm --stop --force pushgateway"
 # Checks of the head and login stack after an install (log in ${LOG}): how
 # the installer starts nginx, reloads nginx and Prometheus, and what it
 # leaves on the node for Grafana's socket, the containers' AWS credentials
 # and the Slurm snapshot.
 stack_checks() {
-    local up_nginx up_all reload calls="${S}/docker-calls"
+    local up_nginx up_all reload removed calls="${S}/docker-calls"
     up_nginx="$(first_line "docker compose -f ${TREE}/compose/head.yml -p monitoring-head up -d nginx" "${calls}")"
     up_all="$(first_line "docker compose -f ${TREE}/compose/head.yml -p monitoring-head up -d" "${calls}")"
     reload="$(first_line "docker exec nginx nginx -s reload" "${calls}")"
@@ -487,6 +503,20 @@ stack_checks() {
         has_text '[monitoring-install] nginx reloaded its configuration and certificate' "${LOG}"
     check "[${node_type}] log has 'Prometheus reloaded its configuration (SIGHUP), without a restart'" \
         has_text '[monitoring-install] Prometheus reloaded its configuration (SIGHUP), without a restart' "${LOG}"
+    # The Pushgateway is off unless a run turned it on (scenario
+    # pushgateway): no scrape job, no nginx route, and its container is
+    # removed once nginx and Prometheus run without them.
+    if [[ ! -e "${PUSHGATEWAY_ENV}" ]]; then
+        check_eq "[${node_type}] prometheus.yml: pushgateway scrape jobs (off by default)" \
+            "$(count_text "job_name: 'pushgateway'" "${TREE}/prometheus/prometheus.yml")" 0
+        check "[${node_type}] no nginx/conf.d/pushgateway.location (off by default)" \
+            test ! -e "${TREE}/nginx/conf.d/pushgateway.location"
+        removed="$(first_line "${PUSHGATEWAY_RM}" "${calls}")"
+        check "[${node_type}] docker-calls: 'compose … rm --stop --force pushgateway' comes after the stack's 'up -d'" \
+            test -n "${removed}" -a "${removed:-0}" -gt "${up_all:-0}"
+        check_not "[${node_type}] curl-calls has no request to the Pushgateway's port" \
+            grep -q -F 'http://127.0.0.1:9091/' "${S}/curl-calls"
+    fi
     check_not "[${node_type}] docker-calls has no 'docker restart'" grep -q -E '^docker restart( |$)' "${calls}"
     check_not "[${node_type}] docker-calls has no 'docker kill', 'stop' or 'rm'" grep -q -E '^docker (kill|stop|rm)( |$)' "${calls}"
     check "[${node_type}] no container was signaled with 'docker kill' (Docker would not start it again at boot)" \
@@ -952,7 +982,7 @@ scenario_fail_early() {
 }
 
 # The options that the unknown-option message lists.
-OPTIONS_LIST="Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline"
+OPTIONS_LIST="Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --pushgateway=on|off"
 fetched_localtest() { has_line "curl GET https://github.com/${SLUG}/archive/refs/tags/localtest.tar.gz rc=0" "${S}/curl-calls"; }
 # role_refused <label> <value>: --role with a bad value exits 2 before any
 # download, with its message and the usage line.
@@ -997,7 +1027,7 @@ scenario_opts() {
     local err
     : > "${S}/curl-calls"
     : > "${S}/logger-calls"
-    for opt in --bogus --compute-failure=maybe --compute-failure --prometheus-retention-size= --prometheus-retention-size --offline=yes; do
+    for opt in --bogus --compute-failure=maybe --compute-failure --prometheus-retention-size= --prometheus-retention-size --offline=yes --pushgateway --pushgateway=; do
         post_install unknown localtest "${opt}"
         err=/w/unknown.err
         check_eq "[opts] '${opt}': rc" "${rc}" 2
@@ -1014,6 +1044,15 @@ scenario_opts() {
     check_eq "[opts] PROMETHEUS_RETENTION_SIZE=0GB: rc" "${rc}" 2
     check "[opts] PROMETHEUS_RETENTION_SIZE=0GB: stderr names '0GB'" \
         has_line "ERROR: Invalid Prometheus retention size '0GB': use a whole number followed by B, KB, MB, GB, TB, PB or EB, for example 20GB" /w/badsize-env.err
+    # So does a Pushgateway choice other than on or off.
+    post_install badpush localtest --pushgateway=maybe
+    check_eq "[opts] '--pushgateway=maybe': rc" "${rc}" 2
+    check "[opts] '--pushgateway=maybe': stderr has \"ERROR: --pushgateway must be on or off, not 'maybe'\"" \
+        has_line "ERROR: --pushgateway must be on or off, not 'maybe'" /w/badpush.err
+    PUSHGATEWAY=yes post_install badpush-env localtest
+    check_eq "[opts] PUSHGATEWAY=yes: rc" "${rc}" 2
+    check "[opts] PUSHGATEWAY=yes: stderr names 'yes'" \
+        has_line "ERROR: --pushgateway must be on or off, not 'yes'" /w/badpush-env.err
     check "[opts] unknown options: no curl call" test ! -s "${S}/curl-calls"
     check "[opts] unknown options: ${TREE} doesn't exist" test ! -e "${TREE}"
     check "[opts] unknown options: no install log" test ! -e "${LOG}"
@@ -1049,6 +1088,11 @@ scenario_opts() {
 
     post_install failopt localtest --compute-failure=fail
     check_rc "[opts] --compute-failure=fail" "${rc}" /w/failopt.out /w/failopt.err
+    # A compute node takes a valid Pushgateway choice and ignores it.
+    post_install pushon localtest --pushgateway=on
+    check_rc "[opts] --pushgateway=on on a compute node" "${rc}" /w/pushon.out /w/pushon.err
+    check "[opts] --pushgateway=on on a compute node: install log ends with Done." ends_done "${LOG}"
+    check "[opts] --pushgateway=on on a compute node: no ${PUSHGATEWAY_ENV}" test ! -e "${PUSHGATEWAY_ENV}"
     check "[opts] no logger call on success" test ! -s "${S}/logger-calls"
     check_eq "[opts] work dirs left in /tmp after the successful runs" "$(workdirs_left)" 0
     opts_role
@@ -1159,6 +1203,121 @@ scenario_retention() {
     check_rc "[retention] reset: install.sh after removing ${ENVF}" "${rc}" /w/reset.out
     check "[retention] reset: output ends with '[monitoring-install] Done.'" ends_done /w/reset.out
     cap_state reset "${DEFAULT_CAP}" none /w/reset.out
+}
+
+# ---------------------------------------------------------------------------
+# --pushgateway / PUSHGATEWAY
+# ---------------------------------------------------------------------------
+# pushgateway_state <label> <on|off> [output file]: what the last install
+# left for the Pushgateway. docker-calls and curl-calls hold that run only.
+pushgateway_state() {
+    local l="$1" want="$2" out="${3:-${LOG}}" cfg="${TREE}/prometheus/prometheus.yml"
+    local location="${TREE}/nginx/conf.d/pushgateway.location" calls="${S}/docker-calls" up_all reload removed
+    up_all="$(first_line "docker compose -f ${TREE}/compose/head.yml -p monitoring-head up -d" "${calls}")"
+    reload="$(first_line "docker exec nginx nginx -s reload" "${calls}")"
+    removed="$(first_line "${PUSHGATEWAY_RM}" "${calls}")"
+    check "[pushgateway] ${l}: docker-calls has the stack's 'up -d'" test -n "${up_all}"
+    check_eq "[pushgateway] ${l}: BEGIN and END pushgateway lines in prometheus.yml" \
+        "$(grep -c -x -E '  # (BEGIN|END) pushgateway' "${cfg}" || true)" 2
+    if [[ "${want}" == on ]]; then
+        check_eq "[pushgateway] ${l}: pushgateway jobs in prometheus.yml" "$(count_text "job_name: 'pushgateway'" "${cfg}")" 1
+        check_eq "[pushgateway] ${l}: drop rules between the BEGIN and END lines" \
+            "$(sed -n '/^  # BEGIN pushgateway$/,/^  # END pushgateway$/p' "${cfg}" | grep -c -x -F '        action: drop' || true)" 2
+        check "[pushgateway] ${l}: the job scrapes 127.0.0.1:9091" has_line "      - targets: ['127.0.0.1:9091']" "${cfg}"
+        check "[pushgateway] ${l}: nginx/conf.d/pushgateway.location is nginx/pushgateway.location" \
+            same_content "${TREE}/nginx/pushgateway.location" "${location}"
+        check_eq "[pushgateway] ${l}: its mode" "$(stat -c %a "${location}" 2>/dev/null)" 644
+        check "[pushgateway] ${l}: output has 'Pushgateway: on'" has_line '[monitoring-install] Pushgateway: on' "${out}"
+        check "[pushgateway] ${l}: the container is not removed" test -z "${removed}"
+        check "[pushgateway] ${l}: curl-calls has the DELETE of the legacy push group, which needs the Pushgateway" \
+            has_line 'curl DELETE http://127.0.0.1:9091/metrics/job/cost rc=0' "${S}/curl-calls"
+    else
+        check_eq "[pushgateway] ${l}: pushgateway jobs in prometheus.yml" "$(count_text "job_name: 'pushgateway'" "${cfg}")" 0
+        check_not "[pushgateway] ${l}: prometheus.yml names port 9091 nowhere outside its comments" \
+            grep -q -F '9091' <<<"$(grep -v -E '^ *#' "${cfg}")"
+        check "[pushgateway] ${l}: no nginx/conf.d/pushgateway.location" test ! -e "${location}"
+        check "[pushgateway] ${l}: output has 'Pushgateway: off (post-install.sh --pushgateway=on turns it on)'" \
+            has_line '[monitoring-install] Pushgateway: off (post-install.sh --pushgateway=on turns it on)' "${out}"
+        check "[pushgateway] ${l}: 'compose … rm --stop --force pushgateway' comes after the stack's 'up -d' and nginx's reload" \
+            test -n "${removed}" -a -n "${reload}" -a "${removed:-0}" -gt "${up_all:-0}" -a "${removed:-0}" -gt "${reload:-0}"
+        check_not "[pushgateway] ${l}: curl-calls has no request to the Pushgateway's port" \
+            grep -q -F 'http://127.0.0.1:9091/' "${S}/curl-calls"
+    fi
+    check_not "[pushgateway] ${l}: no 'docker rm', 'stop' or 'kill' of a container by name" \
+        grep -q -E '^docker (kill|stop|rm)( |$)' "${calls}"
+    save_config "pushgateway-${l}"
+}
+# pushgateway_saved <label> <on|off>: the choice that the installer saved.
+pushgateway_saved() {
+    check_eq "[pushgateway] $1: ${PUSHGATEWAY_ENV} owner, group and mode" \
+        "$(stat -c '%u:%g %a' "${PUSHGATEWAY_ENV}" 2>/dev/null)" "0:0 644"
+    check_eq "[pushgateway] $1: ${PUSHGATEWAY_ENV}" "$(cat "${PUSHGATEWAY_ENV}" 2>/dev/null)" "PUSHGATEWAY=$2"
+}
+pushgateway_reset_calls() { : > "${S}/docker-calls"; : > "${S}/curl-calls"; }
+scenario_pushgateway() {
+    local before
+    unset PUSHGATEWAY
+    pushgateway_reset_calls
+    post_install boot localtest
+    check_rc "[pushgateway] boot: post-install" "${rc}" /w/boot.out /w/boot.err
+    check "[pushgateway] boot: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    role_checks
+    pushgateway_state boot off
+    check "[pushgateway] boot: no ${PUSHGATEWAY_ENV} (nothing was chosen)" test ! -e "${PUSHGATEWAY_ENV}"
+
+    # Turned on in place, as the README shows.
+    pushgateway_reset_calls
+    PUSHGATEWAY=on installer on
+    check_rc "[pushgateway] on: install.sh with PUSHGATEWAY=on" "${rc}" /w/on.out
+    check "[pushgateway] on: output ends with '[monitoring-install] Done.'" ends_done /w/on.out
+    pushgateway_state on on /w/on.out
+    pushgateway_saved on on
+
+    # Later runs keep it on: an install.sh re-run, and a post-install.sh
+    # re-run, which installs a new tree, as an upgrade does.
+    pushgateway_reset_calls
+    installer keep
+    check_rc "[pushgateway] keep: install.sh without the variable" "${rc}" /w/keep.out
+    pushgateway_state keep on /w/keep.out
+    pushgateway_saved keep on
+    pushgateway_reset_calls
+    post_install upgrade localtest
+    check_rc "[pushgateway] upgrade: post-install.sh re-run without the option" "${rc}" /w/upgrade.out /w/upgrade.err
+    check "[pushgateway] upgrade: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    pushgateway_state upgrade on
+    pushgateway_saved upgrade on
+
+    # Off again, with the option.
+    pushgateway_reset_calls
+    post_install off localtest --pushgateway=off
+    check_rc "[pushgateway] off: post-install.sh --pushgateway=off" "${rc}" /w/off.out /w/off.err
+    check "[pushgateway] off: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    pushgateway_state off off
+    pushgateway_saved off off
+
+    # Another value stops post-install.sh before any download.
+    before="$(tree_digest "${TREE}")"
+    pushgateway_reset_calls
+    post_install bad-opt localtest --pushgateway=maybe
+    check_eq "[pushgateway] bad-opt: post-install.sh --pushgateway=maybe rc" "${rc}" 2
+    check "[pushgateway] bad-opt: stderr has \"ERROR: --pushgateway must be on or off, not 'maybe'\"" \
+        has_line "ERROR: --pushgateway must be on or off, not 'maybe'" /w/bad-opt.err
+    check "[pushgateway] bad-opt: no curl call (nothing downloaded)" test ! -s "${S}/curl-calls"
+    check "[pushgateway] bad-opt: no docker call" test ! -s "${S}/docker-calls"
+    check "[pushgateway] bad-opt: no install log written" test ! -e "${LOG}"
+    check_eq "[pushgateway] bad-opt: ${TREE} unchanged (paths, modes, owners, mtimes, contents)" "$(tree_digest "${TREE}")" "${before}"
+    pushgateway_saved bad-opt off
+
+    # And install.sh, in place, before it changes prometheus.yml or the stack.
+    before="$(sha256sum < "${TREE}/prometheus/prometheus.yml")"
+    pushgateway_reset_calls
+    PUSHGATEWAY=maybe installer bad-env
+    check_rc_nonzero "[pushgateway] bad-env: install.sh with PUSHGATEWAY=maybe" "${rc}"
+    check "[pushgateway] bad-env: output has \"[monitoring-install][ERROR] Invalid PUSHGATEWAY value 'maybe': use on or off\"" \
+        has_line "[monitoring-install][ERROR] Invalid PUSHGATEWAY value 'maybe': use on or off" /w/bad-env.out
+    check_not "[pushgateway] bad-env: no 'compose … up' call" grep -q -E '^docker compose .* up( |$)' "${S}/docker-calls"
+    check_eq "[pushgateway] bad-env: prometheus.yml unchanged" "$(sha256sum < "${TREE}/prometheus/prometheus.yml")" "${before}"
+    pushgateway_saved bad-env off
 }
 
 # ---------------------------------------------------------------------------
@@ -1622,6 +1781,7 @@ case "${SCENARIO}" in
     fail-dcgm)              scenario_fail_dcgm ;;
     opts)                   scenario_opts ;;
     retention)              scenario_retention ;;
+    pushgateway)            scenario_pushgateway ;;
     bake)                   scenario_bake ;;
     offline-boot)           scenario_offline_boot ;;
     baked-default)          scenario_baked_default ;;

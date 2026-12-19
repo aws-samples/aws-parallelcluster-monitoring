@@ -15,7 +15,8 @@ must reach Prometheus only from the monitoring node's own sources:
     without a limit, under the same job label.
   - ReservedNamesTest: every metric name that a dashboard or a rule file
     reads is one that the filter reserves, a per-node name (node_*, DCGM_*)
-    or one of three names listed here, and the pushgateway job drops the
+    or one of three names listed here, and the pushgateway job, which is
+    part of the configuration only when the Pushgateway is on, drops the
     reserved names too.
   - SameNodeTargetsTest: the targets on the monitoring node are written
     127.0.0.1:<port>. Where /etc/hosts maps localhost to ::1 as well,
@@ -106,8 +107,9 @@ PER_NODE_RE = re.compile(r"node_.+|DCGM_.+")
 OTHER_NAMES = {"up", "aws_parallelcluster_monitoring_install_failed", "dcgm_nv"}
 
 # Every file with static targets, and how many are on the monitoring node.
-STATIC_TARGET_FILES = (("prometheus.yml", 4), ("prometheus-pcs.yml", 4), ("prometheus-res.yml", 0),
-                       ("scrape-slurm-native.yml", 5), ("scrape-slurm-exporter.yml", 1))
+STATIC_TARGET_FILES = (("prometheus.yml", 3), ("prometheus-pcs.yml", 3), ("prometheus-res.yml", 0),
+                       ("scrape-slurm-native.yml", 5), ("scrape-slurm-exporter.yml", 1),
+                       (q.PUSHGATEWAY_FRAGMENT, 1))
 TARGETS_RE = re.compile(r"^(\s*)- targets: \[([^\]]*)\]\s*$")
 # An IPv4 address, or the placeholder that the installer replaces with the
 # address of the AWS PCS controller.
@@ -503,23 +505,23 @@ class ReservedNamesTest(unittest.TestCase):
         names = names_read()
         dropped = sorted(n for n in names if reserved(n)) + [
             "up", "aws_parallelcluster_monitoring_install_failed", "node_textfile_mtime_seconds"]
-        for config in q.CONFIGS:
-            text = q.read(os.path.join(q.PROMETHEUS, config))
-            rules = relabel_rules(q.jobs(text)["pushgateway"])
-            with self.subTest(config=config):
-                # The first rule is the one that test_queries.py checks.
-                self.assertEqual(q.drop_rule_problems(config, text), [])
-                self.assertEqual(rules, [
-                    {"source_labels": ["__name__"], "regex": q.DROP_REGEX, "action": "drop"},
-                    {"source_labels": ["__name__"], "regex": PUSH_DROP_REGEX, "action": "drop"}])
-                # honor_labels lets a push copy any target's labels.
-                for labels in ({"job": "userjob"},
-                               {"job": "ec2_instances", "instance_name": "HeadNode", "instance": "10.0.0.10:9100"},
-                               {"job": "slurm_openmetrics", "instance": "localhost:6820"}):
-                    self.assertEqual([n for n in dropped if relabel(rules, dict(labels, __name__=n)) is not None],
-                                     [])
-                    for name in ("node_cpu_seconds_total", "DCGM_FI_DEV_GPU_UTIL", "my_metric"):
-                        self.assertIsNotNone(relabel(rules, dict(labels, __name__=name)), name)
+        # The job as the installer puts it into both configurations when
+        # the Pushgateway is on.
+        text = q.pushgateway_fragment()
+        rules = relabel_rules(q.jobs(text)["pushgateway"])
+        # The first rule is the one that test_queries.py checks.
+        self.assertEqual(q.drop_rule_problems(q.PUSHGATEWAY_FRAGMENT, text), [])
+        self.assertEqual(rules, [
+            {"source_labels": ["__name__"], "regex": q.DROP_REGEX, "action": "drop"},
+            {"source_labels": ["__name__"], "regex": PUSH_DROP_REGEX, "action": "drop"}])
+        # honor_labels lets a push copy any target's labels.
+        for labels in ({"job": "userjob"},
+                       {"job": "ec2_instances", "instance_name": "HeadNode", "instance": "10.0.0.10:9100"},
+                       {"job": "slurm_openmetrics", "instance": "localhost:6820"}):
+            with self.subTest(labels=labels):
+                self.assertEqual([n for n in dropped if relabel(rules, dict(labels, __name__=n)) is not None], [])
+                for name in ("node_cpu_seconds_total", "DCGM_FI_DEV_GPU_UTIL", "my_metric"):
+                    self.assertIsNotNone(relabel(rules, dict(labels, __name__=name)), name)
 
 
 class SameNodeTargetsTest(unittest.TestCase):
@@ -532,7 +534,8 @@ class SameNodeTargetsTest(unittest.TestCase):
                 self.assertEqual(problems, [])
                 self.assertEqual(same_node, expected)
                 total += same_node
-        self.assertEqual(total, 14)
+        # The Pushgateway's target is in one file, for both configurations.
+        self.assertEqual(total, 13)
 
     def test_no_other_file_has_static_targets(self):
         found = sorted(os.path.basename(path) for path in glob.glob(os.path.join(q.PROMETHEUS, "*.yml"))

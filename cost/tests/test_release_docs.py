@@ -283,16 +283,22 @@ class ReleaseNotesTest(unittest.TestCase):
 
     def test_the_third_verify_command_lists_the_same_node_targets(self):
         # The ports that the section names, against the static targets.
+        # v3.4.4 always ran the Pushgateway. Since the release after it, the
+        # Pushgateway is off by default, and port 9091 is a target only
+        # where the installer adds the job of scrape-pushgateway.yml: the
+        # section's list holds with the Pushgateway on.
         self.assertIn("9090, 9091 and 9106 everywhere, 6820 (5 targets) or 9092 on ParallelCluster, and 9100 on "
                       "AWS PCS", self.prose)
         ports = {}
-        for name in ("prometheus.yml", "prometheus-pcs.yml", "scrape-slurm-native.yml", "scrape-slurm-exporter.yml"):
+        for name in ("prometheus.yml", "prometheus-pcs.yml", "scrape-slurm-native.yml", "scrape-slurm-exporter.yml",
+                     q.PUSHGATEWAY_FRAGMENT):
             ports[name] = sorted(re.findall(r"- targets: \['127\.0\.0\.1:(\d+)'\]",
                                             read(os.path.join(q.PROMETHEUS, name))))
-        self.assertEqual(ports, {"prometheus.yml": ["9090", "9091", "9092", "9106"],
-                                 "prometheus-pcs.yml": ["9090", "9091", "9100", "9106"],
+        self.assertEqual(ports, {"prometheus.yml": ["9090", "9092", "9106"],
+                                 "prometheus-pcs.yml": ["9090", "9100", "9106"],
                                  "scrape-slurm-native.yml": ["6820"] * 5,
-                                 "scrape-slurm-exporter.yml": ["9092"]})
+                                 "scrape-slurm-exporter.yml": ["9092"],
+                                 q.PUSHGATEWAY_FRAGMENT: ["9091"]})
 
     def test_the_manual_nginx_fix_uses_the_installers_compose_project(self):
         self.assertIn('MONITORING_DIR_NAME="aws-parallelcluster-monitoring"', read(POST_INSTALL))

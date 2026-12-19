@@ -223,39 +223,49 @@ detect_slurm_metrics_source() {
 }
 
 # ---------------------------------------------------------------------------
-# Replace the Slurm scrape jobs of a ParallelCluster prometheus.yml with the
-# jobs of a snippet (prometheus/scrape-slurm-exporter.yml or
-# scrape-slurm-native.yml): the lines between "  # BEGIN slurm_metrics" and
-# "  # END slurm_metrics" become the snippet without its leading comment and
-# empty lines, indented by two spaces. Returns 1 and leaves the file as it
-# is unless both lines are there, for example in a prometheus.yml that the
-# operator maintains. Rewrites the file in place, so it keeps its mode
-# (Prometheus reads it as nobody), its owner and its inode.
-#   set_slurm_scrape_jobs <prometheus.yml> <snippet>
+# Fill or empty a marked block of scrape jobs in a prometheus.yml:
+#   set_scrape_block <prometheus.yml> <name> [<snippet>]
+# The lines between "  # BEGIN <name>" and "  # END <name>" become the jobs
+# of the snippet: the snippet without its leading comment and empty lines,
+# indented by two spaces. Without a snippet, the block becomes empty.
+# Returns 1 and leaves the file as it is unless both lines are there, for
+# example in a prometheus.yml that the operator maintains. Rewrites the file
+# in place, so it keeps its mode (Prometheus reads it as nobody), its owner
+# and its inode.
 # ---------------------------------------------------------------------------
-set_slurm_scrape_jobs() {
-    local config="$1" snippet="$2" tmp
-    grep -qx '  # BEGIN slurm_metrics' "${config}" || return 1
-    grep -qx '  # END slurm_metrics' "${config}" || return 1
+set_scrape_block() {
+    local config="$1" name="$2" snippet="${3:-}" tmp
+    grep -qxF -- "  # BEGIN ${name}" "${config}" || return 1
+    grep -qxF -- "  # END ${name}" "${config}" || return 1
     tmp="$(mktemp)"
-    awk -v snippet="${snippet}" '
-        $0 == "  # BEGIN slurm_metrics" {
+    awk -v snippet="${snippet}" -v begin="  # BEGIN ${name}" -v end="  # END ${name}" '
+        $0 == begin {
             print
             body = 0
-            while ((getline line < snippet) > 0) {
+            while (snippet != "" && (getline line < snippet) > 0) {
                 if (!body && (line ~ /^#/ || line == "")) continue
                 body = 1
                 print (line == "" ? "" : "  " line)
             }
-            close(snippet)
+            if (snippet != "") close(snippet)
             skip = 1
             next
         }
-        $0 == "  # END slurm_metrics" { skip = 0 }
+        $0 == end { skip = 0 }
         !skip { print }
     ' "${config}" > "${tmp}"
     cat "${tmp}" > "${config}"
     rm -f "${tmp}"
+}
+
+# ---------------------------------------------------------------------------
+# Replace the Slurm scrape jobs of a ParallelCluster prometheus.yml with the
+# jobs of a snippet (prometheus/scrape-slurm-exporter.yml or
+# scrape-slurm-native.yml), in the block "slurm_metrics" (set_scrape_block):
+#   set_slurm_scrape_jobs <prometheus.yml> <snippet>
+# ---------------------------------------------------------------------------
+set_slurm_scrape_jobs() {
+    set_scrape_block "$1" slurm_metrics "$2"
 }
 
 # ---------------------------------------------------------------------------
@@ -601,7 +611,9 @@ remove_legacy_cost_collector() {
 # ---------------------------------------------------------------------------
 # Delete the Pushgateway group that old releases pushed (job="cost").
 # DELETE returns 202 even when the group is absent. Non-fatal: Prometheus
-# drops pushed cluster_cost_* series at scrape anyway.
+# drops pushed cluster_cost_* series at scrape anyway. install.sh calls this
+# only when the Pushgateway is on: when it is off, its container is removed,
+# and the group with it.
 # ---------------------------------------------------------------------------
 delete_legacy_cost_push_group() {
     local _
@@ -809,6 +821,101 @@ prometheus_retention_size() {
 }
 
 # ---------------------------------------------------------------------------
+# Print whether this head or login node runs the Pushgateway: on or off.
+# Nothing in the stack has pushed to it since v3.0, and it takes pushes
+# without authentication from every local account and every SSM
+# port-forwarding client, so it runs only where the operator turns it on.
+# The first source that gives a value wins:
+#   1. PUSHGATEWAY (post-install.sh --pushgateway=on|off). It is saved to
+#      ${MONITORING_ETC_DIR}/pushgateway.env, so later re-runs and upgrades
+#      keep it. Any value but on and off stops the install.
+#   2. The value an earlier run saved there.
+#   3. off.
+# ---------------------------------------------------------------------------
+pushgateway_choice() {
+    local env_file="${MONITORING_ETC_DIR}/pushgateway.env" saved=""
+    if [[ -n "${PUSHGATEWAY:-}" ]]; then
+        [[ "${PUSHGATEWAY}" == on || "${PUSHGATEWAY}" == off ]] \
+            || die "Invalid PUSHGATEWAY value '${PUSHGATEWAY}': use on or off"
+        if ! { install -d -m 0755 "${MONITORING_ETC_DIR}" \
+                && printf 'PUSHGATEWAY=%s\n' "${PUSHGATEWAY}" > "${env_file}.new" \
+                && chmod 0644 "${env_file}.new" \
+                && mv -f "${env_file}.new" "${env_file}"; }; then
+            die "Could not save the Pushgateway choice to ${env_file}"
+        fi
+        echo "${PUSHGATEWAY}"
+        return 0
+    fi
+    if [[ -r "${env_file}" ]]; then
+        saved="$(sed -n 's/^PUSHGATEWAY=//p' "${env_file}" | tail -n 1)" || saved=""
+        if [[ "${saved}" == on || "${saved}" == off ]]; then
+            echo "${saved}"
+            return 0
+        fi
+        warn "Ignoring ${env_file}: no valid PUSHGATEWAY line"
+    fi
+    echo off
+}
+
+# ---------------------------------------------------------------------------
+# Turn the Pushgateway on or off in the install tree, before the stack
+# starts:
+#   set_pushgateway on|off
+#   - prometheus.yml: its scrape job (prometheus/scrape-pushgateway.yml) in
+#     the block "pushgateway" (set_scrape_block), or an empty block;
+#   - nginx: its route, nginx/pushgateway.location, copied to nginx/conf.d/,
+#     where nginx.conf includes *.location, or no such file;
+#   - Compose: COMPOSE_PROFILES=pushgateway, the profile of its service in
+#     compose/head.yml, exported for the installer's compose commands, or
+#     empty.
+# With the Pushgateway off, nothing of the stack listens on 127.0.0.1:9091,
+# and any local account could. So no scrape job and no nginx route may then
+# name that port: Prometheus would store what that account serves, and
+# nginx would serve it at Grafana's origin. The running nginx and
+# Prometheus load both files when the installer reloads them.
+# ---------------------------------------------------------------------------
+set_pushgateway() {
+    local state="$1" config="${MONITORING_HOME}/prometheus/prometheus.yml"
+    local location="${MONITORING_HOME}/nginx/conf.d/pushgateway.location" snippet=""
+    if [[ "${state}" == on ]]; then
+        snippet="${MONITORING_HOME}/prometheus/scrape-pushgateway.yml"
+    fi
+    if ! set_scrape_block "${config}" pushgateway "${snippet}"; then
+        if [[ "${state}" == on ]]; then
+            warn "${config} has no pushgateway block (the lines '  # BEGIN pushgateway' and '  # END pushgateway'): keeping its scrape jobs as they are. To scrape the Pushgateway, add the job of ${snippet} to it"
+        else
+            warn "${config} has no pushgateway block (the lines '  # BEGIN pushgateway' and '  # END pushgateway'): keeping its scrape jobs as they are. The Pushgateway is off, so nothing of the stack listens on 127.0.0.1:9091: remove a job that scrapes that port"
+        fi
+    fi
+    if [[ "${state}" == on ]]; then
+        install -m 0644 "${MONITORING_HOME}/nginx/pushgateway.location" "${location}" \
+            || die "Could not install ${location}"
+        export COMPOSE_PROFILES=pushgateway
+        log "Pushgateway: on"
+    else
+        rm -f "${location}"
+        export COMPOSE_PROFILES=
+        log "Pushgateway: off (post-install.sh --pushgateway=on turns it on)"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# With the Pushgateway off, stop and remove its container: the one that a
+# release before this option always ran, or that an earlier run with
+# --pushgateway=on started. Compose leaves a container alone when its
+# service's profile isn't active, so `up -d` doesn't remove it. Called last,
+# after nginx and Prometheus have loaded a configuration without the
+# Pushgateway's route and scrape job, so that nothing of the stack points at
+# 127.0.0.1:9091 when the port becomes free. Without a container, Compose
+# prints "No stopped containers" and succeeds. A failure only warns: the
+# Pushgateway then keeps running, and no route or job leads to it.
+# ---------------------------------------------------------------------------
+remove_pushgateway_container() {
+    docker compose -f "${MONITORING_HOME}/compose/head.yml" -p monitoring-head rm --stop --force pushgateway \
+        || warn "Could not remove the Pushgateway's container: it may still run, without a route in nginx or a scrape job in Prometheus. See 'docker ps -a'"
+}
+
+# ---------------------------------------------------------------------------
 # Print a field of Prometheus's /api/v1/status/runtimeinfo, or nothing when
 # Prometheus doesn't answer:
 #   prometheus_runtimeinfo lastConfigTime|reloadConfigSuccess
@@ -825,8 +932,8 @@ prometheus_runtimeinfo() {
 # Prometheus reads prometheus.yml and its rule files only when it starts or
 # reloads, and Compose doesn't recreate the container when only these
 # bind-mounted files change. Send it SIGHUP, so that an in-place upgrade or
-# a re-run loads rules/cost.yml, the Pushgateway drop rule and the scrape
-# jobs that this run wrote. Prometheus keeps running through a reload: no gap
+# a re-run loads rules/cost.yml and the scrape jobs that this run wrote,
+# with or without the Pushgateway's. Prometheus keeps running through a reload: no gap
 # in its data, and 127.0.0.1:9090 stays bound. compose/head.yml mounts the
 # prometheus directory, so Prometheus sees the files that tar and sed -i
 # replaced. Called last on head/login nodes, so a failure here leaves every

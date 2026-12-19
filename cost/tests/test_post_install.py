@@ -28,7 +28,7 @@ SLUG = "aws-samples/aws-parallelcluster-monitoring"
 # The absolute paths of post-install.sh that the sandbox moves.
 ROOTS = ("/etc/parallelcluster", "/var/log", "/var/lib/prometheus", "/opt", "/home/ubuntu")
 OPTIONS = ("Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, "
-           "--offline")
+           "--offline, --pushgateway=on|off")
 USAGE = "Usage: post-install.sh [ref] [repo_slug] [options]. " + OPTIONS
 RULE = "============================================================="
 LOGGER = "logger -t aws-parallelcluster-monitoring -p user.warning -- "
@@ -86,7 +86,7 @@ ID = '#!/bin/bash\ngrep -qxF -- "${1:-}" "${STUB}/users" 2>/dev/null\n'
 # The stand-in for installer/install.sh.
 INSTALLER = r'''#!/bin/bash
 offline="${MONITORING_OFFLINE:-0}" role="${MONITORING_ROLE:-}" size="${PROMETHEUS_RETENTION_SIZE:-}"
-echo "stand-in installer: offline=${offline} role=${role} size=${size}"
+echo "stand-in installer: offline=${offline} role=${role} size=${size} pushgateway=${PUSHGATEWAY:-}"
 echo "files: ${MONITORING_NODE_TYPE_FILE:-none} ${MONITORING_COMPONENT_FILE:-none}"
 for ((i = 1; i <= ${FAKE_LINES:-0}; i++)); do echo "line ${i}"; done
 if [[ -n "${FAKE_NODE_TYPE:-}" ]]; then printf '%s\n' "${FAKE_NODE_TYPE}" > "${MONITORING_NODE_TYPE_FILE}"; fi
@@ -171,10 +171,10 @@ class PostInstallCase(unittest.TestCase):
         self.assertFalse(os.path.exists(self.home))
         self.assertFalse(os.path.exists(self.log))
 
-    def assert_installed(self, result, handed="offline=0 role= size="):
+    def assert_installed(self, result, handed="offline=0 role= size=", pushgateway=""):
         """The install succeeded, and the installer got these values."""
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("stand-in installer: %s\n" % handed, result.stdout)
+        self.assertIn("stand-in installer: %s pushgateway=%s\n" % (handed, pushgateway), result.stdout)
         self.assertEqual(q.read(os.path.join(self.home, "from")), "the tarball\n")
         self.assertEqual(os.listdir(self.box.tmp), [])
 
@@ -249,7 +249,7 @@ class ArgumentsTest(PostInstallCase):
 
     def test_unknown_options_are_refused(self):
         for option in ("--bogus", "--compute-failure=maybe", "--compute-failure", "--prometheus-retention-size=",
-                       "--prometheus-retention-size", "--offline=yes", "-x"):
+                       "--prometheus-retention-size", "--offline=yes", "--pushgateway", "--pushgateway=", "-x"):
             for args in ((option, "localtest"), ("localtest", option)):
                 with self.subTest(args=args):
                     self.assert_refused(self.run_script(*args),
@@ -279,6 +279,36 @@ class ArgumentsTest(PostInstallCase):
 
     def test_an_empty_size_in_the_environment_is_no_size(self):
         self.assert_installed(self.run_script("localtest", PROMETHEUS_RETENTION_SIZE=""))
+
+    def test_the_pushgateway_choice_reaches_the_installer(self):
+        for value in ("on", "off"):
+            with self.subTest(option=value):
+                result = self.run_script("localtest", "--pushgateway=" + value)
+                self.assert_installed(result, pushgateway=value)
+                self.assertEqual(result.stderr, "")
+            with self.subTest(environment=value):
+                self.assert_installed(self.run_script("localtest", PUSHGATEWAY=value), pushgateway=value)
+        # Anywhere among the arguments, as every option.
+        self.assert_installed(self.run_script("--pushgateway=on", "localtest", "example/fork", "--role", "login"),
+                              "offline=0 role=login size=", pushgateway="on")
+
+    def test_without_the_option_the_installer_decides(self):
+        # No choice is handed on: the installer keeps a saved one, or off.
+        for env in ({}, {"PUSHGATEWAY": ""}):
+            with self.subTest(environment=env):
+                self.assert_installed(self.run_script("localtest", **env), pushgateway="")
+
+    def test_the_pushgateway_option_wins_over_the_environment(self):
+        self.assert_installed(self.run_script("localtest", "--pushgateway=off", PUSHGATEWAY="on"), pushgateway="off")
+        self.assert_installed(self.run_script("localtest", "--pushgateway=on", PUSHGATEWAY="maybe"), pushgateway="on")
+
+    def test_another_pushgateway_value_is_refused_before_any_download(self):
+        for value in ("maybe", "ON", "On", "1", "true", "on ", "off;id"):
+            message = "ERROR: --pushgateway must be on or off, not '%s'\n" % value
+            with self.subTest(option=value):
+                self.assert_refused(self.run_script("localtest", "--pushgateway=" + value), message)
+            with self.subTest(environment=value):
+                self.assert_refused(self.run_script("localtest", PUSHGATEWAY=value), message)
 
 
 class ResolveLatestTest(PostInstallCase):
@@ -419,7 +449,7 @@ class HandoffTest(PostInstallCase):
         self.assertEqual(stat.S_IMODE(os.stat(self.log).st_mode), 0o600)
         log = q.read(self.log)
         self.assertNotIn("an earlier run", log)
-        for line in ("stand-in installer: offline=0 role= size=", "line 1", "line 3"):
+        for line in ("stand-in installer: offline=0 role= size= pushgateway=", "line 1", "line 3"):
             self.assertIn("\n%s\n" % line, log)
         # The installer runs under bash -x, and the trace goes to the log.
         self.assertIn("\n+ echo 'line 3'\n", log)
@@ -611,7 +641,7 @@ class OfflineTest(PostInstallCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.split("\n")[0],
                                  "Offline mode: using v9.9 baked into this AMI (%s); no download" % self.home)
-                self.assertIn("\nstand-in installer: offline=1 role= size=\n", result.stdout)
+                self.assertIn("\nstand-in installer: offline=1 role= size= pushgateway=\n", result.stdout)
                 self.assertEqual(self.urls(), [])
                 self.assertEqual(q.read(os.path.join(self.home, "from")), "the AMI\n")
                 self.assertTrue(os.path.exists(os.path.join(self.home, ".ami-bake")))

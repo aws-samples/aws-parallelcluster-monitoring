@@ -11,11 +11,19 @@
 #
 # Every service listens on 127.0.0.1 only, except nginx (ports 80 and 443),
 # node-exporter (9100, which Prometheus scrapes at the private IP) and
-# Grafana, which serves HTTP only on a Unix socket, for nginx.
+# Grafana, which serves HTTP only on a Unix socket, for nginx. The
+# Pushgateway runs only when the operator turns it on.
 #
 services:
+  # Off by default: nothing in the stack pushes to it, and it takes pushes
+  # without authentication from every local account. The profile keeps
+  # Compose from starting it unless COMPOSE_PROFILES=pushgateway is set,
+  # which installer/install.sh does for post-install.sh --pushgateway=on
+  # (set_pushgateway in installer/common.sh). The installer then also adds
+  # its scrape job and its nginx route.
   pushgateway:
     container_name: pushgateway
+    profiles: ['pushgateway']
     network_mode: host
     pid: host
     restart: unless-stopped

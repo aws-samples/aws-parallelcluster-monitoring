@@ -23,11 +23,11 @@
 #             pcs-gpu | pcsla-login | pcsla-compute | res-desktop
 #   scenario  default | prebaked | res-twice | latest-redirect |
 #             latest-unresolvable | fail-late | fail-early | fail-dcgm |
-#             opts | retention | logs | credentials | slurm-metrics | bake |
-#             offline-boot | baked-default | offline-no-marker |
-#             offline-latest | offline-mismatch | offline-head |
-#             offline-runtime-down | offline-gpu-no-toolkit |
-#             offline-continue
+#             opts | retention | pushgateway | logs | credentials |
+#             slurm-metrics | bake | offline-boot | baked-default |
+#             offline-no-marker | offline-latest | offline-mismatch |
+#             offline-head | offline-runtime-down |
+#             offline-gpu-no-toolkit | offline-continue
 #   inside.sh describes the roles and the scenarios.
 #
 # The scenarios default, bake, offline-boot, baked-default and fail-dcgm
