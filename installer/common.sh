@@ -1946,6 +1946,18 @@ container_ports() {
 }
 
 # ---------------------------------------------------------------------------
+# Print the listeners on the ports of a container of the stack, as ss
+# prints them: container_port_listeners <container>. Nothing when nothing
+# listens there, and for a container without a port.
+# ---------------------------------------------------------------------------
+container_port_listeners() {
+    local ports
+    ports="$(container_ports "$1")"
+    [[ -n "${ports}" ]] || return 0
+    ss -Hltnp "( sport = :${ports// / or sport = :} )" </dev/null 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------------------
 # Check that the containers of a Compose project stay up:
 #   containers_stay_up <compose project> <seconds>
 # docker compose up succeeds once it has started the containers. When a
@@ -1977,7 +1989,8 @@ container_ports() {
 # ---------------------------------------------------------------------------
 containers_stay_up() {
     local project="$1" seconds="$2" names name before="" state now restarts not_up=""
-    local status ports filter listeners holders what verb entry hint
+    local status ports listeners holders what verb entry hint
+    local waiting="" still started="" waited=0 first count span left
     local state_re='^([a-z]+)/([0-9]+)$'
     CONTAINERS_NOT_UP=""
     names="$(docker ps -a --filter "label=com.docker.compose.project=${project}" --format '{{.Names}}' 2>/dev/null)" \
@@ -2002,24 +2015,74 @@ containers_stay_up() {
         restarts=$(( 10#${now##*/} - 10#${state##*/} ))
         # A container that was made again counts from zero.
         if [[ "${restarts}" -lt 0 ]]; then restarts=$(( 10#${now##*/} )); fi
-        if [[ "${now%%/*}" != running || "${restarts}" != 0 ]]; then
-            not_up="${not_up}${name} ${now%%/*} ${restarts}"$'\n'
+        if [[ "${now%%/*}" == restarting && "${restarts}" == 0 && -z "$(container_port_listeners "${name}")" ]]; then
+            # In Docker's wait before its next start, with its port free.
+            ports="$(container_ports "${name}")"
+            what=""
+            if [[ -n "${ports}" ]]; then what=", and nothing listens on port ${ports}"; fi
+            if [[ "${ports}" == *" "* ]]; then what=", and nothing listens on ports ${ports// / and }"; fi
+            log "The container ${name} is not running yet: Docker waits up to 60 s before it starts a container again whose earlier starts failed${what}. Waiting for Docker to start it, up to 65 s"
+            waiting="${waiting}${name} ${state##*/} ${now##*/}"$'\n'
+        elif [[ "${now%%/*}" != running || "${restarts}" != 0 ]]; then
+            not_up="${not_up}${name} ${now%%/*} ${restarts} ${seconds}"$'\n'
         fi
     done <<<"${before}"
+    # The containers in Docker's wait: until Docker has started each, or
+    # its start failed again, which moves the count.
+    while [[ -n "${waiting}" && "${waited}" -lt 65 ]]; do
+        sleep 5
+        waited=$((waited + 5))
+        still=""
+        while read -r name first count; do
+            [[ -n "${name}" ]] || continue
+            now="$(docker inspect -f '{{.State.Status}}/{{.RestartCount}}' "${name}" </dev/null 2>/dev/null)" || now=""
+            if [[ "${now}" == "restarting/${count}" ]]; then
+                still="${still}${name} ${first} ${count}"$'\n'
+                continue
+            fi
+            if [[ "${now%%/*}" == running ]]; then
+                log "Docker started the container ${name} again, after ${waited} s"
+            fi
+            started="${started}${name} ${first}"$'\n'
+        done <<<"${waiting}"
+        waiting="${still}"
+    done
+    # Those that left the wait are checked as any other: their state again,
+    # <seconds> later, with the restarts since the first read.
+    if [[ -n "${started}" ]]; then
+        sleep "${seconds}"
+        span=$((seconds + waited + seconds))
+        while read -r name first; do
+            [[ -n "${name}" ]] || continue
+            now="$(docker inspect -f '{{.State.Status}}/{{.RestartCount}}' "${name}" </dev/null 2>/dev/null)" || now=""
+            [[ "${now}" =~ ${state_re} ]] || now="missing/${first}"
+            restarts=$(( 10#${now##*/} - 10#${first} ))
+            if [[ "${restarts}" -lt 0 ]]; then restarts=$(( 10#${now##*/} )); fi
+            if [[ "${now%%/*}" != running || "${restarts}" != 0 ]]; then
+                not_up="${not_up}${name} ${now%%/*} ${restarts} ${span}"$'\n'
+            fi
+        done <<<"${started}"
+    fi
+    # Docker starts a container again within 60 s. One that it didn't
+    # start is reported, with the time that this waited.
+    while read -r name first count; do
+        [[ -n "${name}" ]] || continue
+        not_up="${not_up}${name} restarting 0 $((seconds + waited)) ${waited}"$'\n'
+    done <<<"${waiting}"
     # The report comes after every read, so that it ends the output, and is
     # in the lines of the install log that post-install.sh shows on a failure.
-    while read -r name status restarts; do
+    while read -r name status restarts span left; do
         [[ -n "${name}" ]] || continue
-        entry="status ${status}, ${restarts} restarts in ${seconds} s"
-        if [[ "${restarts}" == 1 ]]; then entry="status ${status}, 1 restart in ${seconds} s"; fi
+        entry="status ${status}, ${restarts} restarts in ${span} s"
+        if [[ "${restarts}" == 1 ]]; then entry="status ${status}, 1 restart in ${span} s"; fi
         log "The container ${name} does not stay up: ${entry}" >&2
         ports="$(container_ports "${name}")"
         if [[ -n "${ports}" ]]; then
-            what="port ${ports}" verb=is filter="sport = :${ports}"
+            what="port ${ports}" verb=is
             if [[ "${ports}" == *" "* ]]; then
-                what="ports ${ports// / and }" verb=are filter="sport = :${ports// / or sport = :}"
+                what="ports ${ports// / and }" verb=are
             fi
-            listeners="$(ss -Hltnp "( ${filter} )" </dev/null 2>/dev/null)" || listeners=""
+            listeners="$(container_port_listeners "${name}")"
             if [[ -z "${listeners}" ]]; then
                 log "Nothing listens on ${what}, which ${name} needs" >&2
                 entry="${entry}; nothing listens on ${what}"
@@ -2037,6 +2100,11 @@ containers_stay_up() {
                     entry="${entry}; ${what} ${verb} in use"
                 fi
             fi
+        fi
+        if [[ -n "${left}" ]]; then
+            # After the listeners' part with a comma, else as a part of its own.
+            if [[ -n "${ports}" ]]; then entry="${entry},"; else entry="${entry};"; fi
+            entry="${entry} and Docker did not start the container again in ${left} s"
         fi
         # Prometheus has a memory limit, and logs nothing when the kernel
         # stops it there: the entry names the limit too.

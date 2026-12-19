@@ -2111,7 +2111,12 @@ ended with `Done.` before.
     lines. On a compute node and on a RES desktop the install goes on,
     with one warning in its log and in the journal: an image with its own
     node_exporter works today, with that exporter's metrics, and a failure
-    would keep such nodes from booting.
+    would keep such nodes from booting. After starts that failed, Docker
+    waits before the next one, up to 60 s, and Compose doesn't start a
+    container in that wait. So when the installer finds a container
+    there and nothing holds its port, as right after the other process
+    was stopped, it waits for Docker's start, for up to 65 s, and then
+    checks the container as any other.
   - **Check:** the install log of a node whose containers stay up has no
     line with `does not stay up`. Where another process holds a
     container's port, the install of a head or login node ends with
@@ -2375,7 +2380,10 @@ ended with `Done.` before.
   - `These containers of the monitoring stack don't stay up: <containers>. …`,
     on a head or login node, also at this upgrade. Stop the process that
     holds the container's port, which the message names, or take it out
-    of the image, and run the installer again. Until that run succeeds,
+    of the image, and run the installer again. That run can take a minute
+    longer: it waits until Docker has started the container, which Docker
+    does up to 60 s after the last start that failed. Until that run
+    succeeds,
     the node is between two releases: its containers and their
     configuration are this release's, and the Slurm snapshot, the
     collectors and their units are still those of the release that it
@@ -2417,7 +2425,9 @@ ended with `Done.` before.
   install went on without checking the packages' signatures.
 - **Every install takes a few seconds longer:** the check of the
   containers waits 10 s on a head or login node and 3 s on a compute
-  node.
+  node. On a node where a container's earlier starts failed and nothing
+  holds its port now, it waits up to 65 s more, for Docker to start the
+  container again.
 - **Packages and files.** `bc` and `curl` are no longer installed.
   Scripts that an earlier release copied to `/usr/local/bin` stay there,
   and no new ones are copied in bulk. On Ubuntu the install log names

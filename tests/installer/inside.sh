@@ -271,8 +271,15 @@
 #                        line and the container's last log lines. On
 #                        pc-compute the install succeeds, with those lines,
 #                        one WARN line and the same text in a logger call,
-#                        and no failure record. A run without the switch
-#                        then succeeds without a warning. Every other
+#                        and no failure record. Then the other process
+#                        is gone, and the installer runs while Docker
+#                        still waits before the container's next start
+#                        (state/restart-wait: restarting at both reads,
+#                        with the same count, and no listener): the
+#                        install reads the container every 5 s until
+#                        Docker has started it, checks it once more, and
+#                        ends with Done., without a warning. A run without
+#                        the switch then succeeds too. Every other
 #                        scenario runs the same check, on containers that
 #                        stay up: two reads of each, 10 s apart on a head
 #                        or login node and 3 s on a compute node.
@@ -2701,7 +2708,8 @@ not_up_lines() {
     check "[stay-up] ${l}: sleep-calls has 'sleep $2' (the time between the two reads)" has_line "sleep $2" "${S}/sleep-calls"
 }
 scenario_stay_up() {
-    local msg
+    local msg wait_s=3
+    [[ "${monitoring_node}" == 1 ]] && wait_s=10
     # Another exporter holds port 9100, as on an image that ships its own:
     # Docker starts the stack's node-exporter again and again.
     echo node-exporter > "${S}/crash-loop"
@@ -2736,8 +2744,33 @@ scenario_stay_up() {
         role_checks
     fi
 
-    # The port is free: the container stays up.
+    # The other process is gone, and the installer runs again while Docker
+    # still waits before the container's next start: the status is
+    # restarting at both reads, with the same count, and nothing listens on
+    # the port. Docker starts the container 10 s later.
     rm -f "${S}/crash-loop" "${S}/listeners"
+    echo "node-exporter 3" > "${S}/restart-wait"
+    : > "${S}/logger-calls"
+    : > "${S}/sleep-calls"
+    : > "${S}/docker-calls"
+    post_install freed localtest
+    check_rc "[stay-up] freed: post-install" "${rc}" /w/freed.out /w/freed.err
+    check "[stay-up] freed: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    msg="[monitoring-install] The container node-exporter is not running yet: Docker waits up to 60 s before it starts a container again whose earlier starts failed, and nothing listens on port 9100. Waiting for Docker to start it, up to 65 s"
+    check "[stay-up] freed: install log has '${msg}'" has_line "${msg}" "${LOG}"
+    check "[stay-up] freed: install log has '[monitoring-install] Docker started the container node-exporter again, after 10 s'" \
+        has_line "[monitoring-install] Docker started the container node-exporter again, after 10 s" "${LOG}"
+    check_not "[stay-up] freed: install log has no 'does not stay up' line" has_text 'does not stay up' "${LOG}"
+    check_not "[stay-up] freed: install log has no \"don't stay up\" line" has_text "don't stay up" "${LOG}"
+    check "[stay-up] freed: no logger call" test ! -s "${S}/logger-calls"
+    check_not "[stay-up] freed: stderr has no 'monitoring install FAILED'" has_text 'monitoring install FAILED' /w/freed.err
+    check_eq "[stay-up] freed: reads of node-exporter's status and restart count (two, two of the wait, one after Docker's start)" \
+        "$(grep -c -x -F 'docker inspect -f {{.State.Status}}/{{.RestartCount}} node-exporter' "${S}/docker-calls" || true)" 5
+    check "[stay-up] freed: sleep-calls has the two reads, the wait and the last read: ${wait_s}, 5, 5 and ${wait_s} s" \
+        grep -q -F "sleep ${wait_s} sleep 5 sleep 5 sleep ${wait_s} " <<<"$(tr '\n' ' ' < "${S}/sleep-calls")"
+    rm -f "${S}/restart-wait" "${S}/restart-wait-inspects"
+
+    # The port is free: the container stays up.
     : > "${S}/logger-calls"
     : > "${S}/sleep-calls"
     : > "${S}/docker-calls"

@@ -892,7 +892,14 @@ compute node or a RES desktop and 10 s apart on a head or login node. For a
 container that restarts or has exited, it prints the container's status and
 restarts, the listeners on its port and its last 20 log lines. The usual
 cause is another process on the port, such as a node_exporter that the AMI
-ships, on port 9100. On a compute node and on a RES desktop the install
+ships, on port 9100. After starts that failed, Docker waits before it
+starts a container again, up to 60 s. When the installer finds a container
+in that wait and nothing listens on its port, as right after you stopped
+the other process, it logs
+`[monitoring-install] The container <name> is not running yet: Docker waits up to 60 s before it starts a container again whose earlier starts failed, and nothing listens on port <port>. Waiting for Docker to start it, up to 65 s`,
+waits for that start and then checks the container as any other. So the
+installer can be run again as soon as the port is free. On a compute node
+and on a RES desktop the install
 goes on and succeeds, with one line,
 `[monitoring-install][WARN] These containers of the monitoring stack don't stay up: <containers>. The install goes on. Until they run, this node's metrics are missing, or come from the process that holds the port`,
 which is also in the node's journal

@@ -41,6 +41,12 @@
 #   crash-loop       holds the name of a container that doesn't stay up, as
 #                    when another process holds its port: Docker starts it
 #                    again and again. See inspect and logs.
+#   restart-wait     holds the name of a container and a number N. The
+#                    container is in Docker's wait before its next start,
+#                    as one whose starts failed until the process that held
+#                    its port was stopped: its first N reads by inspect
+#                    answer restarting/12, and every later one running/12,
+#                    as once Docker has started it. See inspect.
 #   prometheus-memory
 #                    holds the memory limit of the prometheus container, in
 #                    bytes, as inspect prints it: 0 for a container without
@@ -97,7 +103,10 @@
 #                               than prometheus, above): running/0. For the
 #                               container that crash-loop names:
 #                               restarting/<n>, where n grows by one at
-#                               every call. Exit 1 for any other name.
+#                               every call. For the container that
+#                               restart-wait names: restarting/12 at its
+#                               first N calls, then running/12. Exit 1 for
+#                               any other name.
 #   logs --tail <n> <name>      for the container that crash-loop names, on
 #                               stderr, the line that node_exporter logs
 #                               when its port is taken; else nothing
@@ -156,6 +165,8 @@ containers_of() {
 started() { cat "${S}"/containers-* 2>/dev/null | grep -qxF -- "$1"; }
 # crash_looping <container>: the switch crash-loop names it.
 crash_looping() { [[ -f "${S}/crash-loop" && "$(cat "${S}/crash-loop")" == "$1" ]]; }
+# restart_waiting <container>: the switch restart-wait names it.
+restart_waiting() { [[ -f "${S}/restart-wait" && "$(cut -d ' ' -f 1 "${S}/restart-wait")" == "$1" ]]; }
 PULL_ERROR='Error response from daemon: Get "https://registry-1.docker.io/v2/": net/http: request canceled while waiting for connection (Client.Timeout exceeded while awaiting headers) (stub)'
 # The drop-in that the installer writes to give the Docker daemon a proxy.
 PROXY_DROPIN=/etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf
@@ -275,6 +286,13 @@ case "${1:-}" in
         elif [[ " $* " == *" {{.State.Status}}/{{.RestartCount}} "* ]] && crash_looping "${name}"; then
             echo "${name}" >> "${S}/crash-loop-inspects"
             echo "restarting/$(grep -c -xF -- "${name}" "${S}/crash-loop-inspects")"
+        elif [[ " $* " == *" {{.State.Status}}/{{.RestartCount}} "* ]] && restart_waiting "${name}"; then
+            echo "${name}" >> "${S}/restart-wait-inspects"
+            if [[ "$(grep -c -xF -- "${name}" "${S}/restart-wait-inspects")" -le "$(cut -d ' ' -f 2 "${S}/restart-wait")" ]]; then
+                echo restarting/12
+            else
+                echo running/12
+            fi
         elif [[ " $* " == *" {{.State.Status}}/{{.RestartCount}} "* && "${name}" != prometheus ]]; then
             started "${name}" || { echo "Error: No such object: ${name}" >&2; exit 1; }
             echo running/0

@@ -1470,7 +1470,7 @@ class ContainersStayUpTest(CommonCase):
                          ["docker logs --tail 20 node-exporter"])
 
     def test_a_container_that_does_not_run(self):
-        for state in ("restarting/4", "exited/0", "created/0", "paused/0", "dead/1"):
+        for state in ("exited/0", "created/0", "paused/0", "dead/1"):
             with self.subTest(state=state):
                 status_text, count = state.split("/")
                 self.containers({"node-exporter": ["running/" + count, state]})
@@ -1483,6 +1483,103 @@ class ContainersStayUpTest(CommonCase):
                                  + "[monitoring-install] Nothing listens on port 9100, which node-exporter needs\n"
                                  + "[monitoring-install] The last 20 log lines of node-exporter:\n"
                                  + "the last log lines of node-exporter\n")
+
+    def test_a_container_in_dockers_wait_whose_port_is_free_gets_the_time_of_that_wait(self):
+        # After a start that failed, Docker waits before the next one, up
+        # to 60 s, and the container has the status restarting meanwhile.
+        # The process that held port 9100 is gone: the count doesn't move
+        # between the two reads, and nothing listens on the port. Docker
+        # starts the container 10 s later, and it stays up.
+        self.containers({"node-exporter": ["restarting/12", "restarting/12", "restarting/12", "running/12"],
+                         "pushgateway": ["running/0"]})
+        self.state("listeners", "")
+        status, summary, out, err = self.stay_up()
+        self.assertEqual((status, summary, err), (0, "", ""))
+        self.assertEqual(out, [
+            "[monitoring-install] The container node-exporter is not running yet: Docker waits up to 60 s before it "
+            "starts a container again whose earlier starts failed, and nothing listens on port 9100. Waiting for "
+            "Docker to start it, up to 65 s",
+            "[monitoring-install] Docker started the container node-exporter again, after 10 s"])
+        # The two reads, 10 s apart; two reads of the wait, 5 s apart; and
+        # the container that Docker started is read again 10 s later, as
+        # any other.
+        self.assertEqual(self.box.calls("sleep"), ["sleep 10", "sleep 5", "sleep 5", "sleep 10"])
+        self.assertEqual(self.box.calls("docker").count(self.INSPECT + "node-exporter"), 5)
+        self.assertEqual(self.box.calls("docker").count(self.INSPECT + "pushgateway"), 2)
+        self.assertEqual(self.box.calls("ss"), ["ss -Hltnp ( sport = :9100 )"])
+        self.assertEqual([call for call in self.box.calls("docker") if call.startswith("docker logs")], [])
+
+    def test_a_container_without_a_port_gets_that_time_too(self):
+        self.containers({"grafana": ["restarting/3", "restarting/3", "running/3"]})
+        status, summary, out, err = self.stay_up(seconds=3)
+        self.assertEqual((status, summary, err), (0, "", ""))
+        self.assertEqual(out, [
+            "[monitoring-install] The container grafana is not running yet: Docker waits up to 60 s before it "
+            "starts a container again whose earlier starts failed. Waiting for Docker to start it, up to 65 s",
+            "[monitoring-install] Docker started the container grafana again, after 5 s"])
+        self.assertEqual(self.box.calls("sleep"), ["sleep 3", "sleep 5", "sleep 3"])
+        self.assertEqual(self.box.calls("ss"), [])
+
+    def test_a_container_that_fails_again_after_dockers_wait_is_reported(self):
+        # Docker started it during the wait, and the start failed again:
+        # the count has grown. One restart since the first read, 25 s ago.
+        self.containers({"node-exporter": ["restarting/12", "restarting/12", "restarting/13"]})
+        self.state("listeners", "")
+        self.state("logs-node-exporter", BIND_ERROR)
+        status, summary, out, err = self.stay_up()
+        self.assertEqual(status, 1)
+        self.assertEqual(summary, "node-exporter (status restarting, 1 restart in 25 s; nothing listens on port 9100)")
+        self.assertEqual(len(out), 1, out)
+        self.assertIn("Waiting for Docker to start it, up to 65 s", out[0])
+        self.assertEqual(err, not_up("node-exporter", "restarting", 1, 25)
+                         + "[monitoring-install] Nothing listens on port 9100, which node-exporter needs\n"
+                         + "[monitoring-install] The last 20 log lines of node-exporter:\n" + BIND_ERROR)
+        self.assertEqual(self.box.calls("sleep"), ["sleep 10", "sleep 5", "sleep 10"])
+
+    def test_a_container_that_stops_after_dockers_start_is_reported(self):
+        self.containers({"node-exporter": ["restarting/12", "restarting/12", "running/12", "restarting/13"]})
+        self.state("listeners", "")
+        status, summary, out, _ = self.stay_up()
+        self.assertEqual(status, 1)
+        self.assertEqual(summary, "node-exporter (status restarting, 1 restart in 25 s; nothing listens on port 9100)")
+        self.assertEqual(out[1:], ["[monitoring-install] Docker started the container node-exporter again, after 5 s"])
+
+    def test_a_container_in_dockers_wait_whose_port_is_held_is_reported_at_once(self):
+        # Another process holds the port: the next start fails as the last
+        # one did, so there is nothing to wait for.
+        self.containers({"node-exporter": ["restarting/12", "restarting/12"]})
+        self.state("listeners", listener(9100, "node_exporter"))
+        status, summary, out, _ = self.stay_up()
+        self.assertEqual((status, out), (1, []))
+        self.assertEqual(summary, "node-exporter (status restarting, 0 restarts in 10 s; port 9100 is held by "
+                                  "node_exporter[1234])")
+        self.assertEqual(self.box.calls("sleep"), ["sleep 10"])
+
+    def test_a_container_that_docker_does_not_start_again_is_reported(self):
+        # Not what Docker does. If it happens, the message says that the
+        # port is free and how long the installer waited.
+        self.containers({"node-exporter": ["restarting/12"]})
+        self.state("listeners", "")
+        status, summary, out, err = self.stay_up()
+        self.assertEqual(status, 1)
+        self.assertEqual(summary, "node-exporter (status restarting, 0 restarts in 75 s; nothing listens on port "
+                                  "9100, and Docker did not start the container again in 65 s)")
+        self.assertEqual(len(out), 1, out)
+        self.assertEqual(self.box.calls("sleep"), ["sleep 10"] + ["sleep 5"] * 13)
+        self.assertEqual(self.box.calls("docker").count(self.INSPECT + "node-exporter"), 15)
+        self.assertTrue(err.startswith(not_up("node-exporter", "restarting", 0, 75)), err)
+
+    def test_one_container_waits_and_another_does_not_stay_up(self):
+        # The one that restarts between the reads is reported, and the one
+        # in Docker's wait still gets its time.
+        self.containers({"node-exporter": ["restarting/12", "restarting/12", "running/12"],
+                         "pushgateway": ["running/1", "running/3"]})
+        self.state("listeners", "")
+        status, summary, out, _ = self.stay_up()
+        self.assertEqual(status, 1)
+        self.assertEqual(summary, "pushgateway (status running, 2 restarts in 10 s; nothing listens on port 9091)")
+        self.assertEqual(len(out), 2, out)
+        self.assertEqual(self.box.calls("sleep"), ["sleep 10", "sleep 5", "sleep 10"])
 
     def test_one_restart(self):
         self.containers({"node-exporter": ["restarting/1", "restarting/2"]})
