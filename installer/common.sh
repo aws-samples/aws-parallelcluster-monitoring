@@ -1255,6 +1255,111 @@ pull_missing_images() {
 }
 
 # ---------------------------------------------------------------------------
+# Print the ports that a container of the stack listens on, for the
+# listeners that containers_stay_up shows: container_ports <container>.
+# One port, or two with a space between them. Nothing for Grafana, which
+# listens on a Unix socket, and for a container that isn't the stack's.
+# ---------------------------------------------------------------------------
+container_ports() {
+    case "$1" in
+        node-exporter)       echo 9100 ;;
+        pushgateway)         echo 9091 ;;
+        cloudwatch-exporter) echo 9106 ;;
+        nvidia-dcgm)         echo 9400 ;;
+        prometheus)          echo 9090 ;;
+        nginx)               echo "80 443" ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
+# Check that the containers of a Compose project stay up:
+#   containers_stay_up <compose project> <seconds>
+# docker compose up succeeds once it has started the containers. When a
+# container's process then ends, for example because another process holds
+# its port, Docker starts it again, in a loop, and until v3.4.4 the install
+# ended with Done. This reads the status and the restart count of each
+# container of the project, waits <seconds>, and reads them again.
+# A container that isn't running at the second read, or that Docker started
+# again in between, is reported on stderr: a line with its name, its status
+# and the restarts, the listeners on its port (ss), and its last 20 log
+# lines. The ports are those of container_ports.
+# Returns 1 when it reported a container, with one entry per container in
+# CONTAINERS_NOT_UP for the caller's own message, as in
+#   node-exporter (status restarting, 2 restarts in 10 s; port 9100 is held by node_exporter[1234])
+# Returns 0 otherwise, with CONTAINERS_NOT_UP empty, and at once when Docker
+# lists no container for the project.
+# ---------------------------------------------------------------------------
+containers_stay_up() {
+    local project="$1" seconds="$2" names name before="" state now restarts not_up=""
+    local status ports filter listeners holders what verb entry
+    local state_re='^([a-z]+)/([0-9]+)$'
+    CONTAINERS_NOT_UP=""
+    names="$(docker ps -a --filter "label=com.docker.compose.project=${project}" --format '{{.Names}}' 2>/dev/null)" \
+        || names=""
+    # The loops read their lists: Docker gets no stdin, so it can't take
+    # lines of them.
+    while read -r name; do
+        [[ -n "${name}" ]] || continue
+        state="$(docker inspect -f '{{.State.Status}}/{{.RestartCount}}' "${name}" </dev/null 2>/dev/null)" \
+            || state=""
+        [[ "${state}" =~ ${state_re} ]] || state="missing/0"
+        before="${before}${name} ${state}"$'\n'
+    done <<<"${names}"
+    if [[ -z "${before}" ]]; then
+        return 0
+    fi
+    sleep "${seconds}"
+    while read -r name state; do
+        [[ -n "${name}" ]] || continue
+        now="$(docker inspect -f '{{.State.Status}}/{{.RestartCount}}' "${name}" </dev/null 2>/dev/null)" || now=""
+        [[ "${now}" =~ ${state_re} ]] || now="missing/${state##*/}"
+        restarts=$(( 10#${now##*/} - 10#${state##*/} ))
+        # A container that was made again counts from zero.
+        if [[ "${restarts}" -lt 0 ]]; then restarts=$(( 10#${now##*/} )); fi
+        if [[ "${now%%/*}" != running || "${restarts}" != 0 ]]; then
+            not_up="${not_up}${name} ${now%%/*} ${restarts}"$'\n'
+        fi
+    done <<<"${before}"
+    # The report comes after every read, so that it ends the output, and is
+    # in the lines of the install log that post-install.sh shows on a failure.
+    while read -r name status restarts; do
+        [[ -n "${name}" ]] || continue
+        entry="status ${status}, ${restarts} restarts in ${seconds} s"
+        if [[ "${restarts}" == 1 ]]; then entry="status ${status}, 1 restart in ${seconds} s"; fi
+        log "The container ${name} does not stay up: ${entry}" >&2
+        ports="$(container_ports "${name}")"
+        if [[ -n "${ports}" ]]; then
+            what="port ${ports}" verb=is filter="sport = :${ports}"
+            if [[ "${ports}" == *" "* ]]; then
+                what="ports ${ports// / and }" verb=are filter="sport = :${ports// / or sport = :}"
+            fi
+            listeners="$(ss -Hltnp "( ${filter} )" </dev/null 2>/dev/null)" || listeners=""
+            if [[ -z "${listeners}" ]]; then
+                log "Nothing listens on ${what}, which ${name} needs" >&2
+                entry="${entry}; nothing listens on ${what}"
+            else
+                log "Listeners on ${what}, which ${name} needs:" >&2
+                printf '%s\n' "${listeners}" >&2
+                # The processes that listen, as name[pid], each once.
+                holders="$(grep -o -E '"[^"]+",pid=[0-9]+' <<<"${listeners}" | awk -F '"' '
+                    { sub(/^,pid=/, "", $3); process = $2 "[" $3 "]" }
+                    !seen[process]++ { list = list (list == "" ? "" : ", ") process }
+                    END { print list }')" || holders=""
+                if [[ -n "${holders}" ]]; then
+                    entry="${entry}; ${what} ${verb} held by ${holders}"
+                else
+                    entry="${entry}; ${what} ${verb} in use"
+                fi
+            fi
+        fi
+        log "The last 20 log lines of ${name}:" >&2
+        docker logs --tail 20 "${name}" </dev/null >&2 || true
+        CONTAINERS_NOT_UP="${CONTAINERS_NOT_UP:+${CONTAINERS_NOT_UP}, }${name} (${entry})"
+    done <<<"${not_up}"
+    [[ -z "${CONTAINERS_NOT_UP}" ]]
+}
+
+# ---------------------------------------------------------------------------
 # Start the compute-node containers: compose_up_compute <compose file>.
 # With post-install.sh --offline (MONITORING_OFFLINE=1), Compose never pulls:
 # the images come from the custom AMI, and a pull would contact a registry.
@@ -1266,9 +1371,14 @@ pull_missing_images() {
 # are the failed components: on a GPU node, dcgm-exporter can fail at start,
 # when the NVIDIA runtime's hook runs, while node_exporter runs. "exporters"
 # stays when both run.
+# When Compose succeeds, a container that then doesn't stay up
+# (containers_stay_up, 3 s between its two reads) is a warning, in the
+# output and in syslog, and not a failure: a node whose image runs its own
+# node_exporter on port 9100 has worked that way, with that exporter's
+# metrics, and failing would keep such nodes from joining the cluster.
 # ---------------------------------------------------------------------------
 compose_up_compute() {
-    local rc=0 name down=""
+    local rc=0 name down="" msg
     installing_component exporters
     if [[ "${MONITORING_OFFLINE:-0}" == 1 ]]; then
         docker compose -f "$1" -p monitoring-compute up -d --pull never || rc=$?
@@ -1278,6 +1388,11 @@ compose_up_compute() {
         rc=1
     fi
     if [[ "${rc}" == 0 ]]; then
+        if ! containers_stay_up monitoring-compute 3; then
+            msg="These containers of the monitoring stack don't stay up: ${CONTAINERS_NOT_UP}. The install goes on. Until they run, this node's metrics are missing, or come from the process that holds the port"
+            warn "${msg}"
+            logger -t aws-parallelcluster-monitoring -p user.warning -- "${msg}" 2>/dev/null || true
+        fi
         return 0
     fi
     while read -r name; do

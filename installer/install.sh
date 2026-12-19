@@ -377,6 +377,13 @@ case "${PLATFORM_NODE_TYPE}" in
         wait_for_nginx
         reload_nginx
         wait_for_prometheus
+        # Compose started every container. One that doesn't stay up, as
+        # node-exporter when another exporter holds port 9100, leaves the
+        # node without the series of its textfile collectors, the cost and
+        # Slurm snapshot series among them: fail, and say which container,
+        # which port and which process.
+        containers_stay_up monitoring-head 10 \
+            || die "These containers of the monitoring stack don't stay up: ${CONTAINERS_NOT_UP}. See the listeners on their ports and their last log lines above. When another process holds a container's port, stop it or take it out of the image, and run the installer again"
 
         # The Slurm snapshot (slurm-snapshot.timer, every 60 s) is the only
         # part of the stack that runs Slurm commands. It feeds the

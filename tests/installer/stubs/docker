@@ -29,6 +29,9 @@
 #                    gets the image. The pulls are counted in
 #                    /w/state/pull-attempts.
 #   pull-down        every pull prints a registry error and exits 1
+#   crash-loop       holds the name of a container that doesn't stay up, as
+#                    when another process holds its port: Docker starts it
+#                    again and again. See inspect and logs.
 #
 # Without fake-runtime, every call exits 127 until the OS bootstrap installs
 # the real CLI (/usr/bin/docker), so install.sh runs the bootstrap. Then:
@@ -42,7 +45,10 @@
 #                               fail-dcgm-start. An up of compose/head.yml
 #                               that includes the prometheus service starts
 #                               the stand-in of the prometheus container's
-#                               process (stand-ins/prometheus), once.
+#                               process (stand-ins/prometheus), once. The
+#                               containers that an up started, those of the
+#                               services it names or else all of the file,
+#                               are added to /w/state/containers-<project>.
 #   compose ... pull            exit 0, unless fail-compose-pull or
 #                               offline-network (the AMI build's pre-pull)
 #   image inspect <image>       exit 0: the node has the image, unless
@@ -60,13 +66,26 @@
 #                               true for node-exporter under
 #                               fail-dcgm-start, else false (no daemon, so
 #                               no container runs)
+#   inspect -f '{{.State.Status}}/{{.RestartCount}}' <name>
+#                               for a container that an up started (other
+#                               than prometheus, above): running/0. For the
+#                               container that crash-loop names:
+#                               restarting/<n>, where n grows by one at
+#                               every call. Exit 1 for any other name.
+#   logs --tail <n> <name>      for the container that crash-loop names, on
+#                               stderr, the line that node_exporter logs
+#                               when its port is taken; else nothing
 #   kill [-s SIGNAL] <name>     sends the signal to the stand-in when the
 #                               name is prometheus, and adds the name to
 #                               /w/state/docker-kill: Docker records a
 #                               container that "docker kill" signals as
 #                               stopped by hand, and doesn't start it again
 #                               at the next boot
-#   ps                          prints nothing (no container runs)
+#   ps -a --filter label=com.docker.compose.project=<project> ...
+#                               the names in /w/state/containers-<project>:
+#                               the containers that an up of that project
+#                               started
+#   ps (any other)              prints nothing
 #   anything else               exit 0
 S=/w/state
 echo "docker $*" >> "${S}/docker-calls"
@@ -99,6 +118,17 @@ start_standin() {
     echo "stub docker: the prometheus stand-in did not start" >&2
     return 1
 }
+# containers_of <compose file> [<service>...]: the container names of the
+# services of the file, or of those named.
+containers_of() {
+    awk -v want=" ${*:2} " '
+        /^  [A-Za-z0-9_-]+: *$/ { service = $1; sub(/:$/, "", service) }
+        $1 == "container_name:" && (want == "  " || index(want, " " service " ")) { print $2 }' "$1"
+}
+# started <container>: an up started the container.
+started() { cat "${S}"/containers-* 2>/dev/null | grep -qxF -- "$1"; }
+# crash_looping <container>: the switch crash-loop names it.
+crash_looping() { [[ -f "${S}/crash-loop" && "$(cat "${S}/crash-loop")" == "$1" ]]; }
 PULL_ERROR='Error response from daemon: Get "https://registry-1.docker.io/v2/": net/http: request canceled while waiting for connection (Client.Timeout exceeded while awaiting headers) (stub)'
 # has_image <image>: the node has the image.
 has_image() { [[ ! -f "${S}/images-missing" ]] || grep -qxF -- "$1" "${S}/pulled-images" 2>/dev/null; }
@@ -130,14 +160,15 @@ case "${1:-}" in
             echo "Server Version: 25.0.14 (stub, no daemon in the harness)"
         fi ;;
     compose)
-        file="" seen_up=0 services=() skip=0
+        file="" project="" seen_up=0 services=() skip=0
         args=("${@:2}")
         for ((i = 0; i < ${#args[@]}; i++)); do
             a="${args[i]}"
             if [[ "${skip}" == 1 ]]; then skip=0; continue; fi
             case "${a}" in
                 -f) file="${args[i+1]:-}"; skip=1 ;;
-                -p|--pull) skip=1 ;;
+                -p) project="${args[i+1]:-}"; skip=1 ;;
+                --pull) skip=1 ;;
                 -*) ;;
                 up) seen_up=1 ;;
                 *) if [[ "${seen_up}" == 1 ]]; then services+=("${a}"); fi ;;
@@ -174,6 +205,11 @@ case "${1:-}" in
                         && { [[ ${#services[@]} -eq 0 ]] || [[ " ${services[*]} " == *" prometheus "* ]]; }; then
                         start_standin || exit 1
                     fi
+                    # The containers that this up started.
+                    if [[ -n "${project}" && -r "${file}" ]]; then
+                        containers_of "${file}" "${services[@]}" >> "${S}/containers-${project}"
+                        sort -u -o "${S}/containers-${project}" "${S}/containers-${project}"
+                    fi
                     exit 0 ;;
                 pull)
                     if [[ -f "${S}/fail-compose-pull" || -f "${S}/offline-network" ]]; then
@@ -201,6 +237,12 @@ case "${1:-}" in
             else
                 echo false
             fi
+        elif [[ " $* " == *" {{.State.Status}}/{{.RestartCount}} "* ]] && crash_looping "${name}"; then
+            echo "${name}" >> "${S}/crash-loop-inspects"
+            echo "restarting/$(grep -c -xF -- "${name}" "${S}/crash-loop-inspects")"
+        elif [[ " $* " == *" {{.State.Status}}/{{.RestartCount}} "* && "${name}" != prometheus ]]; then
+            started "${name}" || { echo "Error: No such object: ${name}" >&2; exit 1; }
+            echo running/0
         elif [[ "${name}" == prometheus ]]; then
             pid="$(standin_pid)" || { echo "Error: No such object: prometheus" >&2; exit 1; }
             case " $* " in
@@ -217,6 +259,15 @@ case "${1:-}" in
         if [[ "${name}" == prometheus ]] && pid="$(standin_pid)"; then
             kill -s "${sig#SIG}" "${pid}"
         fi ;;
-    ps) ;;
+    logs)
+        if crash_looping "${*: -1}"; then
+            echo 'time=2026-01-01T00:00:00.000Z level=ERROR source=node_exporter.go:254 msg="listen tcp :9100: bind: address already in use" (stub: crash-loop)' >&2
+        fi ;;
+    ps)
+        for a in "$@"; do
+            if [[ "${a}" == label=com.docker.compose.project=* ]]; then
+                cat "${S}/containers-${a#label=com.docker.compose.project=}" 2>/dev/null
+            fi
+        done ;;
 esac
 exit 0
