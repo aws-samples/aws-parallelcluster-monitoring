@@ -196,6 +196,9 @@ Other compute nodes need nothing.
     table's queries return.
   - **Check.** On a node whose jobs are all running, the Jobs column equals
     the number of lines that `squeue -h -t RUNNING -w <node name>` prints.
+    `<node name>` is Slurm's name of the node, as `sinfo -N` prints it in
+    its first column. The table's Node Name is the operating system's host
+    name: the same name on ParallelCluster, and another one on AWS PCS.
 - **Slurm Detail had a panel and three columns that never had data.** The
   panel Slurm Licenses, and the columns CPU Limit, Mem Limit (B) and Job
   Limit of Account Quota Utilization, read series that no source exports:
@@ -253,8 +256,10 @@ Other compute nodes need nothing.
   - **The fix.** The stat is "Backfill cycles (since sdiag's reset)", and
     its description says when the counter restarts. Backfill Cycles per
     Minute reads a new rule, `slurm_backfill_cycles_total`.
-  - **Check.** The stat equals `Total cycles` under "Backfilling stats" in
-    the output of `sdiag`.
+  - **Check.** The stat shows the count of Prometheus's last scrape, which
+    is up to about a minute old. So it equals `Total cycles` under
+    "Backfilling stats" in the output of `sdiag` once no backfill cycle has
+    run for two minutes, and is a few cycles behind while cycles run.
 - **GPU Health counted XID errors of any age as errors of the last hour,
   and couldn't show a GPU's first XID error.** Its XID panels read
   `DCGM_FI_DEV_XID_ERROR`, the code of a GPU's last XID error, which keeps
