@@ -127,8 +127,8 @@
 #                        Pre-baked runtime. Argument parsing: no arguments, an
 #                        empty ref, a third positional (WARN), options before
 #                        the ref, --role in every position, and unknown
-#                        options, sizes, memory limits and proxy addresses
-#                        (exit 2, nothing fetched).
+#                        options, sizes, memory limits, proxy addresses
+#                        and image names (exit 2, nothing fetched).
 #   retention            pc-head, pcs-login, pcsla-login. Pre-baked runtime.
 #                        The size cap on Prometheus data: the first boot
 #                        renders the default (a quarter of /var/lib/docker's
@@ -328,6 +328,33 @@
 #                        node's whole memory, saved, with one WARN line that
 #                        gives both numbers, and a later run keeps it
 #                        without asking Prometheus.
+#   gpu-options          pc-gpu, pcs-gpu. Pre-baked runtime, and the NVIDIA
+#                        Container Toolkit of a GPU AMI (stubs/nvidia-ctk-stub,
+#                        on PATH as nvidia-ctk for this scenario only), so
+#                        the run needs no network. The settings of
+#                        dcgm-exporter. A first boot without an option:
+#                        Compose gets an empty DCGM_EXPORTER_IMAGE and
+#                        DCGM_COUNTERS_FILE=counters.csv
+#                        (state/compose-up-env, which the docker stub
+#                        writes), so the pinned image and every counter,
+#                        and nothing is saved. A run with
+#                        --dcgm-exporter-image=IMAGE and --no-gpu-profiling:
+#                        the installer saves both in
+#                        /etc/aws-parallelcluster-monitoring/dcgm-exporter.env
+#                        (root, 0644), writes dcgm/counters-no-profiling.csv,
+#                        which is dcgm/counters.csv without its ten
+#                        DCGM_FI_PROF_ lines, checks that the node has the
+#                        image, and gives Compose both; Compose then runs
+#                        that image with that file as its counters. A
+#                        post-install.sh re-run and an install.sh re-run
+#                        without the options keep both, and write the file
+#                        again in the new tree. MONITORING_GPU_PROFILING=on
+#                        on an install.sh re-run brings every counter back
+#                        and keeps the image. Removing the saved file
+#                        brings the defaults back. An image name that is
+#                        none stops an install.sh re-run before Compose
+#                        runs, and exits 2 before any download on a
+#                        post-install.sh run.
 #
 # --offline and the AMI bake marker. bake, offline-boot and baked-default
 # run the AMI build component
@@ -565,6 +592,9 @@ case "${SCENARIO}" in
     proxy)
         [[ "${ROLE}" == pc-head || "${ROLE}" == pc-compute || "${ROLE}" == pcsla-login || "${ROLE}" == res-desktop ]] \
             || setup_error "proxy needs pc-head, pc-compute, pcsla-login or res-desktop"
+        fake_runtime=1 ;;
+    gpu-options)
+        [[ "${ROLE}" == pc-gpu || "${ROLE}" == pcs-gpu ]] || setup_error "gpu-options needs pc-gpu or pcs-gpu"
         fake_runtime=1 ;;
     bake|offline-boot|baked-default)
         [[ "${ROLE}" == pc-compute || "${ROLE}" == pc-gpu ]] || setup_error "${SCENARIO} needs pc-compute or pc-gpu"
@@ -1170,7 +1200,7 @@ scenario_fail_early() {
 }
 
 # The options that the unknown-option message lists.
-OPTIONS_LIST="Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE"
+OPTIONS_LIST="Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE, --dcgm-exporter-image=IMAGE, --no-gpu-profiling"
 fetched_localtest() { has_line "curl GET https://github.com/${SLUG}/archive/refs/tags/localtest.tar.gz rc=0" "${S}/curl-calls"; }
 # role_refused <label> <value>: --role with a bad value exits 2 before any
 # download, with its message and the usage line.
@@ -1216,7 +1246,7 @@ scenario_opts() {
     : > "${S}/curl-calls"
     : > "${S}/logger-calls"
     for opt in --bogus --compute-failure=maybe --compute-failure --prometheus-retention-size= --prometheus-retention-size --offline=yes --imds-root-only=yes --proxy --proxy= \
-               --prometheus-memory-limit --prometheus-memory-limit=; do
+               --prometheus-memory-limit --prometheus-memory-limit= --dcgm-exporter-image --dcgm-exporter-image= --no-gpu-profiling=yes; do
         post_install unknown localtest "${opt}"
         err=/w/unknown.err
         check_eq "[opts] '${opt}': rc" "${rc}" 2
@@ -1247,6 +1277,16 @@ scenario_opts() {
     check_eq "[opts] PROMETHEUS_MEMORY_LIMIT=0GB: rc" "${rc}" 2
     check "[opts] PROMETHEUS_MEMORY_LIMIT=0GB: stderr names '0GB'" \
         has_line "ERROR: Invalid Prometheus memory limit '0GB': use a whole number followed by MB or GB, for example 6GB" /w/badmemory-env.err
+    # Nor does an image name that isn't one, or a profiling switch that is
+    # neither on nor off, on this node without a GPU.
+    post_install badimage localtest '--dcgm-exporter-image=bad image'
+    check_eq "[opts] '--dcgm-exporter-image=bad image': rc" "${rc}" 2
+    check "[opts] '--dcgm-exporter-image=bad image': stderr has \"ERROR: Invalid dcgm-exporter image 'bad image': …\"" \
+        has_line "ERROR: Invalid dcgm-exporter image 'bad image': use an image name of letters, digits and . _ / : @ -, 255 characters at most, for example nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0" /w/badimage.err
+    MONITORING_GPU_PROFILING=of post_install badprofiling localtest
+    check_eq "[opts] MONITORING_GPU_PROFILING=of: rc" "${rc}" 2
+    check "[opts] MONITORING_GPU_PROFILING=of: stderr has \"ERROR: MONITORING_GPU_PROFILING must be on or off, not 'of'\"" \
+        has_line "ERROR: MONITORING_GPU_PROFILING must be on or off, not 'of'" /w/badprofiling.err
     check "[opts] unknown options: no curl call" test ! -s "${S}/curl-calls"
     check "[opts] unknown options: ${TREE} doesn't exist" test ! -e "${TREE}"
     check "[opts] unknown options: no install log" test ! -e "${LOG}"
@@ -2899,6 +2939,150 @@ scenario_proxy() {
         grep -r -q -D skip -F -- "${PROXY_PASSWORD}" /etc /run "${TREE}"
     rm -f "${S}/flaky-pull" "${S}/images-missing"
 }
+# ---------------------------------------------------------------------------
+# --dcgm-exporter-image and --no-gpu-profiling
+# ---------------------------------------------------------------------------
+DCGMF=/etc/aws-parallelcluster-monitoring/dcgm-exporter.env
+GPU_IMAGE=registry.example.com/monitoring/dcgm-exporter:4.7.0-4.9.0
+NO_PROFILING="${TREE}/dcgm/counters-no-profiling.csv"
+NO_PROFILING_LINE="[monitoring-install] dcgm-exporter doesn't collect the profiling metrics (DCGM_FI_PROF_*), so that NVIDIA's profilers can use the GPUs' performance counters"
+# gpu_state <label> <image, or nothing> <counters file> <saved lines, each
+# with a ; after it, or none> <output file>: what Compose got at the last
+# 'compose … up' (state/compose-up-env), what it makes of
+# compose/compute.gpu.yml with that, the saved file, and the counters file
+# without the profiling metrics.
+gpu_state() {
+    local l="$1" image="$2" counters="$3" saved="$4" out="$5" rendered
+    check_eq "[gpu-options] ${l}: what the last 'compose … up' got" "$(tail -n 1 "${S}/compose-up-env" 2>/dev/null)" \
+        "monitoring-compute DCGM_EXPORTER_IMAGE=${image} DCGM_COUNTERS_FILE=${counters}"
+    rendered="$(DCGM_EXPORTER_IMAGE="${image}" DCGM_COUNTERS_FILE="${counters}" \
+        /usr/local/libexec/monitoring-installer-test/docker-compose -f "${TREE}/compose/compute.gpu.yml" config 2>&1)"
+    check "[gpu-options] ${l}: with that, Compose mounts dcgm/${counters} as the counters file of dcgm-exporter" \
+        grep -q -x -F -- "        source: ${TREE}/dcgm/${counters}" <<<"${rendered}"
+    check "[gpu-options] ${l}: that file is in the tree" test -s "${TREE}/dcgm/${counters}"
+    if [[ -n "${image}" ]]; then
+        check "[gpu-options] ${l}: and runs dcgm-exporter from ${image}" grep -q -x -F -- "    image: ${image}" <<<"${rendered}"
+        check "[gpu-options] ${l}: output has 'dcgm-exporter image: ${image} (…)'" \
+            has_text "[monitoring-install] dcgm-exporter image: ${image} (" "${out}"
+        check "[gpu-options] ${l}: docker-calls has 'image inspect ${image}' (the installer pulls the image when the node lacks it)" \
+            has_line "docker image inspect ${image}" "${S}/docker-calls"
+    else
+        check "[gpu-options] ${l}: and runs dcgm-exporter from the image that the file pins by digest" \
+            grep -q -E '^    image: nvcr\.io/nvidia/k8s/dcgm-exporter:[0-9.-]+@sha256:[0-9a-f]{64}$' <<<"${rendered}"
+        check_not "[gpu-options] ${l}: output has no 'dcgm-exporter image:' line" has_text 'dcgm-exporter image:' "${out}"
+    fi
+    if [[ "${saved}" == none ]]; then
+        check "[gpu-options] ${l}: no ${DCGMF}" test ! -e "${DCGMF}"
+    else
+        check_eq "[gpu-options] ${l}: ${DCGMF}" "$(tr '\n' ';' < "${DCGMF}" 2>/dev/null)" "${saved}"
+        check_eq "[gpu-options] ${l}: ${DCGMF}: owner, group and mode" "$(stat -c '%u:%g %a' "${DCGMF}" 2>/dev/null)" "0:0 644"
+    fi
+    if [[ "${counters}" == counters-no-profiling.csv ]]; then
+        check_eq "[gpu-options] ${l}: ${NO_PROFILING}: lines that start with DCGM_FI_PROF_" \
+            "$(grep -c '^DCGM_FI_PROF_' "${NO_PROFILING}" 2>/dev/null || true)" 0
+        check_eq "[gpu-options] ${l}: lines of dcgm/counters.csv that it doesn't have" \
+            "$(($(wc -l < "${TREE}/dcgm/counters.csv") - $(wc -l < "${NO_PROFILING}" 2>/dev/null || echo 0)))" 10
+        check "[gpu-options] ${l}: it is dcgm/counters.csv without those lines" \
+            bash -c "[[ \"\$(grep -v '^DCGM_FI_PROF_' '${TREE}/dcgm/counters.csv' | sha256sum)\" == \"\$(sha256sum < '${NO_PROFILING}')\" ]]"
+        check_eq "[gpu-options] ${l}: its mode" "$(stat -c %a "${NO_PROFILING}" 2>/dev/null)" 644
+        check "[gpu-options] ${l}: output has 'dcgm-exporter doesn't collect the profiling metrics (DCGM_FI_PROF_*), … (…)'" \
+            has_text "${NO_PROFILING_LINE} (" "${out}"
+    else
+        check_not "[gpu-options] ${l}: output has no 'doesn't collect the profiling metrics' line" \
+            has_text "doesn't collect the profiling metrics" "${out}"
+    fi
+}
+scenario_gpu_options() {
+    local both="DCGM_EXPORTER_IMAGE=${GPU_IMAGE};MONITORING_GPU_PROFILING=off;" bad tree_before
+    unset DCGM_EXPORTER_IMAGE MONITORING_GPU_PROFILING DCGM_COUNTERS_FILE
+    # The toolkit of a GPU AMI: the installer finds it, and installs none.
+    ln -sf /t/stubs/nvidia-ctk-stub "${SPIES}/nvidia-ctk"
+
+    # A first boot without an option: the pinned image, and every counter.
+    post_install boot localtest
+    check_rc "[gpu-options] boot: post-install" "${rc}" /w/boot.out /w/boot.err
+    check "[gpu-options] boot: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    role_checks
+    check "[gpu-options] boot: log has 'nvidia-container-toolkit is already installed (NVIDIA Container Toolkit CLI version 1.18.2 (stub)): not installing it again'" \
+        has_line "[monitoring-install] nvidia-container-toolkit is already installed (NVIDIA Container Toolkit CLI version 1.18.2 (stub)): not installing it again" "${LOG}"
+    check "[gpu-options] boot: nvidia-ctk-calls has 'runtime configure --runtime=docker'" \
+        has_line 'nvidia-ctk runtime configure --runtime=docker' "${S}/nvidia-ctk-calls"
+    check_eq "[gpu-options] boot: dnf, yum and apt-get calls" "$(wc -l < "${S}/pkg-calls")" 0
+    gpu_state boot "" counters.csv none "${LOG}"
+    check "[gpu-options] boot: no ${NO_PROFILING}" test ! -e "${NO_PROFILING}"
+
+    # The two options: another image, and no profiling metrics.
+    : > "${S}/docker-calls"
+    post_install options localtest "--dcgm-exporter-image=${GPU_IMAGE}" --no-gpu-profiling
+    check_rc "[gpu-options] options: post-install.sh --dcgm-exporter-image=… --no-gpu-profiling" "${rc}" /w/options.out /w/options.err
+    check "[gpu-options] options: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    gpu_state options "${GPU_IMAGE}" counters-no-profiling.csv "${both}" "${LOG}"
+    check "[gpu-options] options: log has '… (given to this run, saved in ${DCGMF})' for the image" \
+        has_line "[monitoring-install] dcgm-exporter image: ${GPU_IMAGE} (given to this run, saved in ${DCGMF})" "${LOG}"
+    check "[gpu-options] options: and for the profiling metrics" \
+        has_line "${NO_PROFILING_LINE} (given to this run, saved in ${DCGMF})" "${LOG}"
+    check "[gpu-options] options: compose config -q on compose/compute.gpu.yml" compose_config "${TREE}/compose/compute.gpu.yml"
+
+    # post-install.sh again without the options, as at the node's next
+    # boot: a new tree, and the saved settings.
+    rm -f "${NO_PROFILING}"
+    : > "${S}/docker-calls"
+    post_install rerun localtest
+    check_rc "[gpu-options] rerun: post-install.sh without the options" "${rc}" /w/rerun.out /w/rerun.err
+    check "[gpu-options] rerun: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    gpu_state rerun "${GPU_IMAGE}" counters-no-profiling.csv "${both}" "${LOG}"
+    check "[gpu-options] rerun: log has '… (saved by an earlier run in ${DCGMF})' for the image" \
+        has_line "[monitoring-install] dcgm-exporter image: ${GPU_IMAGE} (saved by an earlier run in ${DCGMF})" "${LOG}"
+    check "[gpu-options] rerun: and for the profiling metrics" \
+        has_line "${NO_PROFILING_LINE} (saved by an earlier run in ${DCGMF})" "${LOG}"
+
+    # install.sh in place, without the options.
+    : > "${S}/docker-calls"
+    installer again
+    check_rc "[gpu-options] again: install.sh without the options" "${rc}" /w/again.out
+    check "[gpu-options] again: output ends with '[monitoring-install] Done.'" ends_done /w/again.out
+    gpu_state again "${GPU_IMAGE}" counters-no-profiling.csv "${both}" /w/again.out
+
+    # Every counter again, with the image that is saved.
+    : > "${S}/docker-calls"
+    MONITORING_GPU_PROFILING=on installer profiling-on
+    check_rc "[gpu-options] profiling-on: install.sh with MONITORING_GPU_PROFILING=on" "${rc}" /w/profiling-on.out
+    gpu_state profiling-on "${GPU_IMAGE}" counters.csv "DCGM_EXPORTER_IMAGE=${GPU_IMAGE};MONITORING_GPU_PROFILING=on;" /w/profiling-on.out
+    check "[gpu-options] profiling-on: output has 'dcgm-exporter collects the profiling metrics (DCGM_FI_PROF_*) again (given to this run, saved in ${DCGMF})'" \
+        has_line "[monitoring-install] dcgm-exporter collects the profiling metrics (DCGM_FI_PROF_*) again (given to this run, saved in ${DCGMF})" /w/profiling-on.out
+
+    # An image name that is none: install.sh stops before Compose runs,
+    # and post-install.sh before any download.
+    bad='bad image'
+    : > "${S}/docker-calls"
+    DCGM_EXPORTER_IMAGE="${bad}" installer bad-env
+    check_rc_nonzero "[gpu-options] bad-env: install.sh with DCGM_EXPORTER_IMAGE='${bad}'" "${rc}"
+    check "[gpu-options] bad-env: output has \"[monitoring-install][ERROR] Invalid dcgm-exporter image '${bad}': …\"" \
+        has_line "[monitoring-install][ERROR] Invalid dcgm-exporter image '${bad}': use an image name of letters, digits and . _ / : @ -, 255 characters at most, for example nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0" /w/bad-env.out
+    check_not "[gpu-options] bad-env: no 'compose … up' call" grep -q -E '^docker compose .* up( |$)' "${S}/docker-calls"
+    check_eq "[gpu-options] bad-env: ${DCGMF} unchanged" "$(tr '\n' ';' < "${DCGMF}" 2>/dev/null)" \
+        "DCGM_EXPORTER_IMAGE=${GPU_IMAGE};MONITORING_GPU_PROFILING=on;"
+    tree_before="$(tree_digest "${TREE}")"
+    : > "${S}/curl-calls"
+    : > "${S}/docker-calls"
+    post_install bad-opt localtest "--dcgm-exporter-image=${bad}"
+    check_eq "[gpu-options] bad-opt: post-install.sh --dcgm-exporter-image='${bad}': rc" "${rc}" 2
+    check "[gpu-options] bad-opt: stderr has \"ERROR: Invalid dcgm-exporter image '${bad}': …\"" \
+        has_line "ERROR: Invalid dcgm-exporter image '${bad}': use an image name of letters, digits and . _ / : @ -, 255 characters at most, for example nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0" /w/bad-opt.err
+    check "[gpu-options] bad-opt: no curl call (nothing downloaded)" test ! -s "${S}/curl-calls"
+    check "[gpu-options] bad-opt: no docker call" test ! -s "${S}/docker-calls"
+    check_eq "[gpu-options] bad-opt: ${TREE} unchanged (paths, modes, owners, mtimes, contents)" "$(tree_digest "${TREE}")" "${tree_before}"
+    check_eq "[gpu-options] bad-opt: ${DCGMF} unchanged" "$(tr '\n' ';' < "${DCGMF}" 2>/dev/null)" \
+        "DCGM_EXPORTER_IMAGE=${GPU_IMAGE};MONITORING_GPU_PROFILING=on;"
+
+    # Without the saved file: the pinned image and every counter again.
+    rm -f "${DCGMF}"
+    : > "${S}/docker-calls"
+    installer reset
+    check_rc "[gpu-options] reset: install.sh after removing ${DCGMF}" "${rc}" /w/reset.out
+    check "[gpu-options] reset: output ends with '[monitoring-install] Done.'" ends_done /w/reset.out
+    gpu_state reset "" counters.csv none /w/reset.out
+}
 # A node whose AMI has the container runtime: a first boot and a re-run,
 # both through the fast path, with no package-manager call.
 # What the installer installs in /usr/local/bin on a head or login node,
@@ -2968,6 +3152,7 @@ case "${SCENARIO}" in
     stay-up)                scenario_stay_up ;;
     imds-root-only)         scenario_imds_root_only ;;
     proxy)                  scenario_proxy ;;
+    gpu-options)            scenario_gpu_options ;;
     bake)                   scenario_bake ;;
     offline-boot)           scenario_offline_boot ;;
     baked-default)          scenario_baked_default ;;

@@ -1754,6 +1754,117 @@ containers_stay_up() {
 }
 
 # ---------------------------------------------------------------------------
+# The settings of dcgm-exporter on a GPU node:
+#   dcgm_exporter_settings
+# installer/install.sh calls it before it starts the containers of a GPU
+# compute node. Each of the two settings comes from the environment of
+# this run, or else from ${MONITORING_ETC_DIR}/dcgm-exporter.env, where the
+# run that was given it saved it: a node lifecycle action of AWS PCS can't
+# set a variable, sudo and Systems Manager drop them, and a later run
+# without the setting would otherwise undo it.
+#   DCGM_EXPORTER_IMAGE (post-install.sh --dcgm-exporter-image=IMAGE)
+#       The image to run in place of the one that compose/compute.gpu.yml
+#       pins, for example a copy in a private registry. It must be
+#       dcgm-exporter 4.9.0 or later: dcgm/counters.csv uses the DCGM 4.7
+#       field names. Empty or unset: not given.
+#   MONITORING_GPU_PROFILING=off (post-install.sh --no-gpu-profiling)
+#       dcgm-exporter doesn't collect its profiling metrics, the counters
+#       DCGM_FI_PROF_*. While it collects them, it holds each GPU's
+#       performance counters, and NVIDIA's profilers (Nsight Compute, and
+#       the GPU metrics of Nsight Systems) fail on the node. The panels
+#       that show these metrics then stay empty for the node. on collects
+#       them again.
+# It exports DCGM_EXPORTER_IMAGE and DCGM_COUNTERS_FILE for Compose, which
+# reads both in compose/compute.gpu.yml. The counters file is
+# counters.csv, or with profiling off counters-no-profiling.csv, both in
+# the tree's dcgm directory. This function writes the second from the
+# first, without the lines that start with DCGM_FI_PROF_, at every run, so
+# that it follows the file of the release, and only when it would change.
+# A change of either setting changes the container's definition, so Compose
+# makes the container again.
+# A given value that is no image name, or neither on nor off, dies. The
+# file is read line by line for its two names, never sourced, and a saved
+# line that is no setting gets a warning and is not used. Delete the file
+# and run the installer again to go back to the pinned image and to every
+# counter.
+# ---------------------------------------------------------------------------
+dcgm_exporter_settings() {
+    local env_file="${MONITORING_ETC_DIR}/dcgm-exporter.env" dir="${MONITORING_HOME}/dcgm"
+    local image_re='^[A-Za-z0-9][A-Za-z0-9_./:@-]{0,254}$'
+    local image="${DCGM_EXPORTER_IMAGE:-}" profiling="${MONITORING_GPU_PROFILING:-}"
+    local saved_image="" saved_profiling="" line content=""
+    local given="given to this run, saved in ${env_file}" saved="saved by an earlier run in ${env_file}"
+    local image_source="${given}" profiling_source="${given}"
+    [[ -z "${image}" || "${image}" =~ ${image_re} ]] \
+        || die "Invalid dcgm-exporter image '${image}': use an image name of letters, digits and . _ / : @ -, 255 characters at most, for example nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0"
+    case "${profiling}" in
+        ""|on|off) ;;
+        *) die "MONITORING_GPU_PROFILING must be on or off, not '${profiling}'" ;;
+    esac
+    if [[ -r "${env_file}" ]]; then
+        while IFS= read -r line || [[ -n "${line}" ]]; do
+            case "${line}" in
+                DCGM_EXPORTER_IMAGE=*)      saved_image="${line#*=}" ;;
+                MONITORING_GPU_PROFILING=*) saved_profiling="${line#*=}" ;;
+            esac
+        done < "${env_file}"
+        if [[ -n "${saved_image}" && ! "${saved_image}" =~ ${image_re} ]]; then
+            warn "Ignoring the DCGM_EXPORTER_IMAGE line of ${env_file}: it names no image"
+            saved_image=""
+        fi
+        case "${saved_profiling}" in
+            ""|on|off) ;;
+            *)
+                warn "Ignoring the MONITORING_GPU_PROFILING line of ${env_file}: it is neither on nor off"
+                saved_profiling="" ;;
+        esac
+    fi
+    if [[ -n "${image}" || -n "${profiling}" ]]; then
+        # What this run was given, with what an earlier run saved of the
+        # other setting.
+        if [[ -z "${image}" ]]; then image="${saved_image}" image_source="${saved}"; fi
+        if [[ -z "${profiling}" ]]; then profiling="${saved_profiling}" profiling_source="${saved}"; fi
+        if [[ -n "${image}" ]]; then content="DCGM_EXPORTER_IMAGE=${image}"$'\n'; fi
+        if [[ -n "${profiling}" ]]; then content="${content}MONITORING_GPU_PROFILING=${profiling}"$'\n'; fi
+        if ! { install -d -m 0755 "${MONITORING_ETC_DIR}" \
+                && printf '%s' "${content}" > "${env_file}.new" \
+                && chmod 0644 "${env_file}.new" \
+                && mv -f "${env_file}.new" "${env_file}"; }; then
+            die "Could not save the dcgm-exporter settings to ${env_file}"
+        fi
+    else
+        image="${saved_image}" profiling="${saved_profiling}" image_source="${saved}" profiling_source="${saved}"
+    fi
+    export DCGM_EXPORTER_IMAGE="${image}"
+    if [[ -n "${image}" ]]; then
+        log "dcgm-exporter image: ${image} (${image_source})"
+    fi
+    if [[ "${profiling}" == off ]]; then
+        if ! { sed '/^DCGM_FI_PROF_/d' "${dir}/counters.csv" > "${dir}/counters-no-profiling.csv.new" \
+                && chmod 0644 "${dir}/counters-no-profiling.csv.new"; }; then
+            rm -f "${dir}/counters-no-profiling.csv.new"
+            die "Could not write ${dir}/counters-no-profiling.csv from ${dir}/counters.csv"
+        fi
+        # The container reads the file through a bind mount: the same
+        # file stays in place.
+        if cmp -s "${dir}/counters-no-profiling.csv.new" "${dir}/counters-no-profiling.csv" \
+            && [[ "$(stat -c %a "${dir}/counters-no-profiling.csv")" == 644 ]]; then
+            rm -f "${dir}/counters-no-profiling.csv.new"
+        else
+            mv -f "${dir}/counters-no-profiling.csv.new" "${dir}/counters-no-profiling.csv" \
+                || die "Could not write ${dir}/counters-no-profiling.csv from ${dir}/counters.csv"
+        fi
+        export DCGM_COUNTERS_FILE=counters-no-profiling.csv
+        log "dcgm-exporter doesn't collect the profiling metrics (DCGM_FI_PROF_*), so that NVIDIA's profilers can use the GPUs' performance counters (${profiling_source})"
+    else
+        export DCGM_COUNTERS_FILE=counters.csv
+        if [[ "${profiling}" == on && "${profiling_source}" == "${given}" ]]; then
+            log "dcgm-exporter collects the profiling metrics (DCGM_FI_PROF_*) again (${profiling_source})"
+        fi
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # Start the compute-node containers: compose_up_compute <compose file>.
 # With post-install.sh --offline (MONITORING_OFFLINE=1), Compose never pulls:
 # the images come from the custom AMI, and a pull would contact a registry.

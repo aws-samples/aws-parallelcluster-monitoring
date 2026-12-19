@@ -25,6 +25,8 @@
   installed_ref, write_version_metric
                                 the version that a node installed, for
                                 Prometheus
+  dcgm_exporter_settings        the image and the counters of dcgm-exporter
+                                on a GPU node
   xtrace_suspend, xtrace_restore
                                 what keeps secrets out of the install trace
 
@@ -2871,6 +2873,225 @@ class VersionMetricTest(CommonCase):
         # After the case of the node types, right before Done.
         self.assertTrue(q.read(INSTALL_SH).endswith('\nwrite_version_metric\nlog "Done."\n'))
         self.assertEqual(q.read(INSTALL_SH).count("write_version_metric"), 1)
+
+
+COUNTERS_CSV = os.path.join(q.REPO, "dcgm", "counters.csv")
+COMPUTE_GPU = os.path.join(q.REPO, "compose", "compute.gpu.yml")
+GPU_IMAGE = "registry.example.com/monitoring/dcgm-exporter:4.7.0-4.9.0"
+OTHER_GPU_IMAGE = "registry.example.com/monitoring/dcgm-exporter:4.8.0-4.10.0"
+DCGM_IMAGE_RE = "^[A-Za-z0-9][A-Za-z0-9_./:@-]{0,254}$"
+# What a child process gets: Compose reads both variables.
+SHOW_DCGM = ('MONITORING_ETC_DIR="$2" MONITORING_HOME="$3"\ndcgm_exporter_settings\n'
+             'bash -c \'echo "exported: image=${DCGM_EXPORTER_IMAGE-unset} counters=${DCGM_COUNTERS_FILE-unset}"\'\n')
+INVALID_IMAGE = ("[monitoring-install][ERROR] Invalid dcgm-exporter image '%s': use an image name of letters, digits "
+                 "and . _ / : @ -, 255 characters at most, for example "
+                 "nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0\n")
+INVALID_PROFILING = "[monitoring-install][ERROR] MONITORING_GPU_PROFILING must be on or off, not '%s'\n"
+IMAGE_LINE = "[monitoring-install] dcgm-exporter image: %s (%s)\n"
+PROFILING_OFF_LINE = ("[monitoring-install] dcgm-exporter doesn't collect the profiling metrics (DCGM_FI_PROF_*), so "
+                      "that NVIDIA's profilers can use the GPUs' performance counters (%s)\n")
+PROFILING_ON_LINE = "[monitoring-install] dcgm-exporter collects the profiling metrics (DCGM_FI_PROF_*) again (%s)\n"
+
+
+class DcgmExporterSettingsTest(CommonCase):
+    """dcgm_exporter_settings, with MONITORING_ETC_DIR and a copy of the
+    tree's dcgm directory in the sandbox."""
+
+    def setUp(self):
+        super().setUp()
+        self.etc = os.path.join(self.box.dir, "etc")
+        self.env_file = os.path.join(self.etc, "dcgm-exporter.env")
+        self.home = os.path.join(self.box.dir, "home")
+        self.counters = self.box.write(os.path.join(self.home, "dcgm", "counters.csv"), q.read(COUNTERS_CSV))
+        self.without = os.path.join(self.home, "dcgm", "counters-no-profiling.csv")
+        self.given = "given to this run, saved in %s" % self.env_file
+        self.saved = "saved by an earlier run in %s" % self.env_file
+
+    def settings(self, **env):
+        return self.bash(SHOW_DCGM, self.etc, self.home, env=env)
+
+    def assert_settings(self, result, image, counters, log=""):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, log + "exported: image=%s counters=%s\n" % (image, counters))
+        self.assertEqual(result.stderr, "")
+
+    def test_without_a_setting_the_pinned_image_and_every_counter(self):
+        # Both variables are exported: Compose takes its default for an
+        # empty image.
+        self.assert_settings(self.settings(), "", "counters.csv")
+        self.assertFalse(os.path.exists(self.etc))
+        self.assertEqual(os.listdir(os.path.dirname(self.counters)), ["counters.csv"])
+
+    def test_a_given_image_is_exported_and_saved(self):
+        for image in (GPU_IMAGE, "nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0@sha256:" + "a" * 64,
+                      "localhost:5000/dcgm-exporter:test", "registry.example.com/team_a/dcgm_exporter:4.9.0",
+                      "dcgm-exporter", "A" * 255):
+            with self.subTest(image=image):
+                result = self.settings(DCGM_EXPORTER_IMAGE=image)
+                self.assert_settings(result, image, "counters.csv", IMAGE_LINE % (image, self.given))
+                self.assertEqual(q.read(self.env_file), "DCGM_EXPORTER_IMAGE=%s\n" % image)
+                self.assertEqual(stat.S_IMODE(os.stat(self.env_file).st_mode), 0o644)
+                self.assertEqual(os.listdir(self.etc), ["dcgm-exporter.env"])
+        self.assertEqual(stat.S_IMODE(os.stat(self.etc).st_mode), 0o755)
+
+    def test_the_saved_image_is_used(self):
+        self.box.write(self.env_file, "DCGM_EXPORTER_IMAGE=%s\n" % GPU_IMAGE)
+        self.assert_settings(self.settings(), GPU_IMAGE, "counters.csv", IMAGE_LINE % (GPU_IMAGE, self.saved))
+        self.assertEqual(q.read(self.env_file), "DCGM_EXPORTER_IMAGE=%s\n" % GPU_IMAGE)
+        # An empty variable is no image, as before.
+        self.assert_settings(self.settings(DCGM_EXPORTER_IMAGE=""), GPU_IMAGE, "counters.csv",
+                             IMAGE_LINE % (GPU_IMAGE, self.saved))
+
+    def test_a_given_image_replaces_the_saved_one_and_keeps_the_saved_switch(self):
+        self.box.write(self.env_file, "DCGM_EXPORTER_IMAGE=%s\nMONITORING_GPU_PROFILING=off\n" % GPU_IMAGE)
+        result = self.settings(DCGM_EXPORTER_IMAGE=OTHER_GPU_IMAGE)
+        self.assert_settings(result, OTHER_GPU_IMAGE, "counters-no-profiling.csv",
+                             IMAGE_LINE % (OTHER_GPU_IMAGE, self.given) + PROFILING_OFF_LINE % self.saved)
+        self.assertEqual(q.read(self.env_file),
+                         "DCGM_EXPORTER_IMAGE=%s\nMONITORING_GPU_PROFILING=off\n" % OTHER_GPU_IMAGE)
+
+    def test_profiling_off_leaves_the_profiling_counters_out(self):
+        result = self.settings(MONITORING_GPU_PROFILING="off")
+        self.assert_settings(result, "", "counters-no-profiling.csv", PROFILING_OFF_LINE % self.given)
+        self.assertEqual(q.read(self.env_file), "MONITORING_GPU_PROFILING=off\n")
+        self.assertEqual(stat.S_IMODE(os.stat(self.env_file).st_mode), 0o644)
+        every = q.read(self.counters).split("\n")
+        kept = q.read(self.without).split("\n")
+        # No profiling line, and every other line, in the file's order.
+        self.assertEqual(kept, [line for line in every if not line.startswith("DCGM_FI_PROF_")])
+        self.assertEqual(len([line for line in every if line.startswith("DCGM_")]), 48)
+        self.assertEqual(len([line for line in kept if line.startswith("DCGM_")]), 38)
+        self.assertEqual(len(every) - len(kept), 10)
+        self.assertNotIn("DCGM_FI_PROF_", "\n".join(line for line in kept if not line.startswith("#")))
+        # dcgm-exporter reads it through a bind mount, as another user.
+        self.assertEqual(stat.S_IMODE(os.stat(self.without).st_mode), 0o644)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(self.counters))),
+                         ["counters-no-profiling.csv", "counters.csv"])
+
+    def test_the_saved_switch_is_used(self):
+        self.box.write(self.env_file, "MONITORING_GPU_PROFILING=off\n")
+        self.assert_settings(self.settings(), "", "counters-no-profiling.csv", PROFILING_OFF_LINE % self.saved)
+        self.assertTrue(os.path.exists(self.without))
+        self.assertEqual(q.read(self.env_file), "MONITORING_GPU_PROFILING=off\n")
+
+    def test_profiling_on_collects_them_again_and_keeps_the_saved_image(self):
+        self.box.write(self.env_file, "DCGM_EXPORTER_IMAGE=%s\nMONITORING_GPU_PROFILING=off\n" % GPU_IMAGE)
+        result = self.settings(MONITORING_GPU_PROFILING="on")
+        self.assert_settings(result, GPU_IMAGE, "counters.csv",
+                             IMAGE_LINE % (GPU_IMAGE, self.saved) + PROFILING_ON_LINE % self.given)
+        self.assertEqual(q.read(self.env_file), "DCGM_EXPORTER_IMAGE=%s\nMONITORING_GPU_PROFILING=on\n" % GPU_IMAGE)
+        # A later run says nothing about counters: they are the default.
+        self.assert_settings(self.settings(), GPU_IMAGE, "counters.csv", IMAGE_LINE % (GPU_IMAGE, self.saved))
+
+    def test_both_given(self):
+        result = self.settings(DCGM_EXPORTER_IMAGE=GPU_IMAGE, MONITORING_GPU_PROFILING="off")
+        self.assert_settings(result, GPU_IMAGE, "counters-no-profiling.csv",
+                             IMAGE_LINE % (GPU_IMAGE, self.given) + PROFILING_OFF_LINE % self.given)
+        self.assertEqual(q.read(self.env_file), "DCGM_EXPORTER_IMAGE=%s\nMONITORING_GPU_PROFILING=off\n" % GPU_IMAGE)
+
+    def test_the_file_without_profiling_follows_counters_csv(self):
+        # A later release changes dcgm/counters.csv, and a node's own tree
+        # may hold an older copy of the generated file.
+        self.box.write(self.env_file, "MONITORING_GPU_PROFILING=off\n")
+        self.box.write(self.without, "DCGM_FI_DEV_OLD, gauge, a field that the release dropped.\n")
+        self.box.write(self.counters, q.read(COUNTERS_CSV) + "DCGM_FI_DEV_NEW, gauge, a new field.\n"
+                       "DCGM_FI_PROF_NEW, gauge, a new profiling field.\n")
+        self.assertEqual(self.settings().returncode, 0)
+        kept = q.read(self.without).split("\n")[:-1]
+        self.assertEqual(kept[-1], "DCGM_FI_DEV_NEW, gauge, a new field.")
+        self.assertEqual([line for line in kept if "DCGM_FI_PROF_NEW" in line or "DCGM_FI_DEV_OLD" in line], [])
+
+    def test_the_same_file_is_not_written_again(self):
+        # The container holds the file through a bind mount.
+        self.box.write(self.env_file, "MONITORING_GPU_PROFILING=off\n")
+        self.assertEqual(self.settings().returncode, 0)
+        before = os.stat(self.without)
+        self.assertEqual(self.settings().returncode, 0)
+        after = os.stat(self.without)
+        self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+        self.assertEqual(sorted(os.listdir(os.path.dirname(self.counters))),
+                         ["counters-no-profiling.csv", "counters.csv"])
+
+    def test_a_value_that_is_no_image_name_dies_and_saves_nothing(self):
+        self.box.write(self.env_file, "DCGM_EXPORTER_IMAGE=%s\n" % GPU_IMAGE)
+        for image in ("bad image", "image;id", "$(id)", "-image", ".image", "image\ttab", "image'quote",
+                      'image"quote', "registry.example.com/image:tag?x", "A" * 256, "image\nDCGM_EXPORTER_IMAGE=x"):
+            with self.subTest(image=image):
+                result = self.settings(DCGM_EXPORTER_IMAGE=image, MONITORING_GPU_PROFILING="off")
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertEqual(result.stderr, INVALID_IMAGE % image)
+                self.assertEqual(q.read(self.env_file), "DCGM_EXPORTER_IMAGE=%s\n" % GPU_IMAGE)
+                self.assertFalse(os.path.exists(self.without))
+
+    def test_a_switch_that_is_neither_on_nor_off_dies_and_saves_nothing(self):
+        for value in ("of", "OFF", "On", "0", "1", "false", "no", "off ", "off;id"):
+            with self.subTest(value=value):
+                result = self.settings(DCGM_EXPORTER_IMAGE=GPU_IMAGE, MONITORING_GPU_PROFILING=value)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertEqual(result.stderr, INVALID_PROFILING % value)
+                self.assertFalse(os.path.exists(self.etc))
+
+    def test_saved_lines_that_are_no_settings_warn_and_are_not_used(self):
+        text = "DCGM_EXPORTER_IMAGE=bad image\nMONITORING_GPU_PROFILING=maybe\n"
+        self.box.write(self.env_file, text)
+        result = self.settings()
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "exported: image= counters=counters.csv\n")
+        self.assertEqual(result.stderr,
+                         "[monitoring-install][WARN] Ignoring the DCGM_EXPORTER_IMAGE line of %s: it names no image\n"
+                         "[monitoring-install][WARN] Ignoring the MONITORING_GPU_PROFILING line of %s: it is neither "
+                         "on nor off\n" % (self.env_file, self.env_file))
+        self.assertEqual(q.read(self.env_file), text)
+
+    def test_the_file_is_read_for_its_two_names_and_never_sourced(self):
+        marker = os.path.join(self.box.dir, "marker")
+        self.box.write(self.env_file, "# the settings of this node\nDCGM_EXPORTER_IMAGE=%s\nEXTRA=1\n"
+                       "export MONITORING_HOME=/nonexistent\nPATH=/nonexistent\n$(touch %s)\n`touch %s`\n"
+                       "MONITORING_GPU_PROFILING=off" % (GPU_IMAGE, marker, marker))
+        result = self.settings()
+        self.assert_settings(result, GPU_IMAGE, "counters-no-profiling.csv",
+                             IMAGE_LINE % (GPU_IMAGE, self.saved) + PROFILING_OFF_LINE % self.saved)
+        self.assertFalse(os.path.exists(marker))
+        self.assertTrue(os.path.exists(self.without))
+
+    def test_settings_that_cannot_be_saved_die(self):
+        # A file where the directory would be.
+        self.box.write(self.etc, "")
+        for env in ({"DCGM_EXPORTER_IMAGE": GPU_IMAGE}, {"MONITORING_GPU_PROFILING": "off"}):
+            with self.subTest(given=sorted(env)):
+                result = self.settings(**env)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertIn("[monitoring-install][ERROR] Could not save the dcgm-exporter settings to %s\n"
+                              % self.env_file, result.stderr)
+
+    def test_without_counters_csv_profiling_off_dies(self):
+        os.remove(self.counters)
+        result = self.settings(MONITORING_GPU_PROFILING="off")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("[monitoring-install][ERROR] Could not write %s from %s\n" % (self.without, self.counters),
+                      result.stderr)
+        self.assertFalse(os.path.exists(self.without))
+        self.assertEqual(os.listdir(os.path.dirname(self.counters)), [])
+
+    def test_compose_reads_the_two_variables(self):
+        text = q.read(COMPUTE_GPU)
+        self.assertEqual(text.count('      - "__MONITORING_HOME__/dcgm/${DCGM_COUNTERS_FILE:-counters.csv}'
+                                    ':/etc/dcgm-exporter/counters.csv:ro"\n'), 1)
+        self.assertEqual(len(re.findall(r"^    image: \$\{DCGM_EXPORTER_IMAGE:-[^}]+\}$", text, re.M)), 1)
+        self.assertNotIn("counters-no-profiling.csv", os.listdir(os.path.dirname(COUNTERS_CSV)))
+
+    def test_install_sh_calls_it_and_exports_nothing_itself(self):
+        install = q.read(INSTALL_SH)
+        self.assertEqual(install.count("            dcgm_exporter_settings\n"), 1)
+        self.assertNotIn("export DCGM_EXPORTER_IMAGE", install)
+        self.assertLess(install.index("            dcgm_exporter_settings\n"),
+                        install.index('compose_up_compute "${MONITORING_HOME}/compose/compute.gpu.yml"'))
+
+    def test_post_install_has_the_same_pattern(self):
+        # post-install.sh checks the option before it downloads the tree.
+        self.assertIn("    local image_re='%s'\n" % DCGM_IMAGE_RE,
+                      function_text("installer/common.sh", "dcgm_exporter_settings"))
+        self.assertEqual(q.read(POST_INSTALL).count("\ndcgm_image_re='%s'\n" % DCGM_IMAGE_RE), 1)
 
 
 TRACED = r'''

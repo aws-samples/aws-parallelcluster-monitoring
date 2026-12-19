@@ -61,6 +61,13 @@
 #                               containers that an up started, those of the
 #                               services it names or else all of the file,
 #                               are added to /w/state/containers-<project>.
+#                               Every up, also one that then fails, adds a
+#                               line to /w/state/compose-up-env with its
+#                               project and the two variables that
+#                               compose/compute.gpu.yml reads:
+#                               "<project> DCGM_EXPORTER_IMAGE=<value>
+#                               DCGM_COUNTERS_FILE=<value>", with (unset)
+#                               for a variable that the call doesn't have.
 #   compose ... pull            exit 0, unless fail-compose-pull or
 #                               offline-network (the AMI build's pre-pull)
 #   image inspect <image>       exit 0: the node has the image, unless
@@ -205,6 +212,8 @@ case "${1:-}" in
                     if [[ " $* " == *" --short "* ]]; then echo "${version#v}"; else echo "Docker Compose version ${version}"; fi
                     exit 0 ;;
                 up)
+                    echo "${project:--} DCGM_EXPORTER_IMAGE=${DCGM_EXPORTER_IMAGE-(unset)} DCGM_COUNTERS_FILE=${DCGM_COUNTERS_FILE-(unset)}" \
+                        >> "${S}/compose-up-env"
                     if [[ -f "${S}/fail-compose-up" ]]; then
                         echo "Error response from daemon: Get \"https://quay.io/v2/\": dial tcp: lookup quay.io: no such host (stub: fail-compose-up)" >&2
                         exit 1

@@ -1,0 +1,25 @@
+#!/bin/bash
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Stub nvidia-ctk of the installer harness: the NVIDIA Container Toolkit of
+# a GPU node whose AMI has it. It is not on PATH under its own name: a node
+# that has nvidia-ctk keeps its toolkit, so the scenarios that install the
+# real one, and the one that needs a node without it, must not find this
+# file. The scenario gpu-options links it as nvidia-ctk, as inside.sh links
+# pkg-spy under the names of the package managers. Every call is recorded
+# in /w/state/nvidia-ctk-calls as "nvidia-ctk <args>".
+#
+#   --version           the two lines that the toolkit prints
+#   runtime configure   exit 0. The real command registers the NVIDIA
+#                       runtime in /etc/docker/daemon.json, which no
+#                       Docker daemon reads here.
+#   anything else       exit 0
+S=/w/state
+echo "nvidia-ctk $*" >> "${S}/nvidia-ctk-calls"
+if [[ "${1:-}" == --version ]]; then
+    echo "NVIDIA Container Toolkit CLI version 1.18.2 (stub)"
+    echo "commit: stub"
+fi
+exit 0

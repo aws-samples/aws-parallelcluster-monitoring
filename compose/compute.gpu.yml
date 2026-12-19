@@ -40,7 +40,9 @@ services:
     # The deploy block is kept for engines that honor device reservations.
     # See #55.
     runtime: nvidia
-    # Image is overridable via DCGM_EXPORTER_IMAGE. The default is
+    # Image is overridable via DCGM_EXPORTER_IMAGE, which the installer sets
+    # from post-install.sh --dcgm-exporter-image=IMAGE and keeps for later
+    # runs on the node. The default is
     # dcgm-exporter 4.9.0, which ships DCGM 4.7.0 and covers B300 (#50).
     # NVCR publishes it as a Docker manifest list with no attestation
     # manifests, so Docker 29.x can pull it (#47). It is pinned by digest, so
@@ -52,11 +54,17 @@ services:
     # DCP profiling metrics (SM_ACTIVE / SM_OCCUPANCY / TENSOR / FP64 /
     # FP32 / FP16 / DRAM_ACTIVE) used by gpu-health.json and the
     # Compute Pipeline row on gpu.json.
+    # DCGM_COUNTERS_FILE names the file in the tree's dcgm directory:
+    # counters.csv, or on a node whose install got --no-gpu-profiling
+    # counters-no-profiling.csv, which the installer writes from the first
+    # without the profiling metrics (dcgm_exporter_settings in
+    # installer/common.sh). While dcgm-exporter collects those, NVIDIA's
+    # profilers fail on the node.
     command:
       - "-f"
       - "/etc/dcgm-exporter/counters.csv"
     volumes:
-      - "__MONITORING_HOME__/dcgm/counters.csv:/etc/dcgm-exporter/counters.csv:ro"
+      - "__MONITORING_HOME__/dcgm/${DCGM_COUNTERS_FILE:-counters.csv}:/etc/dcgm-exporter/counters.csv:ro"
     deploy:
       resources:
         reservations:
