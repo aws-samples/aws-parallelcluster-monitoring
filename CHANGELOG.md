@@ -16,7 +16,7 @@ Node Details are rebuilt: every panel has a unit, where 67 panels showed raw
 numbers. A `Name` tag in a ParallelCluster cluster's `Tags` no longer hides
 the head node from Cluster Costs and from the rules. The stack's requests to
 Amazon CloudWatch change: the Cluster Logs dashboard no longer refreshes on
-its own, and the Storage dashboard's exporter lists the metrics every 10
+its own, and the Storage dashboard's exporter lists the metrics every 11
 minutes instead of every minute. The exporter now also asks for the
 utilization of each file server and storage target of an FSx for Lustre file
 system, so it sends fewer requests than v3.4.4 where these file systems are
@@ -259,7 +259,7 @@ Other compute nodes need nothing.
   - **Check.** The stat shows the count of Prometheus's last scrape, which
     is up to about a minute old. So it equals `Total cycles` under
     "Backfilling stats" in the output of `sdiag` once no backfill cycle has
-    run for two minutes, and is a few cycles behind while cycles run.
+    run for two minutes, and is up to a few cycles behind while cycles run.
 - **GPU Health counted XID errors of any age as errors of the last hour,
   and couldn't show a GPU's first XID error.** Its XID panels read
   `DCGM_FI_DEV_XID_ERROR`, the code of a GPU's last XID error, which keeps
@@ -415,7 +415,7 @@ Other compute nodes need nothing.
   ran 8 to 14 scans a minute. Its last panel is "All streams of the
   cluster's log group". The panels and their queries are unchanged.
 - **The CloudWatch exporter sends other requests: fewer to list the metrics
-  and for EFS, more for FSx for Lustre.** It lists the metrics every 10
+  and for EFS, more for FSx for Lustre.** It lists the metrics every 11
   minutes, with 17 `ListMetrics` requests, where it sent 18 every minute.
   For an EFS file system it asks for three storage classes, where it asked
   for six, and no longer for `TotalIOBytes`, which no panel reads: up to 9
@@ -616,7 +616,7 @@ Other compute nodes need nothing.
   other clusters included, and the exporter still asks for all of them.
 - **The CloudWatch exporter's requests change, and with large FSx for
   Lustre file systems it sends more than v3.4.4.** For each monitoring node
-  and minute, `ListMetrics` went from 18 requests to 1.7, and each EFS file
+  and minute, `ListMetrics` went from 18 requests to 1.55, and each EFS file
   system from up to 13 requests to up to 9. Each FSx for Lustre file system
   went from 7 requests to 7 plus one for each of its file servers and
   storage targets, which the four utilization panels need. So the exporter

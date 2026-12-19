@@ -20,9 +20,10 @@ region: __AWS_REGION__
 # stat panels find nothing. The values still lag CloudWatch by that much.
 set_timestamp: false
 # The exporter learns which file systems exist from one ListMetrics request
-# for each metric below. It keeps each answer for 10 minutes, so these
-# requests run every 10 minutes, not at every scrape. A new file system
-# therefore shows on the dashboard up to 10 minutes later.
+# for each metric below. It keeps each answer for 10 minutes and asks again
+# at the first scrape after that. Prometheus scrapes it once a minute, so
+# these requests run every 11 minutes, not at every scrape. A new file
+# system therefore shows on the dashboard up to 11 minutes later.
 list_metrics_cache_ttl: 600
 
 # range_seconds: 60 on every metric with period_seconds: 60. The exporter

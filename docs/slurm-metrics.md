@@ -445,8 +445,9 @@ answered:
 Total Nodes, CPUs Allocated and CPUs Idle have no fill.
 
 `cluster:slurm_source:up` is no part of these queries: it says that some
-source supplies data, not which one. So a stat can read "No data" while
-Slurm data reads Current:
+source supplies data, not which one, and it is a rule, which Prometheus
+evaluates every 30 s. So a stat can read "No data" while Slurm data reads
+Current, and Slurm data switches after the stats, not with them:
 
 - **slurmctld stops, on AWS PCS or on ParallelCluster with native metrics.**
   Each of its endpoints fails at Prometheus's next scrape of it, which comes
@@ -454,13 +455,20 @@ Slurm data reads Current:
   and scheduler stats read "No data" from then on. The Slurm snapshot keeps
   the node and CPU stats at their last figures, and Slurm data at Current,
   until it is 150 s old or its next run ends without node data: for up to
-  about 3 minutes after the stop. Then every Slurm stat reads "No data", and
-  Slurm data reads Missing. After the start, each stat shows its figure
-  again once its own source answers.
+  about 3 minutes after the stop. Then every Slurm stat reads "No data".
+  Slurm data follows, and reads Missing, at the next evaluation of the
+  rules after the last endpoint failed its scrape. That can be up to about
+  a minute later, because one endpoint is scraped every 2 minutes. After
+  the start, each stat shows its figure again once its own source answers,
+  and Slurm data reads Current at the next evaluation of the rules, up to
+  30 s after the first stat is back.
 - **The Slurm exporter stops, or can't reach slurmctld.** The node, job and
   scheduler stats read "No data" from Prometheus's next scrape of the
   exporter. CPUs Allocated, CPUs Idle and Slurm data follow at the next
-  evaluation of the rules, up to 30 s later.
+  evaluation of the rules, up to 30 s later. After the start it is the same
+  order: the node, job and scheduler stats show their figures from
+  Prometheus's next scrape of the exporter, and CPUs Allocated, CPUs Idle
+  and Slurm data follow up to 30 s later.
 
 The four scheduler stats read slurmctld's own series
 (`slurm_server_thread_cnt`, `slurm_slurmdbd_queue_size`, `slurm_bf_cycle_cnt`
