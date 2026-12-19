@@ -204,6 +204,17 @@
 #                        the registry, and with --compute-failure=continue
 #                        it is kept on pc-compute (component node-exporter).
 #                        A run without the switch then succeeds.
+#   apt-lock             pc-compute on the Ubuntu images. A first boot with
+#                        the real OS bootstrap, while another process holds
+#                        the two locks that apt-get needs, taken with
+#                        fcntl as apt takes them: /var/lib/apt/lists/lock
+#                        for 5 s, and /var/lib/dpkg/lock-frontend for 12 s
+#                        at least, until the installer's first apt-get
+#                        install has met it for 3 s. The install waits for
+#                        both and ends with Done.: apt-get update is run
+#                        again after 10 s (state/real-sleep: the sleep stub
+#                        really waits), and apt-get install waits by
+#                        itself. Needs the network.
 #
 # --offline and the AMI bake marker. bake, offline-boot and baked-default
 # run the AMI build component
@@ -439,6 +450,9 @@ case "${SCENARIO}" in
     retention|pushgateway)
         [[ "${monitoring_node}" == 1 ]] || setup_error "${SCENARIO} needs a head or login role"
         fake_runtime=1 ;;
+    apt-lock)
+        [[ "${ID}" == ubuntu && "${ROLE}" == pc-compute ]] || setup_error "apt-lock needs pc-compute on an Ubuntu image"
+        fake_runtime=0 ;;
     download-retry|pull-retry)
         [[ "${ROLE}" == pc-head || "${ROLE}" == pc-compute ]] || setup_error "${SCENARIO} needs pc-head or pc-compute"
         fake_runtime=1 ;;
@@ -486,9 +500,9 @@ id "${user}" >/dev/null 2>&1 || useradd -m "${user}"
 case "${ID}:${VERSION_ID}" in
     rhel:10*|rocky:10*) expected=rhel10.sh ;;
     rhel:9*|rocky:9*)   expected=rhel9.sh ;;
-    ubuntu:26.04)       expected=ubuntu26.sh ;;
-    ubuntu:24.04)       expected=ubuntu24.sh ;;
-    ubuntu:22.04)       expected=ubuntu22.sh ;;
+    ubuntu:26.04)       expected=ubuntu.sh ;;
+    ubuntu:24.04)       expected=ubuntu.sh ;;
+    ubuntu:22.04)       expected=ubuntu.sh ;;
     amzn:2023)          expected=alinux2023.sh ;;
     amzn:2)             expected=alinux2.sh ;;
     *) setup_error "no expected OS script for ${ID}:${VERSION_ID}" ;;
@@ -2096,6 +2110,94 @@ scenario_pull_retry() {
     fi
     check_eq "[pull] recovered: pulls" "$(all_pulls)" "$(grep -c . <<<"${images}")"
 }
+# ---------------------------------------------------------------------------
+# Ubuntu: another process holds the locks of apt and dpkg
+# ---------------------------------------------------------------------------
+scenario_apt_lock() {
+    local holder=/w/apt-lock-holder.py holder_pid holder_rc _ lists_line
+    # The other process: unattended-upgrades or apt-daily on a node. It
+    # takes the locks as apt does, and says in /w/apt-lock-holder.out when
+    # it gave each one back.
+    cat > "${holder}" <<'HOLDER'
+import fcntl
+import os
+import sys
+import time
+
+state = sys.argv[1]
+
+
+def take(path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o640)
+    fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fd
+
+
+def install_started():
+    try:
+        with open(os.path.join(state, "pkg-calls")) as f:
+            return any(line.startswith("apt-get ") and " install " in line for line in f)
+    except OSError:
+        return False
+
+
+lists = take("/var/lib/apt/lists/lock")
+frontend = take("/var/lib/dpkg/lock-frontend")
+start = time.time()
+open(os.path.join(state, "apt-locks-held"), "w").close()
+time.sleep(5)
+os.close(lists)
+print("gave back /var/lib/apt/lists/lock after %d s" % (time.time() - start), flush=True)
+# The lock of dpkg: 12 s at least, and until the installer's first apt-get
+# install has met it for 3 s. The scenario ends the wait when the install
+# is over.
+met = None
+while not os.path.exists(os.path.join(state, "apt-locks-stop")) and time.time() - start < 600:
+    if met is None and install_started():
+        met = time.time()
+    if met is not None and time.time() - met >= 3 and time.time() - start >= 12:
+        break
+    time.sleep(0.2)
+os.close(frontend)
+print("gave back /var/lib/dpkg/lock-frontend after %d s: %s" % (
+    time.time() - start, "apt-get install had met it" if met is not None else "no apt-get install came"), flush=True)
+HOLDER
+    touch "${S}/real-sleep"
+    python3 "${holder}" "${S}" > /w/apt-lock-holder.out 2>&1 &
+    holder_pid=$!
+    for _ in $(seq 1 100); do
+        [[ -e "${S}/apt-locks-held" ]] && break
+        /usr/bin/sleep 0.1
+    done
+    [[ -e "${S}/apt-locks-held" ]] || setup_error "the lock holder did not take the locks: $(cat /w/apt-lock-holder.out 2>&1)"
+    post_install boot localtest
+    touch "${S}/apt-locks-stop"
+    wait "${holder_pid}"
+    holder_rc=$?
+    rm -f "${S}/real-sleep"
+    check_rc "[apt-lock] post-install" "${rc}" /w/boot.out /w/boot.err
+    check "[apt-lock] install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check "[apt-lock] log has 'Running OS bootstrap: ${TREE}/installer/os/${expected}'" \
+        has_text "Running OS bootstrap: ${TREE}/installer/os/${expected}" "${LOG}"
+    lists_line="apt-get update: another apt or dpkg process holds a lock (Could not get lock /var/lib/apt/lists/lock. It is held by process ${holder_pid} (python3)); trying again in 10 s"
+    check "[apt-lock] the installer waited for the lock of the package lists: log has '${lists_line}'" \
+        has_line "[monitoring-install] ${lists_line}" "${LOG}"
+    check "[apt-lock] sleep-calls has 'sleep 10'" has_line 'sleep 10' "${S}/sleep-calls"
+    check "[apt-lock] apt-get install waited for the lock of dpkg: log has 'Waiting for cache lock: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process ${holder_pid} (python3)'" \
+        has_text "Waiting for cache lock: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process ${holder_pid} (python3)" "${LOG}"
+    check_eq "[apt-lock] the lock holder's exit status" "${holder_rc}" 0
+    check "[apt-lock] the lock holder gave back the lock of the package lists after 5 s" \
+        has_line 'gave back /var/lib/apt/lists/lock after 5 s' /w/apt-lock-holder.out
+    check "[apt-lock] the lock holder gave back the lock of dpkg once apt-get install had met it" \
+        grep -q -E '^gave back /var/lib/dpkg/lock-frontend after [0-9]+ s: apt-get install had met it$' /w/apt-lock-holder.out
+    check_not "[apt-lock] every apt-get call has DPkg::Lock::Timeout=600" \
+        grep -q -v -E '^apt-get -o DPkg::Lock::Timeout=600 ' "${S}/pkg-calls"
+    check "[apt-lock] docker --version works" docker --version
+    check "[apt-lock] ${user} is in the docker group" bash -c "id -nG '${user}' | tr ' ' '\n' | grep -qx docker"
+    role_checks
+    echo "# info: $(tr '\n' ';' < /w/apt-lock-holder.out) apt-get calls: $(wc -l < "${S}/pkg-calls")"
+}
 # A node whose AMI has the container runtime: a first boot and a re-run,
 # both through the fast path, with no package-manager call.
 scenario_prebaked() {
@@ -2159,6 +2261,7 @@ case "${SCENARIO}" in
     retention)              scenario_retention ;;
     download-retry)         scenario_download_retry ;;
     pull-retry)             scenario_pull_retry ;;
+    apt-lock)               scenario_apt_lock ;;
     bake)                   scenario_bake ;;
     offline-boot)           scenario_offline_boot ;;
     baked-default)          scenario_baked_default ;;

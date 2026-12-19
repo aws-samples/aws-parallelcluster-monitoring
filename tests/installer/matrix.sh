@@ -69,9 +69,12 @@ al2023     pcsla-compute default
 al2023     res-desktop   default
 al2        pc-head       default
 ubuntu2204 pc-head       default
+ubuntu2204 pc-compute    apt-lock
 ubuntu2404 pc-head       default
 ubuntu2404 pc-gpu        default
+ubuntu2404 pc-compute    apt-lock
 ubuntu2604 pcs-login     default
+ubuntu2604 pc-compute    apt-lock
 rhel9      pc-head       default
 rhel10     pcs-login     default
 rocky9     pc-compute    default

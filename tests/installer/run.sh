@@ -24,15 +24,16 @@
 #   scenario  default | prebaked | res-twice | latest-redirect |
 #             latest-unresolvable | fail-late | fail-early | fail-dcgm |
 #             opts | retention | logs | credentials | slurm-metrics |
-#             download-retry | pull-retry | bake |
+#             download-retry | pull-retry | apt-lock | bake |
 #             offline-boot | baked-default | offline-no-marker |
 #             offline-latest | offline-mismatch | offline-head |
 #             offline-runtime-down | offline-gpu-no-toolkit |
 #             offline-continue
 #   inside.sh describes the roles and the scenarios.
 #
-# The scenarios default, bake, offline-boot, baked-default and fail-dcgm
-# install from package repositories, so their container has the network.
+# The scenarios default, bake, offline-boot, baked-default, fail-dcgm and
+# apt-lock install from package repositories, so their container has the
+# network.
 # Every other run has none (--network none). No run publishes a port, mounts
 # the Docker socket or is privileged.
 #

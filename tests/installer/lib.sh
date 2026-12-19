@@ -47,7 +47,7 @@ os_image() {
 # package repositories, none for every other one.
 scenario_network() {
     case "$1" in
-        default|bake|offline-boot|baked-default|fail-dcgm) echo bridge ;;
+        default|bake|offline-boot|baked-default|fail-dcgm|apt-lock) echo bridge ;;
         *) echo none ;;
     esac
 }
