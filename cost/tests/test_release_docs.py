@@ -1028,12 +1028,16 @@ class VersionSkewDocsTest(unittest.TestCase):
     another version than the head or login node, older or newer: the README
     and the upgrade note say what clears it in each case."""
 
-    def test_the_quickstart_gives_queues_latest_and_a_head_node_installs_once(self):
-        # Why compute nodes get ahead: the Quickstart's queues install
-        # latest at every boot, and nodes that run keep their release.
-        text = section(read(README), "Quickstart — ParallelCluster")
-        self.assertIn("          Args:\n            - latest\n", text)
-        self.assertIn("Nodes that boot after a new release run that release", " ".join(text.split()))
+    def test_a_node_that_installs_latest_runs_each_new_release_from_its_next_boot(self):
+        # Why compute nodes get ahead: post-install.sh looks the latest
+        # release up at every run, and a node that runs keeps its release.
+        self.assertIn('    if [[ "${REF}" == "latest" ]]; then\n        RESOLVED="$(resolve_latest)" || exit 1\n',
+                      read(POST_INSTALL))
+        text = " ".join(section(read(README), "Quickstart — ParallelCluster").replace("\n> ", "\n").split())
+        self.assertIn("Nodes that boot after a new release run that release, while nodes already running keep theirs.",
+                      text)
+        self.assertIn("the nodes of a queue that installs `latest` run each new release from their next boot",
+                      " ".join(section(read(README), "Installed versions").split()))
 
     def test_the_readme_covers_older_and_newer_compute_nodes(self):
         text = " ".join(section(read(README), "Installed versions").split())

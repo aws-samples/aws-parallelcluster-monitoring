@@ -260,8 +260,8 @@ class ReloadPrometheusTest(unittest.TestCase):
         # nothing. Docker starts the container again: it is restarting, or
         # runs with a higher restart count.
         os.remove(os.path.join(self.dir, "ready"))
-        for status, restarts, state, was in (("restarting", "3", "restarting/3", 3), ("running", "0\n1", "running/1", 0),
-                                             ("exited", "2", "exited/2", 2)):
+        for status, restarts, state, was in (("restarting", "3", "restarting/3", 3),
+                                             ("running", "0\n1", "running/1", 0), ("exited", "2", "exited/2", 2)):
             for memory, mib in ((4099932160, 3910), (67108864, 64)):
                 with self.subTest(status=status, restarts=restarts, memory=memory):
                     self.forget("docker.log")
