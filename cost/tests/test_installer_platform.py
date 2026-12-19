@@ -537,7 +537,8 @@ class InstanceIdTest(PlatformCase):
     installer/install.sh renders."""
 
     ASKED = "GET meta-data/instance-id"
-    NOT_SAVED = "[monitoring-install][WARN] Could not read this instance's ID from IMDS: not saving the PCS identity to %s\n"
+    NOT_SAVED = ("[monitoring-install][WARN] Could not read this instance's ID from IMDS: not saving the PCS identity "
+                 "to %s\n")
 
     def test_exported_and_asked_once(self):
         self.slurmctld()

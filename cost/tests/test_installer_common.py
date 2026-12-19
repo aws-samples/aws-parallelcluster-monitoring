@@ -1302,7 +1302,8 @@ echo "docker $*" >> "${STUB}/docker.log"
 case "$1" in
     ps)
         project="${4#label=com.docker.compose.project=}"
-        [[ "$2 $3" == "-a --filter" && "$5 $6" == "--format {{.Names}}" && -e "${STUB}/containers-${project}" ]] || exit 1
+        [[ "$2 $3" == "-a --filter" && "$5 $6" == "--format {{.Names}}" && -e "${STUB}/containers-${project}" ]] \
+            || exit 1
         cat "${STUB}/containers-${project}" ;;
     inspect)
         [[ "$2 $3" == "-f {{.State.Status}}/{{.RestartCount}}" && -e "${STUB}/state-$4" ]] \
@@ -1541,7 +1542,8 @@ class ComposeUpComputeStayUpTest(CommonCase):
         # An image that ships its own node_exporter holds port 9100.
         self.state("listeners", listener(9100, "node_exporter"))
         result = self.up({"node-exporter": ["restarting/1", "restarting/2"]})
-        text = self.WARN % "node-exporter (status restarting, 1 restart in 3 s; port 9100 is held by node_exporter[1234])"
+        text = self.WARN % ("node-exporter (status restarting, 1 restart in 3 s; port 9100 is held by "
+                            "node_exporter[1234])")
         # The exit status of the install doesn't change.
         self.assertEqual(result.stdout, "status=0\n")
         self.assertEqual(result.stderr, not_up("node-exporter", "restarting", 1, 3)
