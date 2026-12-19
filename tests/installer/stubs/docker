@@ -22,6 +22,17 @@
 #                    node-exporter runs (see inspect)
 #   fail-compose-pull, offline-network
 #                    compose ... pull prints a registry error and exits 1
+#   images-missing   the node has no image of the stack: image inspect fails
+#                    for an image until a pull got it (/w/state/pulled-images
+#                    lists those). compose ... up without --pull never then
+#                    pulls the missing images of its services first, as
+#                    Compose does, and exits 1 with the pull's error when
+#                    one can't be pulled.
+#   flaky-pull       holds a number N: the first N pulls of each image print
+#                    a registry error and exit 1, and the pull after them
+#                    gets the image. The pulls are counted in
+#                    /w/state/pull-attempts.
+#   pull-down        every pull prints a registry error and exits 1
 #
 # Without fake-runtime, every call exits 127 until the OS bootstrap installs
 # the real CLI (/usr/bin/docker), so install.sh runs the bootstrap. Then:
@@ -38,6 +49,10 @@
 #                               process (stand-ins/prometheus), once.
 #   compose ... pull            exit 0, unless fail-compose-pull or
 #                               offline-network (the AMI build's pre-pull)
+#   image inspect <image>       exit 0: the node has the image, unless
+#                               images-missing
+#   pull [-q] <image>           prints the image, unless flaky-pull or
+#                               pull-down
 #   exec -i                     consumes stdin
 #   inspect -f FORMAT prometheus
 #                               once the stand-in runs: its PID for
@@ -95,6 +110,22 @@ start_standin() {
     echo "stub docker: the prometheus stand-in did not start" >&2
     return 1
 }
+PULL_ERROR='Error response from daemon: Get "https://registry-1.docker.io/v2/": net/http: request canceled while waiting for connection (Client.Timeout exceeded while awaiting headers) (stub)'
+# has_image <image>: the node has the image.
+has_image() { [[ ! -f "${S}/images-missing" ]] || grep -qxF -- "$1" "${S}/pulled-images" 2>/dev/null; }
+# pull_image <image>: the registry gives the image, which is then on the
+# node; or, with flaky-pull or pull-down, Docker's error and status 1.
+pull_image() {
+    local attempts
+    echo "$1" >> "${S}/pull-attempts"
+    attempts="$(grep -c -xF -- "$1" "${S}/pull-attempts")"
+    if [[ -f "${S}/pull-down" ]] \
+        || { [[ -f "${S}/flaky-pull" ]] && [[ "${attempts}" -le "$(cat "${S}/flaky-pull")" ]]; }; then
+        echo "${PULL_ERROR}" >&2
+        return 1
+    fi
+    has_image "$1" || echo "$1" >> "${S}/pulled-images"
+}
 case "${1:-}" in
     --version)
         [[ -n "${real}" ]] && exec "${real}" "$@"
@@ -141,6 +172,15 @@ case "${1:-}" in
                         echo "Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: error running prestart hook #0: exit status 1, stdout: , stderr: Auto-detected mode as 'legacy' nvidia-container-cli: initialization error: nvml error: driver not loaded: unknown (stub: fail-dcgm-start)" >&2
                         exit 1
                     fi
+                    if [[ -f "${S}/images-missing" && " $* " != *" --pull never "* ]]; then
+                        # As Compose does: first pull the images of these
+                        # services that the node doesn't have.
+                        if [[ -n "${real}" ]]; then lister=("${real}" compose); else lister=("${harness_compose}"); fi
+                        while read -r image; do
+                            [[ -n "${image}" ]] || continue
+                            has_image "${image}" || pull_image "${image}" || exit 1
+                        done < <("${lister[@]}" -f "${file}" config --images "${services[@]}" 2>/dev/null)
+                    fi
                     if [[ "${file}" == */compose/head.yml ]] \
                         && { [[ ${#services[@]} -eq 0 ]] || [[ " ${services[*]} " == *" prometheus "* ]]; }; then
                         start_standin || exit 1
@@ -156,6 +196,14 @@ case "${1:-}" in
         done ;;
     exec)
         [[ " $* " == *" -i "* ]] && cat > /dev/null ;;
+    image)
+        if [[ "${2:-}" == inspect ]] && ! has_image "${*: -1}"; then
+            echo "Error response from daemon: No such image: ${*: -1} (stub: images-missing)" >&2
+            exit 1
+        fi ;;
+    pull)
+        pull_image "${*: -1}" || exit 1
+        echo "${*: -1}" ;;
     inspect)
         name="${*: -1}"
         if [[ " $* " == *" {{.State.Running}} "* ]]; then

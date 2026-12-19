@@ -337,10 +337,11 @@ case "${PLATFORM_NODE_TYPE}" in
         cd "${MONITORING_HOME}"
         release_web_ports_from_apache2
         release_prometheus_port_from_cockpit
-        # The images that the stack's containers run now, before Compose
-        # replaces them: what this release no longer runs is removed at the
-        # end (remove_replaced_images).
-        old_images="$(stack_images monitoring-head)"
+        # The images that the node doesn't have, pulled with retries before
+        # Compose starts or replaces a container (pull_missing_images). When
+        # one can't be pulled, the stack is as the last install left it.
+        pull_missing_images -f "${MONITORING_HOME}/compose/head.yml" -p monitoring-head \
+            || die "The monitoring stack's containers were not started or updated: ${PULL_FAILED_IMAGE} could not be pulled from $(image_registry "${PULL_FAILED_IMAGE}") (see 'Network requirements' in README.md)"
         # nginx first. On an upgrade from a release whose Grafana listens on
         # 127.0.0.1:3000, the new nginx proxies /grafana/ to the socket before
         # Compose stops that Grafana, so nothing forwards to port 3000 once it
