@@ -270,7 +270,7 @@ A login node's role with the permissions that the README listed up to
 v3.4.4 keeps working: they hold everything that the stack calls. To move
 such a role to the rendered policy, attach the rendered policy first, then
 remove the policy that holds the old list, and detach
-`AmazonSSMManagedInstanceCore`. The `vNEXT` section of
+`AmazonSSMManagedInstanceCore`. The `v3.4.5` section of
 [CHANGELOG.md](../CHANGELOG.md) gives the commands, and says what a login
 node that uses other Systems Manager features needs first.
 
@@ -379,7 +379,7 @@ IAM policy simulator (`aws iam simulate-custom-policy`):
   HeadNode's policy, the AWS PCS actions and the agent's actions are
   `implicitDeny`.
 
-The release notes of `vNEXT`, in [CHANGELOG.md](../CHANGELOG.md), describe
+The release notes of `v3.4.5`, in [CHANGELOG.md](../CHANGELOG.md), describe
 the checks of both policies on live clusters.
 
 For v3.0, which changed the EC2 statement, two checks of the actions that

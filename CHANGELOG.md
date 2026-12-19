@@ -1,6 +1,6 @@
 # Changelog
 
-## vNEXT — 2026-12-19
+## v3.4.5 — 2026-12-19
 
 The security follow-up of v3.4.4, with the current versions of the
 components, and bug fixes. The Pushgateway, which nothing in the stack
@@ -36,8 +36,8 @@ Upgrade notes say how, and what holds for an AWS PCS login node group.
 
   ```bash
   tmp="$(mktemp)" &&
-      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-      sudo bash "${tmp}" vNEXT
+      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.4.5/post-install.sh -o "${tmp}" &&
+      sudo bash "${tmp}" v3.4.5
   ```
 
   It stops and removes the Pushgateway, with what was pushed to it. To keep
@@ -45,8 +45,8 @@ Upgrade notes say how, and what holds for an AWS PCS login node group.
 
   ```bash
   tmp="$(mktemp)" &&
-      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-      sudo bash "${tmp}" vNEXT --pushgateway=on
+      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.4.5/post-install.sh -o "${tmp}" &&
+      sudo bash "${tmp}" v3.4.5 --pushgateway=on
   ```
 
   Either way the upgrade recreates every container of the node once,
@@ -57,7 +57,7 @@ Upgrade notes say how, and what holds for an AWS PCS login node group.
   Prometheus's and Grafana's data, nginx's TLS key and certificate, the size
   cap on Prometheus data and Amazon RES discovery. From v3.4.3 or earlier,
   the Upgrade notes of the releases in between apply too. `latest` resolves
-  to vNEXT once it is released.
+  to v3.4.5 once it is released.
 - **Verify**, after the upgrade, on the head or login node:
 
   ```bash
@@ -345,7 +345,7 @@ Upgrade notes say how, and what holds for an AWS PCS login node group.
       with what it means. A test fails when a snippet names another
       version than the example configuration.
   - **Existing clusters** keep what their configuration names. To pin
-    them, put `vNEXT` in place of `main` in each script address and in
+    them, put `v3.4.5` in place of `main` in each script address and in
     place of `latest` in its argument: in the queues' `Script` and `Args`
     with `pcluster update-cluster`, and on AWS PCS in the compute node
     groups' lifecycle action or user data. The README's note
@@ -358,7 +358,7 @@ Upgrade notes say how, and what holds for an AWS PCS login node group.
     ```
 
     It prints the first release heading of the CHANGELOG that the node's
-    last install or upgrade unpacked: `## vNEXT` and its date on a node
+    last install or upgrade unpacked: `## v3.4.5` and its date on a node
     that installed this release. On a pinned cluster, a node that boots
     after a newer release is out prints the same heading.
 - **Downloads that root runs had no integrity check.**
@@ -817,13 +817,13 @@ Upgrade notes say how, and what holds for an AWS PCS login node group.
 ### Upgrade notes
 
 - **New clusters:** use the snippets of this release's README, which name
-  `vNEXT`. Give the head node `AmazonSSMManagedInstanceCore` and the
+  `v3.4.5`. Give the head node `AmazonSSMManagedInstanceCore` and the
   rendered policy, and an AWS PCS login node only its rendered policy.
 - **Running clusters:** run the upgrade under Security on the
   ParallelCluster head node or the AWS PCS login node, then change the
   role's policy as the Security entry on the node's role says. Nothing has
   to be run on a compute node. It gets this release when it installs it:
-  when it is launched, where its queue or node group names `vNEXT` or
+  when it is launched, where its queue or node group names `v3.4.5` or
   `latest`. Compute nodes that are running keep the release that they
   installed until they are replaced.
 - **Clusters whose queues, node groups or user data name an earlier
@@ -844,7 +844,7 @@ Upgrade notes say how, and what holds for an AWS PCS login node group.
   cluster, nothing else brings those two fixes: the upgrade of the head or
   login node doesn't install Docker again.
 
-  Move the version to `vNEXT`, in the script address and in its argument:
+  Move the version to `v3.4.5`, in the script address and in its argument:
   in each queue's `Script` and `Args` with `pcluster update-cluster`,
   which needs a `QueueUpdateStrategy` or a stopped compute fleet for that
   change, and on AWS PCS in the compute node groups' node lifecycle
@@ -869,7 +869,7 @@ Upgrade notes say how, and what holds for an AWS PCS login node group.
     Security entry on it says.
 
   Or change the node group at a time when a new login node is acceptable:
-  its version to `vNEXT`, with `--pushgateway=on` among its arguments if
+  its version to `v3.4.5`, with `--pushgateway=on` among its arguments if
   you push metrics of your own.
 - **Custom AMIs** hold the images of the release that their build
   installed: for v2.12 to v3.4.4, node_exporter v1.13.1 and, on a GPU
@@ -1004,7 +1004,7 @@ the list at the end names: the launch script of an Amazon RES project in
 the README, and the load balancer's command in `docs/public-access.md`.
 They ran by the cluster's default user on the nodes, by root for the user
 data blocks, and from a workstation for the AWS CLI and `pcluster`
-commands, with the branch under test in place of vNEXT, the placeholders
+commands, with the branch under test in place of v3.4.5, the placeholders
 replaced, and the compute nodes' policy under another name. The test
 fixtures were a test exporter on port 9400 of the compute nodes without a
 GPU, where nothing of the stack listens, marker series pushed to the
