@@ -18,6 +18,7 @@
   apt_get                       apt-get while another process holds a lock
   install_nvidia_container_toolkit
                                 the toolkit of a GPU node, once
+  add_user_to_docker_group      a step that must not stop the install
   xtrace_suspend, xtrace_restore
                                 what keeps secrets out of the install trace
 
@@ -110,6 +111,14 @@ class OsScriptTest(CommonCase):
             ("amzn", "2"), ("amzn", "2023"), ("ubuntu", "22.04"), ("ubuntu", "24.04"), ("ubuntu", "26.04"),
             ("rhel", "9.4"), ("rhel", "10.0"))}
         self.assertEqual(picked, set(os.listdir(OS_DIR)))
+
+    def test_no_os_script_changes_a_user(self):
+        # installer/install.sh adds the user to the docker group, in one
+        # place, where a failure is a warning. In an OS script it ended the
+        # install: "usermod: user 'ec2-user' does not exist", exit status 6.
+        for name in sorted(os.listdir(OS_DIR)):
+            with self.subTest(script=name):
+                self.assertNotIn("usermod", q.read(os.path.join(OS_DIR, name)))
 
     def test_one_script_for_every_ubuntu(self):
         # Three copies had diverged: a fix for the apt locks reached one.
@@ -1756,6 +1765,43 @@ class NvidiaToolkitTest(CommonCase):
         self.assertEqual(result.stderr, "[monitoring-install][WARN] No NVIDIA toolkit install path for OS 'sles', "
                                         "skipping\n")
         self.assertEqual(self.box.calls("curl") + self.package_calls(), [])
+
+
+# usermod: records its arguments. With $STUB/usermod-error it prints that
+# file on stderr and exits 6, as for a user that doesn't exist.
+USERMOD = r'''#!/bin/bash
+echo "usermod $*" >> "${STUB}/usermod.log"
+[[ -e "${STUB}/usermod-error" ]] || exit 0
+cat "${STUB}/usermod-error" >&2
+exit 6
+'''
+
+
+class DockerGroupTest(CommonCase):
+    """add_user_to_docker_group, with a stub usermod."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.stub("usermod", USERMOD)
+
+    def add(self, user):
+        return self.bash('PLATFORM_USER="$2"\nadd_user_to_docker_group\necho "went on"\n', user,
+                         options=["-e"])
+
+    def test_the_user_is_added(self):
+        result = self.add("rocky")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "went on\n", ""))
+        self.assertEqual(self.box.calls("usermod"), ["usermod -a -G docker rocky"])
+
+    def test_a_failure_warns_and_the_install_goes_on(self):
+        for error in ("usermod: user 'ec2-user' does not exist\n", "usermod: group 'docker' does not exist\n"):
+            with self.subTest(error=error):
+                self.state("usermod-error", error)
+                result = self.add("ec2-user")
+                self.assertEqual((result.returncode, result.stdout), (0, "went on\n"))
+                self.assertEqual(result.stderr, "[monitoring-install][WARN] Could not add ec2-user to the docker "
+                                                "group (%s): that user needs sudo to run docker. The monitoring "
+                                                "stack doesn't need it\n" % error.strip())
 
 
 # docker compose version --short prints $STUB/compose-version, or fails

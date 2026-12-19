@@ -540,7 +540,11 @@ esac
 echo "${ROLE}" > "${S}/role"
 # GPU node: has_nvidia_gpu accepts /dev/nvidia0 (the host has no NVIDIA PCI device).
 [[ "${ROLE}" == *-gpu ]] && touch /dev/nvidia0
-[[ "${fake_runtime}" == 1 ]] && touch "${S}/fake-runtime"
+if [[ "${fake_runtime}" == 1 ]]; then
+    touch "${S}/fake-runtime"
+    # A node that has Docker has its group.
+    getent group docker >/dev/null || groupadd --system docker
+fi
 # The docker stub runs this binary for "docker compose ... config".
 install -D -m 0755 /cache/docker-compose-linux-x86_64 /usr/local/libexec/monitoring-installer-test/docker-compose \
     || setup_error "could not install the Compose binary"
@@ -788,6 +792,8 @@ scenario_default() {
     owner="$(stat -c %U "${TREE}" 2>/dev/null)"
     check_eq "[user] owner of the monitoring tree" "${owner:-none}" "${user}"
     check "[user] ${user} is in the docker group" bash -c "id -nG '${user}' | tr ' ' '\n' | grep -qx docker"
+    check_not "[user] log has no '[WARN] Could not add … to the docker group'" \
+        has_text '[monitoring-install][WARN] Could not add' "${LOG}"
     role_checks
     if [[ "${ROLE}" == *-gpu ]]; then
         toolkit="$(nvidia-ctk --version 2>/dev/null | head -n 1)"
@@ -2228,6 +2234,9 @@ scenario_prebaked() {
         check "[${phase}] log has 'skipping OS bootstrap (${expected})'" has_text "skipping OS bootstrap (${expected})" "${LOG}"
         check_eq "[${phase}] dnf, yum and apt-get calls" "$(wc -l < "${S}/pkg-calls")" 0
         check_eq "[${phase}] owner of the monitoring tree" "$(stat -c %U "${TREE}" 2>/dev/null)" "${user}"
+        check "[${phase}] ${user} is in the docker group" bash -c "id -nG '${user}' | tr ' ' '\n' | grep -qx docker"
+        check_not "[${phase}] log has no '[WARN] Could not add … to the docker group'" \
+            has_text '[monitoring-install][WARN] Could not add' "${LOG}"
         role_checks
         [[ "${monitoring_node}" == 1 ]] && save_config "prebaked-${phase}"
         # nginx's TLS key and certificate: made at the first boot, and kept

@@ -23,4 +23,3 @@ install_compose_plugin_binary
 
 systemctl enable docker
 systemctl start docker
-usermod -a -G docker "${PLATFORM_USER}"

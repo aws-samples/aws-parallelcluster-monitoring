@@ -78,6 +78,7 @@ ubuntu2604 pc-compute    apt-lock
 rhel9      pc-head       default
 rhel10     pcs-login     default
 rocky9     pc-compute    default
+rocky9     res-desktop   default
 rocky10    pcs-login     default
 '
 # runs_of <set>: one "<os> <role> <scenario>" line per run.

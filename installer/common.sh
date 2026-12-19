@@ -97,6 +97,41 @@ pick_os_script() {
 }
 
 # ---------------------------------------------------------------------------
+# Print the default user of a node whose platform doesn't name it: an AWS
+# PCS node, an Amazon RES desktop, or the instance of an AMI build
+# (ParallelCluster names it in cfnconfig):
+#   default_cluster_user
+# ubuntu on Ubuntu images, rocky on Rocky Linux images, which have no
+# ec2-user, and ec2-user everywhere else, also on a node that has none of
+# the three. post-install.sh has the same lookup, because it runs before
+# the tree exists, and a unit test runs both on the same nodes.
+# ---------------------------------------------------------------------------
+default_cluster_user() {
+    if [[ -d /home/ubuntu ]] && id ubuntu >/dev/null 2>&1; then
+        echo ubuntu
+    elif ! id ec2-user >/dev/null 2>&1 && id rocky >/dev/null 2>&1; then
+        echo rocky
+    else
+        echo ec2-user
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Let the node's default user (PLATFORM_USER) run docker without sudo:
+#   add_user_to_docker_group
+# installer/install.sh calls it once, after the OS bootstrap or the fast
+# path. No part of the monitoring stack needs it, so a failure is a warning:
+# when the OS scripts ran usermod themselves, a user that didn't exist ended
+# the install with exit status 6.
+# ---------------------------------------------------------------------------
+add_user_to_docker_group() {
+    local error
+    if ! error="$(usermod -a -G docker "${PLATFORM_USER}" 2>&1)"; then
+        warn "Could not add ${PLATFORM_USER} to the docker group (${error}): that user needs sudo to run docker. The monitoring stack doesn't need it"
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # Detect CPU arch for downloading the right exporter binary.
 # ---------------------------------------------------------------------------
 detect_arch() {

@@ -141,18 +141,18 @@ rm -rf "${TARBALL_DIR}"
 
 INSTALLER_DIR="${MONITORING_HOME}/installer"
 
-# The OS install scripts add the build user to the docker group; pick a sane
-# default present on ParallelCluster base AMIs.
-if [[ -z "${PLATFORM_USER:-}" ]]; then
-    for u in ec2-user ubuntu; do
-        if id "${u}" >/dev/null 2>&1; then PLATFORM_USER="${u}"; break; fi
-    done
-fi
-export PLATFORM_USER="${PLATFORM_USER:-root}"
-
 # Reuse the repo's shared helpers (log/die/detect_os/pick_os_script/...).
 # shellcheck source=/dev/null
 . "${INSTALLER_DIR}/common.sh"
+
+# The user that is added to the docker group: PLATFORM_USER when it is set,
+# else the image's default user, as the installer finds it at boot
+# (default_cluster_user), else root on an image that has none.
+if [[ -z "${PLATFORM_USER:-}" ]]; then
+    PLATFORM_USER="$(default_cluster_user)"
+    id "${PLATFORM_USER}" >/dev/null 2>&1 || PLATFORM_USER=root
+fi
+export PLATFORM_USER
 
 # 1. Install Docker + the Compose v2 plugin using the repo's per-OS script.
 detect_os
@@ -162,6 +162,7 @@ os_script="$(pick_os_script "${INSTALLER_DIR}/os")"
 log "Installing docker + compose plugin via ${os_script}"
 # shellcheck source=/dev/null
 . "${os_script}"
+add_user_to_docker_group
 verify_docker
 
 # 2. Pre-pull the compute-node image(s). `docker compose pull` reads the pinned
