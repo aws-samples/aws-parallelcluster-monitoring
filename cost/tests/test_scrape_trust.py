@@ -102,10 +102,9 @@ TARGETS = (
 
 PER_NODE_RE = re.compile(r"node_.+|DCGM_.+")
 # Read by a dashboard or a rule, and neither reserved nor per node:
-# Prometheus's own up, the install failure that a compute node's
-# node_exporter serves, whose alert names its source, and dcgm_nv, a hidden
-# query of the GPU dashboard that no exporter serves.
-OTHER_NAMES = {"up", "aws_parallelcluster_monitoring_install_failed", "dcgm_nv"}
+# Prometheus's own up, and the install failure that a compute node's
+# node_exporter serves, whose alert names its source.
+OTHER_NAMES = {"up", "aws_parallelcluster_monitoring_install_failed"}
 
 # Every file with static targets, and how many are on the monitoring node.
 STATIC_TARGET_FILES = (("prometheus.yml", 3), ("prometheus-pcs.yml", 3), ("prometheus-res.yml", 0),

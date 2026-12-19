@@ -1,5 +1,7 @@
 # promtool tests for the dashboard fixes in design.md, "Dashboard fixes":
 # R14 (Cluster Summary idle waste, last 24h) and the F10 variable query.
+# Also the same variable query of GPU Node Details and of RES Node Details,
+# and the Swap in use stat of the node dashboards.
 # Run: promtool test rules dashboard_fixes_test.yml (no rule files needed).
 # The idle CPUs are cluster:slurm_cpus:sum{state="idle"}, which a rule of
 # prometheus/rules/pcs-compat.yml records: the idle CPUs of the nodes that
@@ -133,3 +135,78 @@ tests:
         exp_samples:
           - labels: '{instance_id="i-0eeeeeeeeeeeeeeee"}'
             value: 3000
+  # GPU Node Details chooses the newest instance in the same way, from the
+  # node's dcgm-exporter series. gpu-dy-g4dnxl-1 moved from
+  # i-0123456789abcdef0 (series until 30m) to i-0fedcba9876543210 (series
+  # from 25m). The other GPU node, and a RES desktop with a GPU and the same
+  # host name, never match.
+  - interval: 1m
+    input_series:
+      - series: 'DCGM_FI_DEV_GPU_UTIL_RATIO{gpu="0",hostname="gpu-dy-g4dnxl-1",instance_id="i-0123456789abcdef0",instance_name="Compute"}'
+        values: '0.5x30'
+      - series: 'DCGM_FI_DEV_GPU_UTIL_RATIO{gpu="0",hostname="gpu-dy-g4dnxl-1",instance_id="i-0fedcba9876543210",instance_name="Compute"}'
+        values: '_x25 0.9x35'
+      - series: 'DCGM_FI_DEV_GPU_UTIL_RATIO{gpu="0",hostname="gpu-dy-g4dnxl-2",instance_id="i-other-node",instance_name="Compute"}'
+        values: '0.1x60'
+      - series: 'DCGM_FI_DEV_GPU_UTIL_RATIO{gpu="0",hostname="gpu-dy-g4dnxl-1",instance_id="i-desktop",instance_name="RES"}'
+        values: '0.1x60'
+    promql_expr_test:
+      - expr: sort_desc(max by (instance_id) (max_over_time(timestamp(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute",hostname="gpu-dy-g4dnxl-1"})[15m:15s])))
+        eval_time: 35m
+        exp_samples:
+          - labels: '{instance_id="i-0fedcba9876543210"}'
+            value: 2100
+          - labels: '{instance_id="i-0123456789abcdef0"}'
+            value: 1800
+      - expr: sort_desc(max by (instance_id) (max_over_time(timestamp(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute",hostname="gpu-dy-g4dnxl-1"})[15m:15s])))
+        eval_time: 50m
+        exp_samples:
+          - labels: '{instance_id="i-0fedcba9876543210"}'
+            value: 3000
+  # RES Node Details, from the desktop's node_exporter series: the desktop
+  # ip-10-0-0-14 moved to a new instance. A compute node with the same host
+  # name never matches.
+  - interval: 1m
+    input_series:
+      - series: 'node_uname_info{instance_id="i-0123456789abcdef0",instance_name="RES",nodename="ip-10-0-0-14"}'
+        values: '1x30'
+      - series: 'node_uname_info{instance_id="i-0fedcba9876543210",instance_name="RES",nodename="ip-10-0-0-14"}'
+        values: '_x25 1x35'
+      - series: 'node_uname_info{instance_id="i-compute-node",instance_name="Compute",nodename="ip-10-0-0-14"}'
+        values: '1x60'
+    promql_expr_test:
+      - expr: sort_desc(max by (instance_id) (max_over_time(timestamp(node_uname_info{instance_name="RES",nodename="ip-10-0-0-14"})[15m:15s])))
+        eval_time: 35m
+        exp_samples:
+          - labels: '{instance_id="i-0fedcba9876543210"}'
+            value: 2100
+          - labels: '{instance_id="i-0123456789abcdef0"}'
+            value: 1800
+      - expr: sort_desc(max by (instance_id) (max_over_time(timestamp(node_uname_info{instance_name="RES",nodename="ip-10-0-0-14"})[15m:15s])))
+        eval_time: 50m
+        exp_samples:
+          - labels: '{instance_id="i-0fedcba9876543210"}'
+            value: 3000
+  # Swap in use on the node dashboards. A node without swap space, the
+  # default on Amazon EC2, has no value, and the panel reads "No swap": the
+  # form without "> 0" divides 0 by 0 and reads NaN. A node with 8 GiB of
+  # swap space, 6 GiB of them free, reads 25 %.
+  - interval: 1m
+    input_series:
+      - series: 'node_memory_SwapTotal_bytes{instance_id="i-0123456789abcdef0"}'
+        values: '0x10'
+      - series: 'node_memory_SwapFree_bytes{instance_id="i-0123456789abcdef0"}'
+        values: '0x10'
+      - series: 'node_memory_SwapTotal_bytes{instance_id="i-0fedcba9876543210"}'
+        values: '8589934592x10'
+      - series: 'node_memory_SwapFree_bytes{instance_id="i-0fedcba9876543210"}'
+        values: '6442450944x10'
+    promql_expr_test:
+      - expr: 100 * (1 - node_memory_SwapFree_bytes{instance_id="i-0123456789abcdef0"} / (node_memory_SwapTotal_bytes{instance_id="i-0123456789abcdef0"} > 0))
+        eval_time: 5m
+        exp_samples: []
+      - expr: 100 * (1 - node_memory_SwapFree_bytes{instance_id="i-0fedcba9876543210"} / (node_memory_SwapTotal_bytes{instance_id="i-0fedcba9876543210"} > 0))
+        eval_time: 5m
+        exp_samples:
+          - labels: '{instance_id="i-0fedcba9876543210"}'
+            value: 25
