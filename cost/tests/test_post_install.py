@@ -31,6 +31,8 @@ OPTIONS = ("Options: --role login|compute, --compute-failure=continue, --prometh
            "--offline, --pushgateway=on|off")
 USAGE = "Usage: post-install.sh [ref] [repo_slug] [options]. " + OPTIONS
 RULE = "============================================================="
+# The line above the tail that a failed install prints.
+TAIL = "last 80 lines of the installer's output (the full trace is in %s):"
 LOGGER = "logger -t aws-parallelcluster-monitoring -p user.warning -- "
 RECORD_HEAD = ("# HELP aws_parallelcluster_monitoring_install_failed The monitoring install failed in this "
                "component, and post-install.sh --compute-failure=continue kept the node.\n"
@@ -460,14 +462,34 @@ class HandoffTest(PostInstallCase):
         result = self.run_script("localtest", FAKE_LINES="3")
         self.assert_installed(result)
         self.assertEqual(stat.S_IMODE(os.stat(self.log).st_mode), 0o600)
-        log = q.read(self.log)
+        log = q.read(self.log).split("\n")
         self.assertNotIn("an earlier run", log)
-        for line in ("stand-in installer: offline=0 role= size= pushgateway=", "line 1", "line 3"):
-            self.assertIn("\n%s\n" % line, log)
-        # The installer runs under bash -x, and the trace goes to the log.
-        self.assertIn("\n+ echo 'line 3'\n", log)
-        self.assertTrue(log.endswith("\n+ exit 0\n"))
-        self.assertTrue(result.stdout.endswith(log))
+        output = ["stand-in installer: offline=0 role= size= pushgateway=",
+                  "files: %s" % " ".join(re.search(r"^files: (\S+) (\S+)$", result.stdout, re.M).groups()),
+                  "line 1", "line 2", "line 3"]
+        # The installer runs under bash -x. Its output goes to standard
+        # output and to the log; the trace only to the log, which is
+        # root-only. Up to v3.4.4 the trace went to standard output too.
+        self.assertEqual(result.stdout.split("\n")[-len(output) - 1:], output + [""])
+        self.assertEqual([line for line in result.stdout.split("\n") if line.startswith("+")], [])
+        self.assertEqual(result.stderr, "")
+        self.assertEqual([line for line in log if line and not line.startswith("+")], output)
+        trace = [line for line in log if line.startswith("+")]
+        self.assertIn("+ echo 'line 3'", trace)
+        self.assertEqual(trace[-1], "+ exit 0")
+        self.assertGreater(len(trace), 10)
+
+    def test_the_installers_error_output_is_not_traced_either(self):
+        # stderr joins stdout: on standard output and in the log, once.
+        self.tarball({"installer/install.sh": "#!/bin/bash\necho 'to stderr' >&2\necho 'to stdout'\n",
+                      "from": "the tarball\n"})
+        result = self.run_script("localtest")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split("\n")[-3:], ["to stderr", "to stdout", ""])
+        self.assertEqual(result.stderr, "")
+        log = q.read(self.log).split("\n")
+        self.assertEqual([line for line in log if line and not line.startswith("+")], ["to stderr", "to stdout"])
+        self.assertEqual([line for line in log if line.startswith("+")], ["+ echo 'to stderr'", "+ echo 'to stdout'"])
 
     def test_the_exit_status_is_the_installers(self):
         for status in (1, 3, 42):
@@ -540,11 +562,14 @@ class FailureTest(PostInstallCase):
         result = self.run_script("localtest", FAKE_RC="3", FAKE_LINES="100")
         self.assertEqual(result.returncode, 3)
         lines = result.stderr.split("\n")
-        self.assertEqual(lines[:4], [RULE, "monitoring install FAILED with exit 3", "last 80 lines of %s:" % self.log,
-                                     RULE])
+        self.assertEqual(lines[:4], [RULE, "monitoring install FAILED with exit 3", TAIL % self.log, RULE])
+        # The last 80 lines of what the installer printed, and no line of
+        # its trace, which is in the log only.
+        self.assertEqual(lines[4:-1], ["line %d" % i for i in range(21, 101)])
         log = q.read(self.log).split("\n")[:-1]
-        self.assertGreater(len(log), 100)
-        self.assertEqual(lines[4:-1], log[-80:])
+        self.assertGreater(len(log), 200)
+        self.assertIn("+ echo 'line 100'", log)
+        self.assertEqual([line for line in lines if line.startswith("+")], [])
         self.assert_fatal(result, 3, None)
 
     def test_a_failure_is_fatal_by_default_also_on_a_compute_node(self):
@@ -558,7 +583,7 @@ class FailureTest(PostInstallCase):
         result = self.run_script("localtest", "--compute-failure=continue", FAKE_RC="3", FAKE_NODE_TYPE="compute",
                                  FAKE_COMPONENTS="exporters")
         self.assert_kept(result, 3, ["exporters"])
-        self.assertIn("last 80 lines of %s:" % self.log, result.stderr.split("\n"))
+        self.assertIn(TAIL % self.log, result.stderr.split("\n"))
 
     def test_one_series_per_component(self):
         result = self.run_script("localtest", "--compute-failure=continue", FAKE_RC="1", FAKE_NODE_TYPE="compute",

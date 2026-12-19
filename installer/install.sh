@@ -252,16 +252,24 @@ case "${PLATFORM_NODE_TYPE}" in
             log "Reusing existing Grafana password in ${GRAFANA_SSM_PARAM}"
         else
             log "Generating new Grafana admin password, storing in ${GRAFANA_SSM_PARAM}"
-            # Keep the password out of the trace (see xtrace_suspend).
+            # Keep the password out of the trace (see xtrace_suspend), and
+            # off every command line: each local account can read the
+            # arguments of a running process. The AWS CLI reads the value
+            # from a file that only root can read (mktemp creates it with
+            # mode 0600), on tmpfs, which is removed right after, also when
+            # the call fails. No variable holds the password.
             { xtrace_suspend; } 2>/dev/null
-            GRAFANA_PASSWORD=$(openssl rand -hex 16)
+            password_file="$(mktemp -p /run grafana-admin-password.XXXXXX)"
+            trap 'rm -f "${password_file}"' EXIT
+            openssl rand -hex 16 | tr -d '\n' > "${password_file}"
             aws ssm put-parameter --region "${PLATFORM_REGION}" \
                 --name "${GRAFANA_SSM_PARAM}" \
                 --type SecureString \
-                --value "${GRAFANA_PASSWORD}" \
+                --value "file://${password_file}" \
                 --tags "Key=${PLATFORM}:cluster-name,Value=${PLATFORM_CLUSTER_NAME}" \
                 --no-overwrite >/dev/null
-            unset GRAFANA_PASSWORD
+            rm -f "${password_file}"
+            trap - EXIT
             { xtrace_restore; } 2>/dev/null
         fi
 

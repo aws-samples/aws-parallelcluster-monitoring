@@ -224,11 +224,13 @@ on_exit() {
     echo "=============================================================" >&2
     echo "monitoring install FAILED with exit ${rc}" >&2
     if [[ "${INSTALLER_RAN}" == 1 ]]; then
-        echo "last 80 lines of ${LOG_FILE}:" >&2
+        echo "last 80 lines of the installer's output (the full trace is in ${LOG_FILE}):" >&2
     fi
     echo "=============================================================" >&2
+    # The installer's output, not the install log: the log also holds the
+    # shell trace, which stays out of standard output and standard error.
     if [[ "${INSTALLER_RAN}" == 1 ]]; then
-        tail -n 80 "${LOG_FILE}" >&2 || true
+        tail -n 80 "${WORK_DIR}/output" >&2 || true
     fi
     if [[ "${COMPUTE_FAILURE}" == continue ]]; then
         role="$(node_role)" || role=""
@@ -430,15 +432,26 @@ if [[ -d "${MONITORING_HOME}/nginx/ssl" ]]; then
 fi
 
 # Hand off to the platform-aware installer.
-# The log holds the full shell trace, so make it root-only. tee keeps an
-# existing file's mode, so create the file first; this also tightens a
-# world-readable log left by an older version.
+# The installer runs under bash -x, and its shell trace goes only to the
+# install log: BASH_XTRACEFD names descriptor 3, which is open on the log.
+# The log is root-only. tee keeps an existing file's mode, so create the
+# file first; this also tightens a world-readable log left by an older
+# version. Up to v3.4.4 the trace also went to standard output, and from
+# there to cfn-init.log and CloudWatch Logs on ParallelCluster, and to the
+# log of the node lifecycle action or cloud-init-output.log on AWS PCS.
+# The installer's own output (stdout and stderr) goes to standard output, to
+# the log, and to a file in the work directory, whose last lines on_exit
+# prints when the install fails. The trace and the output reach the log
+# through two writers, both appending, so their order there is close, not
+# exact.
 install -m 0600 /dev/null "${LOG_FILE}"
 INSTALLER_RAN=1
 export MONITORING_NODE_TYPE_FILE="${WORK_DIR}/node-type"
 export MONITORING_COMPONENT_FILE="${WORK_DIR}/component"
 set +e
-bash -x "${MONITORING_HOME}/installer/install.sh" 2>&1 | tee "${LOG_FILE}"
+# shellcheck disable=SC2094  # both sides append to the log, and neither reads it
+BASH_XTRACEFD=3 bash -x "${MONITORING_HOME}/installer/install.sh" 3>>"${LOG_FILE}" 2>&1 \
+    | tee -a "${LOG_FILE}" "${WORK_DIR}/output"
 rc=${PIPESTATUS[0]}
 set -e
 exit "${rc}"

@@ -48,7 +48,10 @@
 # through Compose, while the Pushgateway is off, which is the default), and
 # the node has Grafana's socket directory, the containers' AWS configuration
 # and credentials, and the Slurm snapshot. Neither the Cognito client secret
-# nor the Grafana admin password may be in any output.
+# nor the Grafana admin password may be in any output, the admin password
+# reaches the AWS CLI in a root-only file and never on a command line, and
+# what post-install.sh prints holds no line of the installer's shell trace,
+# which is in the install log only.
 #
 # Scenarios. "Pre-baked runtime" (state/fake-runtime): the docker stub
 # answers as Docker and the Compose plugin do on an AMI that has them, so the
@@ -300,8 +303,16 @@ post_install() {
             bash /w/post-install.sh "$@" > "/w/${label}.out" 2> "/w/${label}.err" ;;
     esac
     rc=$?
+    last_label="${label}"
     if [[ -f "${LOG}" ]]; then cp -f "${LOG}" "/w/${label}-install.log"; fi
 }
+# The label of the last post_install run, for the checks of what it printed.
+last_label=""
+# no_trace <file...>: no line of a shell trace (bash -x) is in the files.
+no_trace() { ! grep -q -E '^\++ ' "$@" 2>/dev/null; }
+# last_output_line <install log>: the last line that the installer printed,
+# which is the log's last line that isn't one of its trace.
+last_output_line() { grep -v -E '^\++ ' "$1" 2>/dev/null | tail -n 1; }
 # installer <label>: re-runs install.sh in place, as the README shows
 # (sudo [RES_ENVIRONMENT_NAME=...] bash .../installer/install.sh). Output in
 # /w/<label>.out, rc holds the exit status.
@@ -491,7 +502,7 @@ PUSHGATEWAY_RM="docker compose -f ${TREE}/compose/head.yml -p monitoring-head rm
 # leaves on the node for Grafana's socket, the containers' AWS credentials
 # and the Slurm snapshot.
 stack_checks() {
-    local up_nginx up_all reload removed listed calls="${S}/docker-calls"
+    local up_nginx up_all reload removed listed f calls="${S}/docker-calls"
     up_nginx="$(first_line "docker compose -f ${TREE}/compose/head.yml -p monitoring-head up -d nginx" "${calls}")"
     listed="$(first_line "docker ps -a --filter label=com.docker.compose.project=monitoring-head --format {{.Image}}" "${calls}")"
     check "[${node_type}] docker-calls: the images of the stack's containers are listed before the first 'up -d'" \
@@ -555,6 +566,20 @@ stack_checks() {
         has_line 'systemctl enable --now slurm-snapshot.timer' "${S}/systemctl-calls"
     check "[${node_type}] ${SNAPSHOT_ENV} names the platform" has_line "PLATFORM=${platform}" "${SNAPSHOT_ENV}"
     check_not "[${node_type}] log has no 'No Slurm snapshot yet'" has_text 'No Slurm snapshot yet' "${LOG}"
+    check_eq "[secrets] the first admin password reached the AWS CLI in a file: its owner, mode and path, once" \
+        "$(sed -E 's|^(0:0 600 /run/grafana-admin-password)\.[A-Za-z0-9]{6}$|\1.XXXXXX|' "${S}/password-file" 2>/dev/null)" \
+        "0:0 600 /run/grafana-admin-password.XXXXXX"
+    check_eq "[secrets] files of that kind left in /run" "$(find /run -maxdepth 1 -name 'grafana-admin-password.*' | wc -l)" 0
+    check_eq "[secrets] /run/grafana-secrets: owner, group and mode" \
+        "$(stat -c '%u:%g %a' /run/grafana-secrets 2>/dev/null)" "0:472 750"
+    for f in admin-password cognito.env cognito-client-secret; do
+        check_eq "[secrets] /run/grafana-secrets/${f}: owner, group and mode" \
+            "$(stat -c '%u:%g %a' "/run/grafana-secrets/${f}" 2>/dev/null)" "0:472 640"
+    done
+    check_eq "[secrets] files in /run/grafana-secrets" "$(find /run/grafana-secrets -mindepth 1 | LC_ALL=C sort | tr '\n' ' ')" \
+        "/run/grafana-secrets/admin-password /run/grafana-secrets/cognito-client-secret /run/grafana-secrets/cognito.env "
+    check "[secrets] ${CREDS_DIR} holds process.json and no static credentials file" \
+        test "$(find "${CREDS_DIR}" -mindepth 1 | tr '\n' ' ')" = "${CREDS_DIR}/process.json "
     check_not "[secrets] the Cognito client secret is in no captured output or install log" \
         grep -r -q -F --include='*.out' --include='*.err' --include='*.log' -- "$(cat "${S}/canary")" /w "${LOG}"
     check_not "[secrets] the Grafana admin password is in no captured output or install log" \
@@ -565,6 +590,14 @@ role_checks() {
     check "[${platform}] log has 'Platform: ${platform}'" has_text "[monitoring-install] Platform: ${platform}" "${LOG}"
     check "[${platform}] log has 'Node type: ${node_type}'" has_text "[monitoring-install] Node type: ${node_type}" "${LOG}"
     check_not "[common] log has no '[monitoring-install][ERROR]' line" has_text '[monitoring-install][ERROR]' "${LOG}"
+    # The installer's trace goes to the install log, which only root can
+    # read, and not to what post-install.sh prints: on a node, that ends in
+    # cfn-init.log and CloudWatch Logs, or in the lifecycle action's log.
+    check "[common] what post-install.sh printed has no line of the installer's trace" \
+        no_trace "/w/${last_label}.out" "/w/${last_label}.err"
+    check "[common] the install log has the installer's trace" grep -q -E '^\+ ' "${LOG}"
+    check "[common] post-install.sh printed the installer's output ('[monitoring-install] Done.' last)" \
+        ends_done "/w/${last_label}.out"
     if [[ "${ROLE}" == pcsla-* ]]; then
         check "[pcsla] log has 'PCS identity from node lifecycle action: cluster ${PCS_CLUSTER}, node group ${LA_GROUP}, role ${node_type} (${LA_ROLE_SOURCE})'" \
             has_text "[monitoring-install] PCS identity from node lifecycle action: cluster ${PCS_CLUSTER}, node group ${LA_GROUP}, role ${node_type} (${LA_ROLE_SOURCE})" "${LOG}"
@@ -829,7 +862,7 @@ scenario_latest_unresolvable() {
 # --compute-failure
 # ---------------------------------------------------------------------------
 BANNER_RULE="============================================================="
-TAIL_LINE="last 80 lines of ${LOG}:"
+TAIL_LINE="last 80 lines of the installer's output (the full trace is in ${LOG}):"
 warn_line() { # warn_line <rc> <components, ", "-separated> <installer ran: 0|1>: the WARN line of a kept compute failure
     local see="See ${LOG}."
     # The line names the install log only when the installer ran.
@@ -884,8 +917,9 @@ expect_kept() {
     check "[cf] ${l}: stderr has the banner rule" has_line "${BANNER_RULE}" "${err}"
     if [[ "${ran}" == 1 ]]; then
         check "[cf] ${l}: stderr has '${TAIL_LINE}'" has_line "${TAIL_LINE}" "${err}"
-        check "[cf] ${l}: stderr has the log tail (the install log's last line)" \
-            has_line "$(tail -n 1 "/w/${l}-install.log" 2>/dev/null)" "${err}"
+        check "[cf] ${l}: stderr has the tail of the installer's output (its last line)" \
+            has_line "$(last_output_line "/w/${l}-install.log")" "${err}"
+        check "[cf] ${l}: stderr has no line of the installer's trace" no_trace "${err}"
     else
         check_not "[cf] ${l}: stderr has no '${TAIL_LINE}' (the installer didn't run)" has_line "${TAIL_LINE}" "${err}"
     fi
@@ -908,6 +942,9 @@ expect_fatal() {
         has_line "monitoring install FAILED with exit ${rc}" "${err}"
     if [[ "${ran}" == 1 ]]; then
         check "[cf] ${l}: stderr has '${TAIL_LINE}'" has_line "${TAIL_LINE}" "${err}"
+        check "[cf] ${l}: stderr has the tail of the installer's output (its last line)" \
+            has_line "$(last_output_line "/w/${l}-install.log")" "${err}"
+        check "[cf] ${l}: neither stdout nor stderr has a line of the installer's trace" no_trace "/w/${l}.out" "${err}"
     else
         check_not "[cf] ${l}: stderr has no '${TAIL_LINE}'" has_line "${TAIL_LINE}" "${err}"
     fi
@@ -1694,11 +1731,16 @@ scenario_credentials() {
     touch "${S}/rotated-credentials"
     : > "${S}/docker-calls"
     : > "${S}/systemctl-calls"
+    # A node that an earlier release set up also has the second copy of the
+    # key, which nothing reads.
+    printf '[default]\naws_access_key_id = ASIAKEYONE\n' > "${CREDS_DIR}/credentials"
     /usr/local/bin/refresh-ec2-credentials.sh > /w/rotation.out 2>&1
     rc=$?
     check_rc "[creds] rotation: refresh-ec2-credentials.sh" "${rc}" /w/rotation.out
     check_eq "[creds] rotation: key in process.json" "$(jq -r .AccessKeyId "${p}" 2>/dev/null)" ASIAKEYTWO
     check_eq "[creds] rotation: process.json group and mode" "$(stat -c '%G %a' "${p}" 2>/dev/null)" "monitoring-creds 640"
+    check "[creds] rotation: the static credentials file, as v3.4.4 and earlier wrote it, is deleted" \
+        test ! -e "${CREDS_DIR}/credentials"
     check_not "[creds] rotation: no 'docker restart', 'kill', 'stop' or 'compose' call" \
         grep -q -E '^docker (restart|kill|stop|rm|compose)( |$)' "${S}/docker-calls"
     check "[creds] rotation: no systemctl call" test ! -s "${S}/systemctl-calls"

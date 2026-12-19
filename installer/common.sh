@@ -51,9 +51,10 @@ die()  { printf '[monitoring-install][ERROR] %s\n' "$*" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
 # Keep secrets out of the shell trace. post-install.sh runs the installer
-# under `bash -x`; the trace goes to the install log and, on ParallelCluster,
-# to cfn-init.log and from there to CloudWatch Logs. Wrap code that handles a
-# secret in:
+# under `bash -x`, and the trace goes to the install log, which only root
+# can read. Up to v3.4.4 it also went to standard output, and so, on
+# ParallelCluster, to cfn-init.log and from there to CloudWatch Logs. Wrap
+# code that handles a secret in:
 #   { xtrace_suspend; } 2>/dev/null
 #   ...
 #   { xtrace_restore; } 2>/dev/null

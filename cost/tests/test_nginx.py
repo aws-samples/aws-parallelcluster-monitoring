@@ -37,6 +37,11 @@ INSTALL_SH = os.path.join(q.REPO, "installer", "install.sh")
 HEAD_YML = os.path.join(q.REPO, "compose", "head.yml")
 TMPFILES = os.path.join(q.REPO, "systemd", "aws-parallelcluster-monitoring-tmpfiles.conf")
 COGNITO_SH = os.path.join(q.REPO, "custom-metrics", "refresh-grafana-cognito.sh")
+PASSWORD_SH = os.path.join(q.REPO, "custom-metrics", "refresh-grafana-password.sh")
+# The uid of Grafana's user in its image, which owns the socket's
+# directory, and the gid that the stack gives Grafana's files and, through
+# group_add, its container.
+GRAFANA_ID = "472"
 SOCKET_DIR = "/run/aws-parallelcluster-monitoring/grafana"
 SOCKET = SOCKET_DIR + "/grafana.sock"
 SOCKET_TARGET = "http://unix:%s:/" % SOCKET
@@ -380,8 +385,23 @@ class SocketDirectoryTest(unittest.TestCase):
         self.assertEqual([os.path.dirname(path) for path in socket], [self.entries()[1][1]])
 
     def test_owner_is_grafanas_user(self):
-        uid = re.search(r"^GRAFANA_UID=(\d+)$", q.read(COGNITO_SH), re.M).group(1)
-        self.assertEqual(self.entries()[1][3:5], [uid, uid])
+        self.assertEqual(self.entries()[1][3:5], [GRAFANA_ID, GRAFANA_ID])
+
+    def test_grafanas_secrets_are_roots_and_its_group_may_read_them(self):
+        # /run/grafana-secrets: root owns the directory and the files, and
+        # the group that both scripts name is one of the container's.
+        for path in (COGNITO_SH, PASSWORD_SH):
+            with self.subTest(script=os.path.basename(path)):
+                text = q.read(path)
+                self.assertEqual(re.findall(r"^GRAFANA_GID=(\d+)$", text, re.M), [GRAFANA_ID])
+                owners = re.findall(r"^\s*chown (\S+) ", text, re.M)
+                self.assertGreaterEqual(len(owners), 2)
+                self.assertEqual(set(owners), {'"0:${GRAFANA_GID}"'})
+        block = service_block(q.read(HEAD_YML), "grafana")
+        groups = re.search(r"^    group_add:\n((?:      .*\n)+)", block, re.M).group(1)
+        self.assertEqual(re.findall(r"^      - '([^']+)'$", groups, re.M), ["__CREDS_GID__", GRAFANA_ID])
+        # No other service gets that group.
+        self.assertEqual(q.read(HEAD_YML).count("      - '%s'\n" % GRAFANA_ID), 1)
 
     def test_install_order(self):
         lines = [line.strip() for line in q.read(INSTALL_SH).split("\n")]
@@ -566,7 +586,7 @@ class SocketDirectoryInstallTest(unittest.TestCase):
     def test_the_account_has_grafanas_uid(self):
         # The uid of Grafana's user in its container, and the owner that the
         # tmpfiles.d entry names.
-        uid = re.search(r"^GRAFANA_UID=(\d+)$", q.read(COGNITO_SH), re.M).group(1)
+        uid = GRAFANA_ID
         entry = [line.split() for line in q.read(TMPFILES).split("\n") if line.startswith("d %s " % SOCKET_DIR)]
         self.assertEqual([fields[3:5] for fields in entry], [[uid, uid]])
         account = shell_function(q.read(COMMON_SH), "add_grafana_socket_owner")

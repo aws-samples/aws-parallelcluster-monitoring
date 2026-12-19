@@ -268,6 +268,11 @@ check_compose() {
          == [{"source":"/opt/aws-parallelcluster-monitoring/prometheus","target":"/etc/prometheus","read_only":true}]'
     expect head "cloudwatch-exporter is published on 127.0.0.1:9106 only, off the host network" \
         '(.services["cloudwatch-exporter"].ports | map({host_ip, target, published})) == [{"host_ip":"127.0.0.1","target":9106,"published":"9106"}] and .services["cloudwatch-exporter"].network_mode == null'
+    # /run/grafana-secrets is root:472, 0750: the image's user, uid 472 with
+    # the primary group 0, reads it through this group.
+    expect head "grafana, and no other service, gets the group of its secrets directory (472)" \
+        "[.services | to_entries[] | select((.value.group_add // []) | index(\"472\") != null) | .key] == [\"grafana\"]
+         and (.services.grafana.group_add | sort) == ([\"472\",\"${CREDS_GID}\"] | sort)"
     for f in head head-pushgateway; do
         expect "${f}" "only cloudwatch-exporter, grafana and prometheus get the credentials group" \
             "[.services | to_entries[] | select((.value.group_add // []) | index(\"${CREDS_GID}\") != null) | .key] | sort == [\"cloudwatch-exporter\",\"grafana\",\"prometheus\"]"

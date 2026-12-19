@@ -193,6 +193,12 @@ services:
       # Read access to /run/prometheus-ec2-creds (root:monitoring-creds,
       # 0750/0640). installer/install.sh substitutes the group's GID.
       - '__CREDS_GID__'
+      # Read access to /run/grafana-secrets (root:472, 0750/0640), which
+      # holds the admin password, cognito.env and the Cognito client
+      # secret. The image's user is uid 472 with the primary group 0, so it
+      # needs the group here. Root owns the directory and the files:
+      # Grafana reads its secrets and can't replace them.
+      - '472'
     image: grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64
 
   prometheus-node-exporter:
