@@ -39,7 +39,9 @@
     exporter also for an image that couldn't be pulled, and dcgm-exporter
     also for its settings.
   - The release notes count the processes of the EFA collector of earlier
-    releases as its script and its test do.
+    releases as its script and its test do, and their upgrade note on
+    Docker's key names the Enterprise Linux release whose installs went on
+    without it.
 """
 import glob
 import os
@@ -1248,6 +1250,25 @@ class FailedComponentsDocsTest(unittest.TestCase):
         # and applies the exporter's image and its profiling switch.
         self.assertRegex(read(INSTALL_SH), r"\n +installing_component dcgm-exporter\n +dcgm_exporter_settings\n")
         self.assertIn("`dcgm-exporter` also when its settings couldn't be applied)", self.text)
+
+
+class DockerKeyNoteTest(unittest.TestCase):
+
+    def test_the_upgrade_note_names_the_release_whose_installs_went_on(self):
+        # Both Enterprise Linux scripts stop when Docker's key can't be
+        # downloaded. Only the script of Enterprise Linux 9 ever went on
+        # without checking signatures, as it still does when rpm can't
+        # import the key that it has: the change of behavior is that
+        # release's, and the note says so.
+        scripts = dict((name, read(os.path.join(OS_SCRIPTS, name))) for name in ("rhel9.sh", "rhel10.sh"))
+        for name in sorted(scripts):
+            with self.subTest(script=name):
+                self.assertIn('    die "Could not download Docker\'s GPG key from ', scripts[name])
+        self.assertEqual([name for name in sorted(scripts) if "gpgcheck=0" in scripts[name]], ["rhel9.sh"])
+        notes = " ".join(read(CHANGELOG).split())
+        self.assertEqual(notes.count("**On Enterprise Linux 9, a GPG key of Docker's repository that can't be "
+                                     "downloaded fails the install,** after four attempts. Before, the install "
+                                     "went on without checking the packages' signatures."), 1)
 
 
 class EfaCollectorNotesTest(unittest.TestCase):
