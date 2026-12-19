@@ -447,7 +447,8 @@ case "${PLATFORM_NODE_TYPE}" in
             # Allow the dcgm-exporter image to be overridden. dcgm/counters.csv
             # uses the DCGM 4.7 field names, so an override must be
             # dcgm-exporter 4.9.0 or later. When this is unset or empty,
-            # compute.gpu.yml uses its default, 4.9.0, which covers B300. See #50.
+            # compute.gpu.yml uses its default, 4.10.0 (DCGM 4.8.0), which
+            # covers B300. See #50.
             export DCGM_EXPORTER_IMAGE="${DCGM_EXPORTER_IMAGE:-}"
             compose_up_compute "${MONITORING_HOME}/compose/compute.gpu.yml"
         else

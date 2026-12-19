@@ -9,17 +9,20 @@
   - The commands that check Amazon RES discovery and turn it off are the
     same blocks wherever the docs print them, and they name the file and
     the marker lines that the installer uses.
-  - The README's NGINX row names the version that compose/head.yml pins.
+  - Every row of the README's Components table names the version that
+    compose/*.yml or installer/common.sh pins.
   - The release notes of the release that made these changes print the
     same commands, and what they say the commands print follows from the
     configuration.
 """
+import glob
 import os
 import re
 import unittest
 
 from . import test_queries as q
 from .test_manual_reload import docs_in_scope, fenced_blocks, read
+from .test_nginx import images
 from .test_units import shell_function
 
 README = os.path.join(q.REPO, "README.md")
@@ -30,7 +33,6 @@ POST_INSTALL = os.path.join(q.REPO, "post-install.sh")
 PASSWORD_REFRESH = os.path.join(q.REPO, "custom-metrics", "refresh-grafana-password.sh")
 EXAMPLE_CONFIG = os.path.join(q.REPO, "parallelcluster-setup", "pcluster.yaml")
 COMMON_SH = os.path.join(q.REPO, "installer", "common.sh")
-HEAD_YML = os.path.join(q.REPO, "compose", "head.yml")
 COMPUTE_POLICY_FILE = os.path.join(q.REPO, "iam", "monitoring-compute-node-policy.json")
 MANAGED_POLICY = "AmazonSSMManagedInstanceCore"
 COMPUTE_POLICY_ARN = "arn:aws:iam::<account-id>:policy/pcluster-monitoring-compute-nodes"
@@ -187,13 +189,71 @@ class ResDiscoveryDocsTest(unittest.TestCase):
         self.assertIn("  - job_name: 'res_instances'", fragment)
 
 
-class ComponentsTest(unittest.TestCase):
+def pinned_tags():
+    """{image name: tag} for the images of compose/*.yml, each of which
+    names a tag and a digest. An image that several files pin has the same
+    tag in each."""
+    tags = {}
+    for path in sorted(glob.glob(os.path.join(q.REPO, "compose", "*.yml"))):
+        for image in images(read(path)):
+            m = re.fullmatch(r"(.+):([^:@]+)@sha256:[0-9a-f]{64}", image)
+            if m is None:
+                raise AssertionError("%s: %s names no tag and digest" % (os.path.basename(path), image))
+            if tags.setdefault(m.group(1), m.group(2)) != m.group(2):
+                raise AssertionError("%s is pinned at %s and at %s" % (m.group(1), tags[m.group(1)], m.group(2)))
+    return tags
 
-    def test_the_nginx_row_names_the_pinned_version(self):
-        image = re.search(r"^    image: nginx:(\d+\.\d+\.\d+)-alpine@sha256:[0-9a-f]{64}$", read(HEAD_YML), re.M)
-        self.assertIsNotNone(image)
-        rows = [line for line in read(README).split("\n") if line.startswith("| NGINX |")]
-        self.assertEqual(rows, ["| NGINX | %s (`%s-alpine`, pinned by digest) |" % (image.group(1), image.group(1))])
+
+def pinned_in_common_sh(name):
+    m = re.search(r'^readonly %s="([^"]*)"$' % name, read(COMMON_SH), re.M)
+    if m is None:
+        raise AssertionError("installer/common.sh has no readonly %s" % name)
+    return m.group(1)
+
+
+def components_table():
+    """The rows of the README's Components table, as (component, version)."""
+    section = read(README).split("\n## Components\n", 1)[1].split("\n## ", 1)[0]
+    rows = [tuple(cell.strip() for cell in line.strip("|").split("|"))
+            for line in section.split("\n") if line.startswith("|")]
+    if rows[:2] != [("Component", "Version"), ("-----------", "---------")]:
+        raise AssertionError("unexpected head of the Components table: %r" % rows[:2])
+    return rows[2:]
+
+
+class ComponentsTest(unittest.TestCase):
+    """Nothing else ties the table to the pins: up to v3.4.4 only the NGINX
+    row was checked."""
+
+    def test_every_row_names_the_pinned_version(self):
+        tags = pinned_tags()
+        nginx = tags["nginx"]
+        self.assertTrue(nginx.endswith("-alpine"), nginx)
+        # dcgm-exporter's tag is <DCGM version>-<exporter version>.
+        dcgm, _, exporter = tags["nvcr.io/nvidia/k8s/dcgm-exporter"].partition("-")
+        digest = "%s (pinned by digest)"
+        self.assertEqual(components_table(), [
+            ("Grafana", digest % tags["grafana/grafana"]),
+            ("Prometheus", digest % tags["prom/prometheus"]),
+            ("Pushgateway", digest % tags["prom/pushgateway"]),
+            ("Node Exporter", digest % tags["quay.io/prometheus/node-exporter"]),
+            ("NGINX", "%s (`%s`, pinned by digest)" % (nginx[:-len("-alpine")], nginx)),
+            ("NVIDIA DCGM Exporter", "%s (`%s-%s`, pinned by digest, DCGM %s)" % (exporter, dcgm, exporter, dcgm)),
+            ("prometheus-slurm-exporter", "%s (ParallelCluster without native Slurm metrics, SHA-256 verified)"
+             % pinned_in_common_sh("SLURM_EXPORTER_VERSION")),
+            ("Docker Compose", "%s (Amazon Linux 2/2023 binary, SHA-256 verified; Ubuntu and RHEL use the "
+                               "docker-ce repo's plugin)" % pinned_in_common_sh("COMPOSE_PLUGIN_VERSION")[1:]),
+            ("CloudWatch Exporter", digest % tags["prom/cloudwatch-exporter"]),
+        ])
+        # Every image that the compose files pin has a row.
+        self.assertEqual(len(tags), 7)
+
+    def test_the_versions_are_versions(self):
+        for name, tag in sorted(pinned_tags().items()):
+            with self.subTest(image=name):
+                self.assertRegex(tag, r"^v?\d+\.\d+\.\d+(-alpine|-\d+\.\d+\.\d+)?$")
+        self.assertRegex(pinned_in_common_sh("COMPOSE_PLUGIN_VERSION"), r"^v\d+\.\d+\.\d+$")
+        self.assertRegex(pinned_in_common_sh("SLURM_EXPORTER_VERSION"), r"^\d+\.\d+\.\d+$")
 
 
 class ReleaseNotesTest(unittest.TestCase):

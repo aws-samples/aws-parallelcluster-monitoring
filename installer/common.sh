@@ -23,8 +23,13 @@ readonly SLURM_EXPORTER_SHA256_ARM64="38adb5e51df1c4fa43709e4f03cc9eb67264bd923e
 # (their repos don't ship docker-compose-plugin); RHEL/Ubuntu get it from the
 # docker-ce repo. Kept here as the single source of truth so the OS scripts and
 # the idempotency check below agree on one version.
-readonly COMPOSE_PLUGIN_VERSION="v5.8.0"
+readonly COMPOSE_PLUGIN_VERSION="v5.8.1"
 readonly COMPOSE_PLUGIN_PATH="/usr/libexec/docker/cli-plugins/docker-compose"
+# SHA-256 of the release's docker-compose-linux-x86_64 and
+# docker-compose-linux-aarch64 binaries, as published in the release's
+# checksums.txt. Update them with the version.
+readonly COMPOSE_PLUGIN_SHA256_X86_64="cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359"
+readonly COMPOSE_PLUGIN_SHA256_AARCH64="e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce"
 
 # System group that may read the instance-role credentials in
 # /run/prometheus-ec2-creds. custom-metrics/refresh-ec2-credentials.sh uses
@@ -32,10 +37,10 @@ readonly COMPOSE_PLUGIN_PATH="/usr/libexec/docker/cli-plugins/docker-compose"
 # shellcheck disable=SC2034  # used by installer/install.sh
 readonly CREDS_GROUP="monitoring-creds"
 
-# Container image tags are pinned in the compose files themselves
-# (compose/{head,compute,compute.gpu}.yml). The installer does not
-# rewrite them — keeping them in compose YAML means `cat compose/*.yml`
-# is the single source of truth for what's running.
+# Container images are pinned, by version and by digest, in the compose
+# files themselves (compose/{head,compute,compute.gpu}.yml). The installer
+# does not rewrite them — keeping them in compose YAML means
+# `cat compose/*.yml` is the single source of truth for what's running.
 
 # ---------------------------------------------------------------------------
 # Logging helpers
@@ -285,14 +290,33 @@ install_efa_collector() {
 }
 
 # ---------------------------------------------------------------------------
+# Print the pinned SHA-256 of the Compose plugin binary of an architecture,
+# as `uname -m` names it:
+#   compose_plugin_sha256 x86_64|aarch64
+# Returns 1 for any other architecture. A function, so that a test can
+# stand in for it.
+# ---------------------------------------------------------------------------
+compose_plugin_sha256() {
+    case "$1" in
+        x86_64)  echo "${COMPOSE_PLUGIN_SHA256_X86_64}" ;;
+        aarch64) echo "${COMPOSE_PLUGIN_SHA256_AARCH64}" ;;
+        *) return 1 ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
 # Install the Docker Compose v2 plugin binary at the pinned version,
 # idempotently. Used by the OS scripts whose repos don't ship the plugin as a
 # package (Amazon Linux 2 / 2023). If the pinned version is already installed
 # (e.g. baked into a custom AMI, or a previous run), the ~34MB download is
 # skipped — this is what stops the plugin being re-fetched on every boot.
+# Root runs this binary, so the download is checked against the pinned
+# SHA-256 before it gets its name: it goes to a temporary file in the plugin
+# directory, and is renamed only when the checksum matches. A download that
+# doesn't match is removed, and the install stops.
 # ---------------------------------------------------------------------------
 install_compose_plugin_binary() {
-    local want="${COMPOSE_PLUGIN_VERSION#v}" have=""
+    local want="${COMPOSE_PLUGIN_VERSION#v}" have="" arch asset expected tmp
     if [[ -x "${COMPOSE_PLUGIN_PATH}" ]]; then
         have="$(docker compose version --short 2>/dev/null | sed 's/^v//')"
     fi
@@ -300,11 +324,24 @@ install_compose_plugin_binary() {
         log "Docker Compose plugin v${want} already present — skipping download"
         return 0
     fi
+    arch="$(uname -m)"
+    asset="docker-compose-linux-${arch}"
+    expected="$(compose_plugin_sha256 "${arch}")" \
+        || die "No pinned SHA-256 for ${asset}: the Docker Compose plugin binary is installed on x86_64 and aarch64 only"
     log "Installing Docker Compose plugin ${COMPOSE_PLUGIN_VERSION}"
     install -d -m 0755 "$(dirname "${COMPOSE_PLUGIN_PATH}")"
-    curl -fsSL "https://github.com/docker/compose/releases/download/${COMPOSE_PLUGIN_VERSION}/docker-compose-linux-$(uname -m)" \
-        -o "${COMPOSE_PLUGIN_PATH}"
-    chmod +x "${COMPOSE_PLUGIN_PATH}"
+    tmp="$(mktemp "${COMPOSE_PLUGIN_PATH}.XXXXXX")"
+    if ! curl -fsSL "https://github.com/docker/compose/releases/download/${COMPOSE_PLUGIN_VERSION}/${asset}" -o "${tmp}"; then
+        rm -f "${tmp}"
+        die "Could not download ${asset} ${COMPOSE_PLUGIN_VERSION}"
+    fi
+    if ! printf '%s  %s\n' "${expected}" "${tmp}" | sha256sum -c --status -; then
+        rm -f "${tmp}"
+        die "${asset}: SHA-256 mismatch with the published checksum, refusing to install"
+    fi
+    log "Verified SHA-256 of ${asset}"
+    chmod 0755 "${tmp}"
+    mv -f "${tmp}" "${COMPOSE_PLUGIN_PATH}"
 }
 
 # ---------------------------------------------------------------------------

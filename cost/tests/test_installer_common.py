@@ -9,6 +9,8 @@
   release_web_ports_from_apache2, release_prometheus_port_from_cockpit
                                 the services that the installer disables
   install_slurm_exporter        the checksum of the download that root runs
+  install_compose_plugin_binary, compose_plugin_sha256
+                                the same for the Docker Compose plugin
   xtrace_suspend, xtrace_restore
                                 what keeps secrets out of the install trace
 
@@ -18,6 +20,7 @@ comes from a copy whose paths point into a temp root (shell_sandbox.py). The
 functions that only place files and call systemctl are left to the installer
 harness (tests/installer), which runs them as root in an OS container.
 """
+import hashlib
 import io
 import os
 import re
@@ -29,6 +32,7 @@ from . import test_queries as q
 from .shell_sandbox import Sandbox
 
 COMMON_SH = os.path.join(q.REPO, "installer", "common.sh")
+CI_YML = os.path.join(q.REPO, ".github", "workflows", "ci.yml")
 OS_DIR = os.path.join(q.REPO, "installer", "os")
 SOURCE = '. "$1/installer/common.sh"\n'
 
@@ -753,6 +757,152 @@ class SlurmExporterChecksumTest(CommonCase):
         for arch in ("AMD64", "ARM64"):
             self.assertRegex(pinned("SLURM_EXPORTER_SHA256_" + arch), r"^[0-9a-f]{64}$")
         self.assertNotEqual(pinned("SLURM_EXPORTER_SHA256_AMD64"), pinned("SLURM_EXPORTER_SHA256_ARM64"))
+
+
+# A download, as CURL_DOWNLOAD, that fails with the exit status in
+# $STUB/curl-rc when that file exists, after it wrote a part of the file.
+CURL_DOWNLOAD_OR_FAIL = r'''#!/bin/bash
+out="" url=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        http*) url="$1"; shift ;;
+        *) shift ;;
+    esac
+done
+echo "${url}" >> "${STUB}/curl.log"
+if [[ -e "${STUB}/curl-rc" ]]; then
+    printf 'a part' > "${out}"
+    exit "$(cat "${STUB}/curl-rc")"
+fi
+cat "${STUB}/download" > "${out}"
+'''
+# docker compose version --short prints $STUB/compose-version, or fails
+# without that file, as when the plugin is missing.
+DOCKER_COMPOSE_VERSION = r'''#!/bin/bash
+echo "docker $*" >> "${STUB}/docker.log"
+[[ "$*" == "compose version --short" && -e "${STUB}/compose-version" ]] || exit 1
+cat "${STUB}/compose-version"
+'''
+# The installer's function with a checksum that the test chooses for x86_64.
+INSTALL_COMPOSE = ('expected_sum="$2"\n'
+                   'compose_plugin_sha256() { if [[ "$1" == x86_64 ]]; then echo "${expected_sum}"; else return 1; fi; }\n'
+                   'install_compose_plugin_binary\n')
+PLUGIN_DIR = "/usr/libexec/docker/cli-plugins"
+
+
+class ComposePluginTest(CommonCase):
+    """install_compose_plugin_binary: root runs the binary that it downloads
+    on Amazon Linux, so the download is installed only when its SHA-256 is
+    the pinned one. Up to v3.4.4 it was installed unchecked."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.relocate(["installer/common.sh"], ["/usr/libexec"])
+        self.box.stub("curl", CURL_DOWNLOAD_OR_FAIL)
+        self.box.stub("docker", DOCKER_COMPOSE_VERSION)
+        self.state("arch", "x86_64\n")
+        self.box.stub("uname", '#!/bin/bash\n[[ "$*" == "-m" ]] || exit 1\ncat "${STUB}/arch"\n')
+        self.plugin_dir = self.box.path(PLUGIN_DIR)
+        self.plugin = os.path.join(self.plugin_dir, "docker-compose")
+        self.version = pinned("COMPOSE_PLUGIN_VERSION")
+        self.url = "https://github.com/docker/compose/releases/download/%s/docker-compose-linux-x86_64" % self.version
+
+    def install(self, download, expected=None):
+        """Run the function on a download. expected: the checksum that the
+        function is given for x86_64 (default: the download's own)."""
+        with open(os.path.join(self.box.state, "download"), "wb") as f:
+            f.write(download)
+        return self.bash(INSTALL_COMPOSE, expected or hashlib.sha256(download).hexdigest(), tree=self.box.tree)
+
+    def test_a_download_with_the_pinned_checksum_is_installed(self):
+        binary = b"#!/bin/sh\necho the pinned compose\n"
+        result = self.install(binary)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout, "[monitoring-install] Installing Docker Compose plugin %s\n"
+                                        "[monitoring-install] Verified SHA-256 of docker-compose-linux-x86_64\n"
+                         % self.version)
+        with open(self.plugin, "rb") as f:
+            self.assertEqual(f.read(), binary)
+        self.assertEqual(stat.S_IMODE(os.stat(self.plugin).st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE(os.stat(self.plugin_dir).st_mode), 0o755)
+        # The temporary file got the plugin's name: nothing else is left.
+        self.assertEqual(os.listdir(self.plugin_dir), ["docker-compose"])
+        self.assertEqual(self.box.calls("curl"), [self.url])
+
+    def test_another_file_is_refused_and_removed(self):
+        for label, download in (("another binary", b"#!/bin/sh\necho not compose\n"), ("an empty file", b""),
+                                ("an error page", b"<html>404</html>\n")):
+            with self.subTest(download=label):
+                self.forget("curl.log")
+                result = self.install(download, expected=hashlib.sha256(b"the pinned binary").hexdigest())
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "[monitoring-install][ERROR] docker-compose-linux-x86_64: SHA-256 "
+                                                "mismatch with the published checksum, refusing to install\n")
+                self.assertEqual(result.stdout, "[monitoring-install] Installing Docker Compose plugin %s\n"
+                                 % self.version)
+                self.assertEqual(self.box.calls("curl"), [self.url])
+                # No file has the plugin's name, and the download is gone.
+                self.assertEqual(os.listdir(self.plugin_dir), [])
+
+    def test_a_refused_download_leaves_an_older_plugin_as_it_is(self):
+        self.box.write(self.plugin, "#!/bin/sh\necho an older compose\n", 0o755)
+        self.state("compose-version", "5.7.0\n")
+        result = self.install(b"not compose\n", expected="0" * 64)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("SHA-256 mismatch", result.stderr)
+        self.assertEqual(q.read(self.plugin), "#!/bin/sh\necho an older compose\n")
+        self.assertEqual(os.listdir(self.plugin_dir), ["docker-compose"])
+
+    def test_a_failed_download_is_removed(self):
+        self.state("curl-rc", "22\n")
+        result = self.install(b"unused")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "[monitoring-install][ERROR] Could not download docker-compose-linux-x86_64 "
+                                        "%s\n" % self.version)
+        self.assertEqual(os.listdir(self.plugin_dir), [])
+
+    def test_another_architecture_dies_before_any_download(self):
+        self.state("arch", "riscv64\n")
+        result = self.install(b"unused")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "[monitoring-install][ERROR] No pinned SHA-256 for docker-compose-linux-"
+                                        "riscv64: the Docker Compose plugin binary is installed on x86_64 and "
+                                        "aarch64 only\n")
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.box.calls("curl"), [])
+        self.assertFalse(os.path.exists(self.plugin_dir))
+
+    def test_the_pinned_version_already_present_is_not_downloaded(self):
+        self.box.write(self.plugin, "#!/bin/sh\necho baked into the AMI\n", 0o755)
+        for answer in (self.version[1:], self.version):
+            with self.subTest(version=answer):
+                self.state("compose-version", answer + "\n")
+                result = self.install(b"unused", expected="0" * 64)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertEqual(result.stdout, "[monitoring-install] Docker Compose plugin v%s already present "
+                                                "— skipping download\n" % self.version[1:])
+                self.assertEqual(self.box.calls("curl"), [])
+                self.assertEqual(q.read(self.plugin), "#!/bin/sh\necho baked into the AMI\n")
+
+    def test_the_pinned_checksums(self):
+        sums = {arch: pinned("COMPOSE_PLUGIN_SHA256_" + arch.upper()) for arch in ("x86_64", "aarch64")}
+        for arch, value in sums.items():
+            self.assertRegex(value, r"^[0-9a-f]{64}$")
+            result = self.bash('compose_plugin_sha256 "$2"\n', arch)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, value + "\n", ""))
+        self.assertNotEqual(sums["x86_64"], sums["aarch64"])
+        for arch in ("riscv64", "amd64", "arm64", ""):
+            with self.subTest(arch=arch):
+                result = self.bash('compose_plugin_sha256 "$2" || echo "status=$?"\n', arch)
+                self.assertEqual((result.returncode, result.stdout), (0, "status=1\n"))
+
+    def test_ci_pins_the_same_version_and_checksum(self):
+        # CI's configs job and the installer harness download the binary
+        # with the version and the checksum of ci.yml's env block.
+        ci = dict(re.findall(r"^  (COMPOSE_VERSION|COMPOSE_SHA256): (\S+)$", q.read(CI_YML), re.M))
+        self.assertEqual(ci, {"COMPOSE_VERSION": pinned("COMPOSE_PLUGIN_VERSION"),
+                              "COMPOSE_SHA256": pinned("COMPOSE_PLUGIN_SHA256_X86_64")})
 
 
 TRACED = r'''

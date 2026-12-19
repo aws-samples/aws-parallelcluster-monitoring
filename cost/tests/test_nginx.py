@@ -7,7 +7,7 @@ listen addresses on strings and dicts, without Docker. They also run the
 installer's reload_nginx with bash and a stub docker, and check the
 directory of Grafana's socket, which the check can't see, how the installer
 creates it, the mode of nginx's TLS key, and the image pins of
-compose/*.yml.
+compose/*.yml: an exact version and a digest for every image.
 """
 import copy
 import glob
@@ -36,9 +36,9 @@ SOCKET_TARGET = "http://unix:%s:/" % SOCKET
 COMPOSE_FILES = os.path.join(q.REPO, "compose", "*.yml")
 # nginx's image: the patch release and the digest.
 NGINX_PIN_RE = re.compile(r"nginx:\d+\.\d+\.\d+-alpine@sha256:[0-9a-f]{64}")
-# An image reference that ends in a version of three numbers, with or
-# without a suffix and a digest, or in a digest.
-EXACT_IMAGE_RE = re.compile(r".*(:v?\d+\.\d+\.\d+([-.][0-9A-Za-z.-]+)?(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})")
+# An image reference that names a version of three numbers, with or without
+# a suffix, and then its digest.
+EXACT_IMAGE_RE = re.compile(r".*:v?\d+\.\d+\.\d+([-.][0-9A-Za-z.-]+)?@sha256:[0-9a-f]{64}")
 NOT_A_FORM = "neither http://IP:PORT nor http://unix:PATH:, so it can't be matched to a service of compose/head.yml"
 
 
@@ -601,15 +601,16 @@ class ImagePinTest(unittest.TestCase):
     """Compose pulls an image only when the node doesn't have it, so a tag
     that moves leaves a node at the image of its first install through
     every upgrade: nginx:1.30-alpine stayed at 1.30.8 on nodes installed
-    before 1.30.9. Every image names an exact version, and nginx its digest
-    too, so an upgrade ends with the images that the release names."""
+    before 1.30.9. And a registry lets a tag be pushed again with other
+    content. Every image names an exact version and its digest, so an
+    upgrade ends with the images that the release names."""
 
     def test_nginx_is_pinned_by_patch_release_and_digest(self):
         nginx = re.findall(r"^    image: (\S+)$", service_block(q.read(HEAD_YML), "nginx"), re.M)
         self.assertEqual(len(nginx), 1)
         self.assertIsNotNone(NGINX_PIN_RE.fullmatch(nginx[0]), nginx[0])
 
-    def test_every_image_names_an_exact_version(self):
+    def test_every_image_names_an_exact_version_and_its_digest(self):
         found = []
         for path in sorted(glob.glob(COMPOSE_FILES)):
             for image in images(q.read(path)):
@@ -628,6 +629,21 @@ class ImagePinTest(unittest.TestCase):
         for image in ("nginx:1.30.9-alpine", "nginx:1.30-alpine@sha256:" + "0" * 64, "nginx@sha256:" + "0" * 64):
             with self.subTest(image=image):
                 self.assertIsNone(NGINX_PIN_RE.fullmatch(image))
+
+    def test_a_version_without_a_digest_and_a_digest_without_a_version_fail(self):
+        # How every image but nginx and dcgm-exporter was pinned up to v3.4.4.
+        for image in ("prom/prometheus:v3.16.0", "grafana/grafana:13.3.2", "prom/pushgateway:v1.11.4",
+                      "quay.io/prometheus/node-exporter:v1.13.1", "prom/cloudwatch-exporter:v0.19.0",
+                      "nginx:1.30.9-alpine", "nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0",
+                      "nginx@sha256:" + "0" * 64, "prom/prometheus:v3.16.0@sha256:" + "0" * 63,
+                      "prom/prometheus:v3.16.0@sha512:" + "0" * 64):
+            with self.subTest(image=image):
+                self.assertIsNone(EXACT_IMAGE_RE.fullmatch(image))
+        for image in ("prom/prometheus:v3.16.0@sha256:" + "0" * 64,
+                      "nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0@sha256:" + "a" * 64,
+                      "nginx:1.30.9-alpine@sha256:" + "f" * 64):
+            with self.subTest(image=image):
+                self.assertIsNotNone(EXACT_IMAGE_RE.fullmatch(image))
 
 
 class ReloadNginxTest(unittest.TestCase):

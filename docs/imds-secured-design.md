@@ -94,9 +94,9 @@ container's loopback port free for a moment, 4 to 5 seconds for Grafana's
 service's place: for Grafana, at the origin that nginx serves Grafana at.
 
 Credentials from `credential_process` carry an `Expiration`, and the SDKs
-refresh them on their own. With the pinned images (Prometheus v3.16.0,
-cloudwatch-exporter v0.19.0 and Grafana 13.3.2's CloudWatch plugin), each
-SDK keeps a key until its `Expiration` (the Java SDK of
+refresh them on their own. With the pinned images (Prometheus v3.17.0,
+cloudwatch-exporter v0.19.0 and the CloudWatch plugin 12.11.5 of Grafana
+13.3.3), each SDK keeps a key until its `Expiration` (the Java SDK of
 cloudwatch-exporter 10 to 20 seconds before it), then runs the command
 again.
 A key that the timer writes earlier changes nothing until then. This was

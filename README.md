@@ -409,8 +409,8 @@ tmp="$(mktemp)" &&
 - `MetadataOptions.InstanceMetadataTags=enabled`
 - Same user data as above
 
-> **Newer GPUs (e.g. B300):** the default dcgm-exporter image (4.9.0, with
-> DCGM 4.7.0) covers B300 / p6-b300, so no setting is needed. To run a
+> **Newer GPUs (e.g. B300):** the default dcgm-exporter image (4.10.0, with
+> DCGM 4.8.0) covers B300 / p6-b300, so no setting is needed. To run a
 > different build, export `DCGM_EXPORTER_IMAGE` before the installer runs —
 > set it in the compute node's user data. The override must be
 > dcgm-exporter 4.9.0 or later, because `dcgm/counters.csv` uses the DCGM 4.7
@@ -1044,17 +1044,17 @@ ParallelCluster HeadNode / PCS Login Node
 
 | Component | Version |
 |-----------|---------|
-| Grafana | 13.3.2 |
-| Prometheus | v3.16.0 |
-| Pushgateway | v1.11.4 |
-| Node Exporter | v1.13.1 |
+| Grafana | 13.3.3 (pinned by digest) |
+| Prometheus | v3.17.0 (pinned by digest) |
+| Pushgateway | v1.11.4 (pinned by digest) |
+| Node Exporter | v1.13.1 (pinned by digest) |
 | NGINX | 1.30.9 (`1.30.9-alpine`, pinned by digest) |
-| NVIDIA DCGM Exporter | 4.9.0 (`4.7.0-4.9.0`, pinned by digest, DCGM 4.7.0) |
+| NVIDIA DCGM Exporter | 4.10.0 (`4.8.0-4.10.0`, pinned by digest, DCGM 4.8.0) |
 | prometheus-slurm-exporter | 1.8.0 (ParallelCluster without native Slurm metrics, SHA-256 verified) |
-| Docker Compose | 5.8.0 (Amazon Linux 2/2023 binary; Ubuntu and RHEL use the docker-ce repo's plugin) |
-| CloudWatch Exporter | v0.19.0 |
+| Docker Compose | 5.8.1 (Amazon Linux 2/2023 binary, SHA-256 verified; Ubuntu and RHEL use the docker-ce repo's plugin) |
+| CloudWatch Exporter | v0.19.0 (pinned by digest) |
 
-Images are pinned in `compose/*.yml` and never use `latest`: every image names an exact version, and NGINX and dcgm-exporter also a digest. Docker Compose pulls an image only when the node doesn't have it, so an exact version is what makes an upgrade bring the images that the release names. An upgrade to `v3.4.4` or later ends with the NGINX above. Up to v3.4.3, NGINX was pinned by the tag `1.30-alpine`, which moves with each 1.30.x patch release, and a head or login node kept the patch release of its first install through every installer run and upgrade. `sudo docker exec nginx nginx -v` prints the version that a node runs.
+Images are pinned in `compose/*.yml` and never use `latest`: every image names an exact version and the digest of its image index, which covers amd64 and arm64. Docker Compose pulls an image only when the node doesn't have it, so an exact version is what makes an upgrade bring the images that the release names, and the digest fixes what that version's tag names. An upgrade to `v3.4.4` or later ends with the NGINX above. Up to v3.4.3, NGINX was pinned by the tag `1.30-alpine`, which moves with each 1.30.x patch release, and a head or login node kept the patch release of its first install through every installer run and upgrade. `sudo docker exec nginx nginx -v` prints the version that a node runs.
 
 ## Security
 

@@ -231,15 +231,15 @@ check_compose() {
         '.services["dcgm-exporter"].image | test("@sha256:[0-9a-f]{64}$")'
     # Compose pulls an image only when the node doesn't have it. A tag that
     # moves, as nginx:1.30-alpine did, leaves a node at the image of its
-    # first install through every upgrade. So nginx names its patch release
-    # and its digest, and every image an exact version or a digest: an
-    # upgrade then ends with the images that the release names.
+    # first install through every upgrade, and a tag can be pushed again
+    # with other content. So every image names an exact version and its
+    # digest: an upgrade then ends with the images that the release names.
     expect head "nginx is pinned by patch release and by digest" \
         '.services.nginx.image | test("^nginx:[0-9]+\\.[0-9]+\\.[0-9]+-alpine@sha256:[0-9a-f]{64}$")'
     for f in head compute compute.gpu; do
-        expect "${f}" "every image names an exact version or a digest" \
+        expect "${f}" "every image names an exact version and its digest" \
             '[.services[].image
-              | test(":v?[0-9]+\\.[0-9]+\\.[0-9]+([-.][0-9A-Za-z.-]+)?(@sha256:[0-9a-f]{64})?$") or test("@sha256:[0-9a-f]{64}$")]
+              | test(":v?[0-9]+\\.[0-9]+\\.[0-9]+([-.][0-9A-Za-z.-]+)?@sha256:[0-9a-f]{64}$")]
              | length > 0 and all'
     done
 }

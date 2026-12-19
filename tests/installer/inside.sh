@@ -604,6 +604,13 @@ scenario_default() {
     echo "# info: docker: ${dv:-none}; compose: ${cv:-none}"
     check "[os] jq is on PATH" command -v jq
     check "[os] bc is on PATH" command -v bc
+    if [[ "${ID}" == amzn ]]; then
+        # Amazon Linux has no package of the Compose plugin: the installer
+        # downloads the binary and installs it only when its SHA-256 is the
+        # pinned one.
+        check "[os] log has 'Verified SHA-256 of docker-compose-linux-x86_64'" \
+            has_text '[monitoring-install] Verified SHA-256 of docker-compose-linux-x86_64' "${LOG}"
+    fi
     owner="$(stat -c %U "${TREE}" 2>/dev/null)"
     check_eq "[user] owner of the monitoring tree" "${owner:-none}" "${user}"
     check "[user] ${user} is in the docker group" bash -c "id -nG '${user}' | tr ' ' '\n' | grep -qx docker"

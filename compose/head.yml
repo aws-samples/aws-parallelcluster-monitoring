@@ -2,7 +2,12 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 #
-# HeadNode monitoring stack. Images are pinned; bump deliberately.
+# HeadNode monitoring stack. Every image is pinned by exact version and by
+# digest: the digest of the image index, which covers amd64 and arm64.
+# Compose pulls an image only when the node doesn't have it, so a tag that
+# moves would leave a node at the image of its first install, and the digest
+# fixes what the version's tag names. Bump both deliberately;
+# .github/workflows/pins.yml watches the pins.
 #
 # Every service listens on 127.0.0.1 only, except nginx (ports 80 and 443),
 # node-exporter (9100, which Prometheus scrapes at the private IP) and
@@ -14,7 +19,7 @@ services:
     network_mode: host
     pid: host
     restart: unless-stopped
-    image: prom/pushgateway:v1.11.4
+    image: prom/pushgateway:v1.11.4@sha256:91a56b89b97dd8a5e1e4fa8b5bbbd86dd57a87a2a3cee3a3ce3368b40ef158ef
     command: ['--web.listen-address=127.0.0.1:9091']
 
   prometheus:
@@ -47,7 +52,7 @@ services:
       # Read access to /run/prometheus-ec2-creds (root:monitoring-creds,
       # 0750/0640). installer/install.sh substitutes the group's GID.
       - '__CREDS_GID__'
-    image: prom/prometheus:v3.16.0
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'
@@ -131,7 +136,7 @@ services:
       # Read access to /run/prometheus-ec2-creds (root:monitoring-creds,
       # 0750/0640). installer/install.sh substitutes the group's GID.
       - '__CREDS_GID__'
-    image: grafana/grafana:13.3.2
+    image: grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64
 
   prometheus-node-exporter:
     container_name: node-exporter
@@ -141,7 +146,7 @@ services:
     volumes:
       - '/:/host:ro,rslave'
       - '/var/lib/prometheus/node-exporter:/textfile:ro'
-    image: quay.io/prometheus/node-exporter:v1.13.1
+    image: quay.io/prometheus/node-exporter:v1.13.1@sha256:011e2d12c5bff759b90804bda642664775d7b4b127bf5148539bb82d3f590bb7
     command:
       - '--path.rootfs=/host'
       - '--collector.infiniband'
@@ -159,13 +164,12 @@ services:
       - '__MONITORING_HOME__/www:/usr/share/nginx/html'
       # Grafana's socket, read-only: nginx connects to it, and can't replace it.
       - '/run/aws-parallelcluster-monitoring/grafana:/run/aws-parallelcluster-monitoring/grafana:ro'
-    # Pinned by patch release and by digest (the image index, which covers
-    # amd64 and arm64). Compose pulls an image only when the node doesn't
-    # have it, so a tag that moves, as 1.30-alpine did, left a node at the
-    # patch release of its first install through every later run. With the
-    # release and the digest in the pin, an upgrade pulls the image that
-    # this release names and recreates the container. Bump both at every
-    # nginx patch release; nginx opens a new stable branch each April.
+    # Pinned by patch release and by digest, as every image here. A tag
+    # that moves, as 1.30-alpine did, left a node at the patch release of
+    # its first install through every later run. With the release and the
+    # digest in the pin, an upgrade pulls the image that this release names
+    # and recreates the container. Bump both at every nginx patch release;
+    # nginx opens a new stable branch each April.
     image: nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
 
   cloudwatch-exporter:
@@ -190,7 +194,7 @@ services:
       # Read access to /run/prometheus-ec2-creds (root:monitoring-creds,
       # 0750/0640). installer/install.sh substitutes the group's GID.
       - '__CREDS_GID__'
-    image: prom/cloudwatch-exporter:v0.19.0
+    image: prom/cloudwatch-exporter:v0.19.0@sha256:9180fd134c5149293c1819c9e1cbc7d08381616d5e7d1740e2d53ddde74b5b4c
 
 volumes:
   prometheus-data:
