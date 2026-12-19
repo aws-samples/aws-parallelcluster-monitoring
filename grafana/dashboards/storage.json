@@ -79,7 +79,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "**Every file system of the Region is listed.** The panels show each FSx for Lustre and Amazon EFS file system that has CloudWatch data in this account and Region. The file systems of other clusters are among them, and a deleted file system stays for up to three hours. Each value carries its file system ID.\n\n**The figures are about 11 minutes old.** They come from Amazon CloudWatch through the CloudWatch exporter, which asks for data that is 10 minutes old, when CloudWatch's figures are complete."
+        "content": "**Every file system of the Region is listed.** The panels show each FSx for Lustre and Amazon EFS file system that has CloudWatch data in this account and Region. The file systems of other clusters are among them, and a deleted file system stays for up to three hours. Each value carries its file system ID.\n\n**The figures are about 11 minutes old.** They come from Amazon CloudWatch through the CloudWatch exporter, which asks for data that is 10 minutes old, when CloudWatch's figures are complete. The size of an EFS file system is older, 10 to 40 minutes: EFS publishes it every 15 to 20 minutes."
       }
     },
     {
@@ -588,7 +588,7 @@
     {
       "type": "stat",
       "title": "Storage (total)",
-      "description": "Size of each EFS file system, its storage classes together. Source: the Average of CloudWatch's StorageBytes for the storage class Total over 5 minutes. EFS publishes StorageBytes every 15 minutes, and its figures reach the dashboard 10 to 20 minutes late.",
+      "description": "Size of each EFS file system, its storage classes together. Source: the Average of CloudWatch's StorageBytes for the storage class Total over 5 minutes. EFS publishes StorageBytes every 15 to 20 minutes. The panel shows the newest figure of the last 40 minutes that is at least 10 minutes old, so its figures reach the dashboard 10 to 40 minutes late.",
       "gridPos": {
         "h": 4,
         "w": 6,
@@ -741,7 +741,7 @@
     {
       "type": "timeseries",
       "title": "EFS Storage Bytes",
-      "description": "Size of each EFS file system: all storage classes together (Total), and the classes Standard and Infrequent Access (IA). Source: the Average of CloudWatch's StorageBytes over 5 minutes. EFS publishes StorageBytes every 15 minutes, and its figures reach the dashboard 10 to 20 minutes late.",
+      "description": "Size of each EFS file system: all storage classes together (Total), and the classes Standard and Infrequent Access (IA). Source: the Average of CloudWatch's StorageBytes over 5 minutes. EFS publishes StorageBytes every 15 to 20 minutes. The panel shows the newest figure of the last 40 minutes that is at least 10 minutes old, so its figures reach the dashboard 10 to 40 minutes late.",
       "gridPos": {
         "h": 7,
         "w": 12,

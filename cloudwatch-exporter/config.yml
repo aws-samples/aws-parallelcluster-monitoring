@@ -162,9 +162,17 @@ metrics:
 
   # Only the three storage classes that the dashboard reads. CloudWatch
   # has more, and each is one more request per file system.
+  #
+  # EFS publishes StorageBytes every 15 to 20 minutes. With
+  # range_seconds: 1800 the exporter asks for 30 minutes of it and exports
+  # the newest datapoint, so a file system has a sample at every scrape,
+  # with the same one request for each storage class. With the default
+  # range of 600 s, a file system had no sample for up to 9 of every 20
+  # minutes.
   - aws_namespace: AWS/EFS
     aws_metric_name: StorageBytes
     aws_dimensions: [FileSystemId, StorageClass]
     aws_dimension_select: {StorageClass: [Total, Standard, IA]}
     aws_statistics: [Average]
     period_seconds: 300
+    range_seconds: 1800
