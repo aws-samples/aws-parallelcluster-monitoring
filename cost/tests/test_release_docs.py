@@ -881,7 +881,7 @@ class MemoryLimitFailureDocsTest(unittest.TestCase):
         self.assertIsNotNone(m)
         self.hint = m.group(1) + "<n> " + m.group(2)
 
-    def test_the_readme_quotes_both_messages_and_says_what_to_do(self):
+    def test_the_readme_quotes_the_three_messages_and_says_what_to_do(self):
         text = " ".join(section(read(README), "Prometheus memory use").split())
         # The wait for Prometheus, and the entry of the prometheus container
         # in the check of the containers.
@@ -893,11 +893,48 @@ class MemoryLimitFailureDocsTest(unittest.TestCase):
         self.assertIn("`These containers of the monitoring stack don't stay up: prometheus (status <status>, <n> "
                       "restarts in 10 s; …; %s). …`" % self.hint, text)
         self.assertIn("containers_stay_up monitoring-head 10 \\\n", read(INSTALL_SH))
+        # The second wait, before the reload at the end of the install: a
+        # Prometheus that runs and isn't ready passes the first one.
+        self.assertIn("die \"Prometheus is not up (${state}; RestartCount was ${restarts}); see 'docker logs "
+                      "prometheus'${hint:+; ${hint}}\"", shell_function(self.common, "reload_prometheus_load_rules"))
+        self.assertIn("`Prometheus is not up (<status>/<n>; RestartCount was <n>); see 'docker logs prometheus'; %s`"
+                      % self.hint, text)
+        self.assertIn("At the end of the install it waits for Prometheus again, before it reloads its configuration.",
+                      text)
+        self.assertIn("names the limit, in one of three forms", text)
         # The way out: a higher limit, at the next run of the installer.
         self.assertIn("Prometheus logs nothing when the kernel stops it", text)
         self.assertIn("run the installer again with a higher limit", text)
         self.assertIn("`PROMETHEUS_MEMORY_LIMIT`", text)
         self.assertIn("`--prometheus-memory-limit=SIZE`", text)
+
+    def test_the_installer_waits_for_prometheus_three_times_in_the_order_of_the_readme(self):
+        lines = [line.strip() for line in read(INSTALL_SH).split("\n")]
+        steps = [lines.index("wait_for_prometheus"), lines.index("containers_stay_up monitoring-head 10 \\"),
+                 lines.index("reload_prometheus_load_rules")]
+        self.assertEqual(steps, sorted(steps))
+        for step in ("wait_for_prometheus", "reload_prometheus_load_rules"):
+            with self.subTest(step=step):
+                self.assertEqual(lines.count(step), 1)
+
+    def test_every_message_of_the_reload_that_can_follow_a_stop_names_the_limit(self):
+        # The README says of the reload at the end: when Docker has started
+        # Prometheus again, its line ends with the same words. Each message
+        # that ends the reload does, apart from the one for a configuration
+        # that Prometheus refused, which a Prometheus that runs on gives.
+        messages = re.findall(r'\bdie "([^\n]*)"$', shell_function(self.common, "reload_prometheus_load_rules"), re.M)
+        self.assertEqual(len(messages), 6)
+        ends = {"not up": "${hint:+; ${hint}}", "rejected": "see 'docker logs prometheus'"}
+        for message in messages:
+            with self.subTest(message=message[:60]):
+                key = "not up" if message.startswith("Prometheus is not up") \
+                    else "rejected" if message.startswith("Prometheus rejected the new configuration") else None
+                self.assertTrue(message.endswith(ends.get(key, '$(prometheus_restarted_hint "${restarts}")')), message)
+        self.assertIn('hint="$(prometheus_memory_hint)"\n        printf \'%s\' "${hint:+; ${hint}}"\n',
+                      shell_function(self.common, "prometheus_restarted_hint"))
+        text = " ".join(section(read(README), "Prometheus memory use").split())
+        self.assertIn("When Docker has started Prometheus again during the reload that follows, the line about the "
+                      "reload ends with the same words about the limit.", text)
 
     def test_the_failed_installs_table_points_to_the_limit(self):
         rows = [line for line in section(read(README), "Failed installs on compute nodes").split("\n")
@@ -909,6 +946,11 @@ class MemoryLimitFailureDocsTest(unittest.TestCase):
     def test_the_upgrade_note_says_that_an_upgrade_can_end_this_way(self):
         note = " ".join(list_item(release_notes(), "Prometheus has a memory limit:").split())
         self.assertIn("the upgrade fails, and its last line names the limit", note)
+        # The line has three forms, and only two of them name a process on
+        # port 9090: the note leaves the forms to the README.
+        self.assertNotIn("port 9090", note)
+        self.assertIn("[Prometheus memory use](README.md#prometheus-memory-use) has the three forms of that line",
+                      note)
         self.assertIn("Run the installer again with a higher limit", note)
         self.assertIn(MEMORY_SET, fenced_blocks(list_item(release_notes(), "Prometheus has a memory limit:")))
 

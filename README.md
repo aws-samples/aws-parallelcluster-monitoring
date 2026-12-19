@@ -1130,19 +1130,32 @@ at the limit, the kernel's log has a line with
 
 **An install that ends at the limit.** After it has started the containers,
 the installer waits for Prometheus and then checks that every container
-stays up. When the limit stops Prometheus meanwhile, the install fails. That
-can happen with a limit that is too low for the cluster, and at an upgrade,
-if Prometheus needs more memory while it replays its write-ahead log than it
-used before. Prometheus logs nothing when the kernel stops it, and its
-container then looks as it does when another process holds port 9090. So the
-last line of the install names the limit next to that other cause, either as
+stays up. At the end of the install it waits for Prometheus again, before it
+reloads its configuration. When the limit stops Prometheus meanwhile, the
+install fails. That can happen with a limit that is too low for the cluster,
+and at an upgrade, if Prometheus needs more memory while it replays its
+write-ahead log than it used before. Prometheus logs nothing when the kernel
+stops it, and its container then looks as it does when another process holds
+port 9090. So the last line of the install names the limit, in one of three
+forms.
+
+From the first wait, next to that other cause:
 `Prometheus is not serving on 127.0.0.1:9090 (container <status>, <n> restarts in 60 s); another process may hold port 9090, or the kernel may have stopped Prometheus at the memory limit of its container, <n> MiB: see 'Prometheus memory use' in README.md`
-or as
-`These containers of the monitoring stack don't stay up: prometheus (status <status>, <n> restarts in 10 s; …; the kernel may have stopped Prometheus at the memory limit of its container, <n> MiB: see 'Prometheus memory use' in README.md). …`.
-The kernel's log line above tells which of the two it was. After a stop at
-the limit, run the installer again with a higher limit: with
-`PROMETHEUS_MEMORY_LIMIT`, as above, or with `--prometheus-memory-limit=SIZE`
-among the arguments of `post-install.sh`.
+
+From the check of the containers:
+`These containers of the monitoring stack don't stay up: prometheus (status <status>, <n> restarts in 10 s; …; the kernel may have stopped Prometheus at the memory limit of its container, <n> MiB: see 'Prometheus memory use' in README.md). …`
+
+From the wait at the end of the install. A Prometheus that runs and still
+replays its write-ahead log after 60 s passes the first wait with a warning,
+so a stop later in a long replay ends here:
+`Prometheus is not up (<status>/<n>; RestartCount was <n>); see 'docker logs prometheus'; the kernel may have stopped Prometheus at the memory limit of its container, <n> MiB: see 'Prometheus memory use' in README.md`
+
+When Docker has started Prometheus again during the reload that follows, the
+line about the reload ends with the same words about the limit. The kernel's
+log line above tells whether it was the limit. After a stop at the limit,
+run the installer again with a higher limit: with `PROMETHEUS_MEMORY_LIMIT`,
+as above, or with `--prometheus-memory-limit=SIZE` among the arguments of
+`post-install.sh`.
 
 When Prometheus reaches its limit, there are three ways out: a head or
 login node with more memory, which raises the default; a higher limit, as
