@@ -2,8 +2,8 @@
 # Delete everything that pc-create.sh, efs-create.sh and pcs-create.sh
 # created, in reverse dependency order: the ParallelCluster cluster (its
 # deletion runs while the AWS PCS resources are deleted), the AWS PCS
-# resources, the compute nodes' IAM policy, then the EFS file system. Blocks
-# until they're gone.
+# resources, the three IAM policies, then the EFS file system. Blocks until
+# they're gone.
 #
 # Safe to re-run: it skips what is already gone. Uses the pcluster CLI on
 # PATH, or $PCLUSTER, of the cluster's version.
@@ -29,6 +29,22 @@ delete_sg() { aws ec2 delete-security-group --group-id "$1" 2>/dev/null; }
 delete_password() { # delete_password PLATFORM CLUSTER
     aws ssm delete-parameter --name "/$1/$2/grafana/admin-password" >/dev/null 2>&1 \
         && echo "  deleted SSM parameter /$1/$2/grafana/admin-password"
+}
+# Delete an IAM policy that rendered_policy_arn (settings.sh) created, with
+# its versions. It can go once no role has it.
+delete_policy() { # delete_policy NAME
+    local arn version
+    arn="$(find_policy "$1")"
+    [[ -n "${arn}" ]] || return 0
+    for version in $(aws iam list-policy-versions --policy-arn "${arn}" \
+        --query 'Versions[?!IsDefaultVersion].VersionId' --output text 2>/dev/null); do
+        aws iam delete-policy-version --policy-arn "${arn}" --version-id "${version}"
+    done
+    if aws iam delete-policy --policy-arn "${arn}" 2>/dev/null; then
+        echo "  deleted IAM policy $1"
+    else
+        echo "WARNING: could not delete the IAM policy ${arn}: a role may still have it. Detach it, then run teardown.sh again" >&2
+    fi
 }
 
 # ─── ParallelCluster ─────────────────────────────────────────────────────
@@ -123,6 +139,10 @@ if [[ -n "${compute_policy}" ]]; then
         echo "WARNING: could not delete the IAM policy ${compute_policy}: a role may still have it. Detach it, then run teardown.sh again" >&2
     fi
 fi
+# The head node's and the login node's IAM policies: the head node's role is
+# gone with the ParallelCluster cluster, the login node's role above.
+delete_policy "${HEAD_POLICY_NAME}"
+delete_policy "${LOGIN_POLICY_NAME}"
 echo "[3/3] EFS"
 if [[ -f "${STATE}/efs.env" ]]; then
     # shellcheck source=/dev/null

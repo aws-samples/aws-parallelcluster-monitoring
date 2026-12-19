@@ -5,8 +5,9 @@
 # Usage: pc-create.sh [--dryrun]
 #   --dryrun  Write the configuration and validate it with
 #             `pcluster create-cluster --dryrun true`. Creates nothing but
-#             the compute nodes' IAM policy, ${PREFIX}-compute-nodes, which
-#             the validation looks up. teardown.sh deletes it.
+#             the two IAM policies that the validation looks up: the head
+#             node's, ${PREFIX}-pc-monitoring, and the compute nodes',
+#             ${PREFIX}-compute-nodes. teardown.sh deletes them.
 #
 # Runs the pcluster CLI on PATH, or $PCLUSTER. Its version is the version of
 # the cluster it creates.
@@ -46,6 +47,9 @@ TAGS_YAML="$(tag_list pc | jq -r '.[] | "  - Key: \(.Key | tojson)\n    Value: \
 # AmazonSSMManagedInstanceCore would let it read the Grafana admin password
 # and the Cognito settings (iam/README.md, "Compute nodes").
 COMPUTE_POLICY_ARN="$(compute_policy_arn)"
+# The head node's policy: what iam/render-policy.sh prints for this cluster,
+# and no broad AWS-managed policy (iam/README.md).
+HEAD_POLICY_ARN="$(head_policy_arn)"
 
 mkdir -p "${STATE}"
 CONFIG="${STATE}/pc-cluster.yaml"
@@ -74,13 +78,10 @@ HeadNode:
         - ${REPO}
   Iam:
     AdditionalIamPolicies:
-      # The README's quick-start policies, on the head node only.
+      # The README's two policies, on the head node only: SSM access, and
+      # the least-privilege policy rendered for this cluster.
       - Policy: arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
-      - Policy: arn:aws:iam::aws:policy/CloudWatchFullAccess
-      - Policy: arn:aws:iam::aws:policy/AWSPriceListServiceFullAccess
-      - Policy: arn:aws:iam::aws:policy/AmazonSSMFullAccess
-      - Policy: arn:aws:iam::aws:policy/AWSCloudFormationReadOnlyAccess
-      - Policy: arn:aws:iam::aws:policy/AmazonEC2ReadOnlyAccess
+      - Policy: ${HEAD_POLICY_ARN}
 Scheduling:
   Scheduler: slurm
   SlurmQueues:
