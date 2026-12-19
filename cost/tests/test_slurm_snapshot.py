@@ -17,7 +17,8 @@ import slurm_snapshot as ss
 from . import fakes, stub_slurm
 
 NATIVE = ["scontrol", "squeue", "sdiag"]
-NODE_FAMILIES = ["slurm_snapshot_nodes", "slurm_snapshot_partition_nodes", "slurm_snapshot_partition_node_cpus",
+NODE_FAMILIES = ["slurm_snapshot_nodes", "slurm_snapshot_cpus", "slurm_snapshot_node_cpus",
+                 "slurm_snapshot_partition_nodes", "slurm_snapshot_partition_node_cpus",
                  "slurm_snapshot_partition_cpus", "slurm_snapshot_partition_cpu_load"]
 JOB_FAMILIES = ["slurm_snapshot_pending_jobs", "slurm_snapshot_user_memory_bytes",
                 "slurm_snapshot_account_memory_bytes"]
