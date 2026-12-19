@@ -8,6 +8,8 @@
   detect_slurm_metrics_source   native Slurm metrics or the Slurm exporter
   compose_up_compute, installing_component
                                 the component that a kept failure names
+  stack_images, remove_replaced_images
+                                the images that an upgrade replaces
   remove_legacy_cost_collector  the edit of root's crontab
   release_web_ports_from_apache2, release_prometheus_port_from_cockpit
                                 the services that the installer disables
@@ -775,6 +777,9 @@ esac
 '''
 COMPUTE_YML = os.path.join(q.REPO, "compose", "compute.yml")
 COMPUTE_GPU_YML = os.path.join(q.REPO, "compose", "compute.gpu.yml")
+# How stack_images lists the images of a project's containers.
+PS = "docker ps -a --filter label=com.docker.compose.project=%s --format {{.Image}}"
+PS_COMPUTE = PS % "monitoring-compute"
 
 
 class ComposeUpComputeTest(CommonCase):
@@ -802,27 +807,30 @@ class ComposeUpComputeTest(CommonCase):
         return int(m.group(1)), components, self.box.calls("docker")
 
     def test_success(self):
+        # The containers' images are listed first (stack_images). This node
+        # has none, so nothing is removed afterwards.
         for compose_file in (COMPUTE_YML, COMPUTE_GPU_YML):
             with self.subTest(file=os.path.basename(compose_file)):
                 self.assertEqual(self.up(compose_file), (0, ["exporters"], [
-                    "docker compose -f %s -p monitoring-compute up -d" % compose_file]))
+                    PS_COMPUTE, "docker compose -f %s -p monitoring-compute up -d" % compose_file]))
 
     def test_offline_never_pulls(self):
+        # And lists no image: in offline mode nothing is replaced.
         self.assertEqual(self.up(COMPUTE_YML, MONITORING_OFFLINE="1"), (0, ["exporters"], [
             "docker compose -f %s -p monitoring-compute up -d --pull never" % COMPUTE_YML]))
         for value in ("0", ""):
             with self.subTest(MONITORING_OFFLINE=value):
                 self.assertEqual(self.up(COMPUTE_YML, MONITORING_OFFLINE=value)[2], [
-                    "docker compose -f %s -p monitoring-compute up -d" % COMPUTE_YML])
+                    PS_COMPUTE, "docker compose -f %s -p monitoring-compute up -d" % COMPUTE_YML])
 
     def test_a_failure_names_the_containers_that_do_not_run(self):
-        up = "docker compose -f %s -p monitoring-compute up -d" % COMPUTE_GPU_YML
+        up = [PS_COMPUTE, "docker compose -f %s -p monitoring-compute up -d" % COMPUTE_GPU_YML]
         inspects = ["docker inspect -f {{.State.Running}} node-exporter",
                     "docker inspect -f {{.State.Running}} nvidia-dcgm"]
         # dcgm-exporter can fail at start while node_exporter runs.
-        self.assertEqual(self.up(COMPUTE_GPU_YML, 1, ["node-exporter"]), (1, ["dcgm-exporter"], [up] + inspects))
-        self.assertEqual(self.up(COMPUTE_GPU_YML, 1, ["nvidia-dcgm"]), (1, ["node-exporter"], [up] + inspects))
-        self.assertEqual(self.up(COMPUTE_GPU_YML, 1, []), (1, ["node-exporter", "dcgm-exporter"], [up] + inspects))
+        self.assertEqual(self.up(COMPUTE_GPU_YML, 1, ["node-exporter"]), (1, ["dcgm-exporter"], up + inspects))
+        self.assertEqual(self.up(COMPUTE_GPU_YML, 1, ["nvidia-dcgm"]), (1, ["node-exporter"], up + inspects))
+        self.assertEqual(self.up(COMPUTE_GPU_YML, 1, []), (1, ["node-exporter", "dcgm-exporter"], up + inspects))
         self.assertEqual(self.up(COMPUTE_YML, 1, [])[:2], (1, ["node-exporter"]))
 
     def test_a_failure_with_every_container_running_stays_exporters(self):
@@ -845,6 +853,197 @@ class ComposeUpComputeTest(CommonCase):
                            'installing_component node-exporter dcgm-exporter\ncat "${MONITORING_COMPONENT_FILE}"\n',
                            env={"MONITORING_COMPONENT_FILE": self.component_file})
         self.assertEqual((result.returncode, result.stdout), (0, "container-runtime\nnode-exporter\ndcgm-exporter\n"))
+
+
+# A Docker with images and containers:
+#   ps -a ...                 prints $STUB/old-images, the images of the
+#                             project's containers; fails without that file
+#   compose ... up ...        exits with the status in $STUB/compose-status
+#   compose ... config --images
+#                             prints $STUB/new-images; fails without it
+#   image rm <reference>      refuses a reference listed in $STUB/in-use, as
+#                             Docker does while a container uses the image;
+#                             fails with "No such image" for one listed in
+#                             $STUB/missing; removes any other
+# Records its arguments in $STUB/docker.log. Anything else fails.
+DOCKER_IMAGES = r'''#!/bin/bash
+echo "docker $*" >> "${STUB}/docker.log"
+case "$1" in
+    ps) [[ -e "${STUB}/old-images" ]] || exit 1
+        cat "${STUB}/old-images" ;;
+    compose)
+        if [[ " $* " == *" config --images "* ]]; then
+            [[ -e "${STUB}/new-images" ]] || exit 1
+            cat "${STUB}/new-images"
+        elif [[ " $* " == *" up "* ]]; then
+            exit "$(cat "${STUB}/compose-status" 2>/dev/null || echo 0)"
+        else
+            exit 1
+        fi ;;
+    image)
+        [[ "$2" == rm && $# -eq 3 ]] || exit 1
+        if grep -qxF -- "$3" "${STUB}/in-use" 2>/dev/null; then
+            echo "Error response from daemon: conflict: unable to remove repository reference \"$3\" (must force) - container 0123456789ab is using its referenced image fedcba987654" >&2
+            exit 1
+        fi
+        if grep -qxF -- "$3" "${STUB}/missing" 2>/dev/null; then
+            echo "Error response from daemon: No such image: $3" >&2
+            exit 1
+        fi
+        echo "Untagged: $3" ;;
+    *) exit 1 ;;
+esac
+'''
+DIGEST_A, DIGEST_B, DIGEST_C = ("sha256:" + c * 64 for c in "abc")
+# What a head node ran before an upgrade.
+OLD_IMAGES = ["prom/prometheus:v3.16.0",                                    # replaced; pulled by tag
+              "nginx:1.30.8-alpine@%s" % DIGEST_A,                          # replaced; pulled by tag and digest
+              "quay.io/prometheus/node-exporter:v1.13.1",                   # the same version, now with a digest
+              "prom/cloudwatch-exporter:v0.19.0@%s" % DIGEST_C]             # unchanged
+# What the new compose file names.
+NEW_IMAGES = ["prom/prometheus:v3.17.0@%s" % DIGEST_B, "nginx:1.30.9-alpine@%s" % DIGEST_B,
+              "quay.io/prometheus/node-exporter:v1.13.1@%s" % DIGEST_A,
+              "prom/cloudwatch-exporter:v0.19.0@%s" % DIGEST_C]
+IMAGE_REMOVED = "[monitoring-install] Removed image %s, which this release no longer runs\n"
+IMAGE_KEPT = "[monitoring-install] Kept image %s: in use or already removed\n"
+
+
+class ReplacedImagesTest(CommonCase):
+    """stack_images and remove_replaced_images: an upgrade that brings a new
+    image version left the old image on the disk, and nothing removed it."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.stub("docker", DOCKER_IMAGES)
+        self.compose_file = "/opt/tree/compose/head.yml"
+        self.config = "docker compose -f %s -p monitoring-head config --images" % self.compose_file
+
+    def lines(self, name, values):
+        self.state(name, "".join(value + "\n" for value in values))
+
+    def remove(self, old):
+        self.forget("docker.log")
+        result = self.bash('remove_replaced_images "$2" monitoring-head "$3"\n', self.compose_file,
+                           "\n".join(old))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result, self.box.calls("docker")
+
+    def test_stack_images(self):
+        self.lines("old-images", ["b:2", "a:1@" + DIGEST_A, "b:2", "c:3"])
+        result = self.bash('stack_images monitoring-head\n')
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "a:1@%s\nb:2\nc:3\n" % DIGEST_A, ""))
+        self.assertEqual(self.box.calls("docker"), [PS % "monitoring-head"])
+
+    def test_stack_images_without_containers_or_without_docker(self):
+        for label, old in (("no container", []), ("docker ps fails", None)):
+            with self.subTest(docker=label):
+                self.forget("old-images")
+                if old is not None:
+                    self.lines("old-images", old)
+                result = self.bash('stack_images monitoring-head\necho "status=$?"\n')
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "status=0\n", ""))
+
+    def test_the_replaced_images_are_removed(self):
+        self.lines("new-images", NEW_IMAGES)
+        # node_exporter's new container uses the image that the old tag
+        # names; no image has nginx's old tag on its own.
+        self.lines("in-use", ["quay.io/prometheus/node-exporter:v1.13.1"])
+        self.lines("missing", ["nginx:1.30.8-alpine"])
+        result, calls = self.remove(OLD_IMAGES)
+        self.assertEqual(calls, [self.config,
+                                 "docker image rm prom/prometheus:v3.16.0",
+                                 "docker image rm nginx:1.30.8-alpine@%s" % DIGEST_A,
+                                 "docker image rm nginx:1.30.8-alpine",
+                                 "docker image rm quay.io/prometheus/node-exporter:v1.13.1"])
+        self.assertEqual(result.stdout, IMAGE_REMOVED % "prom/prometheus:v3.16.0"
+                         + IMAGE_REMOVED % ("nginx:1.30.8-alpine@%s" % DIGEST_A)
+                         + IMAGE_KEPT % "quay.io/prometheus/node-exporter:v1.13.1")
+        self.assertEqual(result.stderr, "")
+
+    def test_an_image_first_pulled_by_tag_loses_its_tag_too(self):
+        # Up to v3.4.4 the images were pulled by tag: such an image has the
+        # tag as a second reference, and stays until that is removed.
+        self.lines("new-images", ["nginx:1.30.9-alpine@" + DIGEST_B])
+        result, calls = self.remove(["nginx:1.30.8-alpine@" + DIGEST_A])
+        self.assertEqual(calls, [self.config, "docker image rm nginx:1.30.8-alpine@" + DIGEST_A,
+                                 "docker image rm nginx:1.30.8-alpine"])
+        self.assertEqual(result.stdout, IMAGE_REMOVED % ("nginx:1.30.8-alpine@" + DIGEST_A)
+                         + IMAGE_REMOVED % "nginx:1.30.8-alpine")
+
+    def test_nothing_is_forced_or_pruned(self):
+        self.lines("new-images", NEW_IMAGES)
+        self.lines("in-use", OLD_IMAGES + ["nginx:1.30.8-alpine"])
+        result, calls = self.remove(OLD_IMAGES)
+        removals = [call for call in calls if call.startswith("docker image ")]
+        self.assertEqual(len(removals), 4)
+        for call in removals:
+            self.assertNotRegex(call, r" (-f|--force)( |$)")
+        self.assertEqual([call for call in calls if re.search(r"\b(prune|rmi)\b", call)], [])
+        # Docker's refusals are logged, and nothing fails.
+        self.assertEqual(result.stdout, IMAGE_KEPT % "prom/prometheus:v3.16.0"
+                         + IMAGE_KEPT % ("nginx:1.30.8-alpine@%s" % DIGEST_A) + IMAGE_KEPT % "nginx:1.30.8-alpine"
+                         + IMAGE_KEPT % "quay.io/prometheus/node-exporter:v1.13.1")
+
+    def test_the_images_that_the_compose_file_still_names_are_not_touched(self):
+        self.lines("new-images", NEW_IMAGES)
+        result, calls = self.remove(NEW_IMAGES)
+        self.assertEqual((calls, result.stdout, result.stderr), ([self.config], "", ""))
+
+    def test_a_first_install_asks_docker_nothing(self):
+        result, calls = self.remove([])
+        self.assertEqual((calls, result.stdout, result.stderr), ([], "", ""))
+
+    def test_nothing_is_removed_when_the_new_images_cannot_be_listed(self):
+        # An empty list would make every old image a replaced one.
+        for label, new in (("compose config fails", None), ("an empty list", [])):
+            with self.subTest(compose=label):
+                self.forget("new-images")
+                if new is not None:
+                    self.lines("new-images", new)
+                result, calls = self.remove(OLD_IMAGES)
+                self.assertEqual(calls, [self.config])
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(result.stderr, "[monitoring-install][WARN] Could not list the images of %s: no "
+                                                "replaced image is removed\n" % self.compose_file)
+
+    def up_compute(self, **env):
+        self.forget("docker.log")
+        result = self.bash('compose_up_compute "$2" || echo "status=$?"\n', COMPUTE_YML, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout, self.box.calls("docker")
+
+    def test_a_compute_node_removes_what_its_up_replaced(self):
+        up = "docker compose -f %s -p monitoring-compute up -d" % COMPUTE_YML
+        config = "docker compose -f %s -p monitoring-compute config --images" % COMPUTE_YML
+        self.lines("old-images", ["quay.io/prometheus/node-exporter:v1.12.0"])
+        self.lines("new-images", ["quay.io/prometheus/node-exporter:v1.13.1@" + DIGEST_A])
+        stdout, calls = self.up_compute()
+        self.assertEqual(calls, [PS_COMPUTE, up, config, "docker image rm quay.io/prometheus/node-exporter:v1.12.0"])
+        self.assertEqual(stdout, IMAGE_REMOVED % "quay.io/prometheus/node-exporter:v1.12.0")
+        # Not after an up that failed.
+        self.state("compose-status", "1\n")
+        stdout, calls = self.up_compute()
+        self.assertEqual(calls[:2], [PS_COMPUTE, up])
+        self.assertEqual([call for call in calls if "config --images" in call or "image rm" in call], [])
+        self.assertEqual(stdout, "status=1\n")
+
+    def test_offline_mode_lists_and_removes_nothing(self):
+        self.lines("old-images", ["quay.io/prometheus/node-exporter:v1.12.0"])
+        self.lines("new-images", ["quay.io/prometheus/node-exporter:v1.13.1@" + DIGEST_A])
+        stdout, calls = self.up_compute(MONITORING_OFFLINE="1")
+        self.assertEqual(calls, ["docker compose -f %s -p monitoring-compute up -d --pull never" % COMPUTE_YML])
+        self.assertEqual(stdout, "")
+
+    def test_install_sh_lists_before_the_first_up_and_removes_last(self):
+        lines = [line.strip() for line in q.read(os.path.join(q.REPO, "installer", "install.sh")).split("\n")]
+        listed = lines.index('old_images="$(stack_images monitoring-head)"')
+        removed = lines.index('remove_replaced_images "${MONITORING_HOME}/compose/head.yml" monitoring-head '
+                              '"${old_images}"')
+        composes = [i for i, line in enumerate(lines) if line.startswith("docker compose")]
+        self.assertLess(listed, composes[0])
+        # After the Pushgateway's container is gone, so that its image goes too.
+        self.assertLess(lines.index("remove_pushgateway_container"), removed)
+        self.assertEqual(lines[removed + 1], ";;")
 
 
 # crontab -l prints $STUB/crontab, or fails when root has none. crontab -

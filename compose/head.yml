@@ -14,6 +14,12 @@
 # Grafana, which serves HTTP only on a Unix socket, for nginx. The
 # Pushgateway runs only when the operator turns it on.
 #
+# Every service has the same logging block: Docker's json-file driver, with
+# rotation. By default that driver never rotates, and a container's log
+# grows on the node's root volume without a bound: nginx logs every request
+# and Grafana every query. Three files of 10 MB, so at most 30 MB per
+# container; `docker logs` reads them as before.
+#
 services:
   # Off by default: nothing in the stack pushes to it, and it takes pushes
   # without authentication from every local account. The profile keeps
@@ -27,6 +33,11 @@ services:
     network_mode: host
     pid: host
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
     image: prom/pushgateway:v1.11.4@sha256:91a56b89b97dd8a5e1e4fa8b5bbbd86dd57a87a2a3cee3a3ce3368b40ef158ef
     command: ['--web.listen-address=127.0.0.1:9091']
 
@@ -35,6 +46,11 @@ services:
     network_mode: host
     pid: host
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
     environment:
       # AWS credentials for EC2 service discovery, through credential_process
       # (compose/aws-config): the SDK reads
@@ -82,6 +98,11 @@ services:
     network_mode: host
     pid: host
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
     # Remove the socket that an unclean stop leaves (SIGKILL, an OOM kill, a
     # Docker stop timeout): Grafana can't listen on a socket path that
     # exists, so it would exit and restart in a loop. exec then runs the
@@ -179,6 +200,11 @@ services:
     network_mode: host
     pid: host
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
     volumes:
       - '/:/host:ro,rslave'
       - '/var/lib/prometheus/node-exporter:/textfile:ro'
@@ -194,6 +220,11 @@ services:
     network_mode: host
     pid: host
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
     volumes:
       - '__MONITORING_HOME__/nginx/conf.d:/etc/nginx/conf.d/'
       - '__MONITORING_HOME__/nginx/ssl:/etc/ssl/'
@@ -218,6 +249,11 @@ services:
       - '127.0.0.1:9106:9106'
     pid: host
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
     environment:
       # AWS credentials through credential_process, as for Prometheus.
       - 'AWS_CONFIG_FILE=/etc/aws-parallelcluster-monitoring/aws/config'

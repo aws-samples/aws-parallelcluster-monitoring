@@ -51,7 +51,11 @@
 #                               container that "docker kill" signals as
 #                               stopped by hand, and doesn't start it again
 #                               at the next boot
-#   ps                          prints nothing (no container runs)
+#   ps                          prints nothing (no container runs). With
+#                               --format {{.Image}}, as the installer lists
+#                               the images of its containers, it prints
+#                               /w/state/old-images when a scenario wrote
+#                               that file
 #   anything else               exit 0
 S=/w/state
 echo "docker $*" >> "${S}/docker-calls"
@@ -169,6 +173,9 @@ case "${1:-}" in
         if [[ "${name}" == prometheus ]] && pid="$(standin_pid)"; then
             kill -s "${sig#SIG}" "${pid}"
         fi ;;
-    ps) ;;
+    ps)
+        if [[ " $* " == *" --format {{.Image}} "* && -f "${S}/old-images" ]]; then
+            cat "${S}/old-images"
+        fi ;;
 esac
 exit 0

@@ -18,8 +18,8 @@
 #                listen addresses, Grafana's Unix socket, its outbound
 #                connections, apps and session cookie, Prometheus's
 #                configuration mount, credential-group grants, how the
-#                containers that call AWS get credentials, and the image
-#                pins
+#                containers that call AWS get credentials, log rotation,
+#                and the image pins
 #   nginx        nginx -T on nginx/conf.d, without and with the
 #                Pushgateway's route, and check-nginx-proxy.py on its
 #                output: every proxy_pass target is the listen address or
@@ -297,6 +297,13 @@ check_compose() {
     # digest: an upgrade then ends with the images that the release names.
     expect head "nginx is pinned by patch release and by digest" \
         '.services.nginx.image | test("^nginx:[0-9]+\\.[0-9]+\\.[0-9]+-alpine@sha256:[0-9a-f]{64}$")'
+    # Docker's default log driver never rotates, and the logs are on the
+    # node's root volume.
+    for f in head head-pushgateway compute compute.gpu; do
+        expect "${f}" "every container's log is rotated: json-file, at most three files of 10 MB" \
+            '[.services[].logging == {"driver":"json-file","options":{"max-size":"10m","max-file":"3"}}]
+             | length > 0 and all'
+    done
     for f in head head-pushgateway compute compute.gpu; do
         expect "${f}" "every image names an exact version and its digest" \
             '[.services[].image

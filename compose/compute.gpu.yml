@@ -4,7 +4,8 @@
 #
 # Compute node monitoring stack for NVIDIA GPU instances.
 # Requires nvidia-container-toolkit (installed by installer/install.sh).
-# The images are pinned by exact version and by digest, as in
+# The images are pinned by exact version and by digest, and each
+# container's log is rotated (at most three files of 10 MB), as in
 # compose/head.yml.
 #
 services:
@@ -13,6 +14,11 @@ services:
     network_mode: host
     pid: host
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
     volumes:
       - '/:/host:ro,rslave'
       - '/var/lib/prometheus/node-exporter:/textfile:ro'
@@ -31,6 +37,11 @@ services:
     network_mode: host
     pid: host
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
     # Pin the NVIDIA runtime explicitly. installer/install.sh registers the
     # runtime via 'nvidia-ctk runtime configure' but does NOT make it the
     # default, and on this stack (Docker 25 / Compose v5 / AL2023) the

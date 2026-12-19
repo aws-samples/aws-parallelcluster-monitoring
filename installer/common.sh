@@ -1126,6 +1126,78 @@ wait_for_slurm_snapshot() {
 }
 
 # ---------------------------------------------------------------------------
+# Print the image of each container of a Compose project, one reference per
+# line, as the container was created with it (name:tag, or
+# name:tag@sha256:<digest>):
+#   stack_images <project>
+# Called before `compose up`, so that remove_replaced_images can tell
+# afterwards which images the run replaced. It asks `docker ps`, which
+# lists the project's containers by their label, whatever their state.
+# Prints nothing when no container exists or Docker doesn't answer. Always
+# returns 0.
+# ---------------------------------------------------------------------------
+stack_images() {
+    local images
+    images="$(docker ps -a --filter "label=com.docker.compose.project=$1" --format '{{.Image}}' 2>/dev/null)" \
+        || images=""
+    if [[ -n "${images}" ]]; then
+        printf '%s\n' "${images}" | sort -u
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Remove the images that this run replaced:
+#   remove_replaced_images <compose file> <project> <old images>
+# <old images> is what stack_images printed before `compose up`. A
+# reference among them that the compose file no longer names is an image
+# that the previous release ran and this one doesn't: Compose pulls the new
+# image and leaves the old one on the disk, for good. Each such reference
+# is removed with `docker image rm`, without -f, so Docker refuses when a
+# container still uses the image, and that is only logged. For a reference
+# with a digest, the name:tag part is removed too: an image that was first
+# pulled by tag, as up to v3.4.4, keeps the tag as a second reference.
+# No prune: it would also remove images that are not the stack's. Nothing
+# is removed when the compose file's images can't be listed. Always returns
+# 0.
+# ---------------------------------------------------------------------------
+remove_replaced_images() {
+    local compose_file="$1" project="$2" old="$3" current ref
+    [[ -n "${old}" ]] || return 0
+    current="$(docker compose -f "${compose_file}" -p "${project}" config --images 2>/dev/null)" || current=""
+    if [[ -z "${current}" ]]; then
+        warn "Could not list the images of ${compose_file}: no replaced image is removed"
+        return 0
+    fi
+    while read -r ref; do
+        [[ -n "${ref}" ]] || continue
+        if grep -qxF -- "${ref}" <<<"${current}"; then
+            continue
+        fi
+        remove_replaced_image "${ref}"
+        if [[ "${ref}" == *@sha256:* ]]; then
+            remove_replaced_image "${ref%@sha256:*}" tag
+        fi
+    done <<<"${old}"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# remove_replaced_image <reference> [tag]: one `docker image rm`, logged.
+# With "tag", the reference is the name:tag part of one that had a digest:
+# when no image has that tag, which is the usual case, nothing is logged.
+# ---------------------------------------------------------------------------
+remove_replaced_image() {
+    local ref="$1" out
+    if out="$(docker image rm "${ref}" 2>&1)"; then
+        log "Removed image ${ref}, which this release no longer runs"
+    elif [[ "${2:-}" == tag && "${out}" == *"No such image"* ]]; then
+        return 0
+    else
+        log "Kept image ${ref}: in use or already removed"
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # Verify that "docker" and "docker compose" (v2) both work.
 # ---------------------------------------------------------------------------
 verify_docker() {
@@ -1167,16 +1239,21 @@ installing_component() {
 # components: on a GPU node, dcgm-exporter can fail at start, when the NVIDIA
 # runtime's hook runs, while node_exporter runs. "exporters" stays when both
 # run.
+# After an up that succeeded, the images that it replaced are removed
+# (remove_replaced_images). Not in offline mode, where the images are the
+# AMI's and nothing is pulled.
 # ---------------------------------------------------------------------------
 compose_up_compute() {
-    local rc=0 name down=""
+    local rc=0 name down="" old_images=""
     installing_component exporters
     if [[ "${MONITORING_OFFLINE:-0}" == 1 ]]; then
         docker compose -f "$1" -p monitoring-compute up -d --pull never || rc=$?
     else
+        old_images="$(stack_images monitoring-compute)"
         docker compose -f "$1" -p monitoring-compute up -d || rc=$?
     fi
     if [[ "${rc}" == 0 ]]; then
+        remove_replaced_images "$1" monitoring-compute "${old_images}"
         return 0
     fi
     while read -r name; do

@@ -357,6 +357,10 @@ case "${PLATFORM_NODE_TYPE}" in
         cd "${MONITORING_HOME}"
         release_web_ports_from_apache2
         release_prometheus_port_from_cockpit
+        # The images that the stack's containers run now, before Compose
+        # replaces them: what this release no longer runs is removed at the
+        # end (remove_replaced_images).
+        old_images="$(stack_images monitoring-head)"
         # nginx first. On an upgrade from a release whose Grafana listens on
         # 127.0.0.1:3000, the new nginx proxies /grafana/ to the socket before
         # Compose stops that Grafana, so nothing forwards to port 3000 once it
@@ -411,6 +415,10 @@ case "${PLATFORM_NODE_TYPE}" in
         if [[ "${pushgateway}" != on ]]; then
             remove_pushgateway_container
         fi
+        # Last: the images that this run replaced, the Pushgateway's among
+        # them when it is off. An upgrade otherwise leaves each old image on
+        # the disk.
+        remove_replaced_images "${MONITORING_HOME}/compose/head.yml" monitoring-head "${old_images}"
         ;;
 
     compute)

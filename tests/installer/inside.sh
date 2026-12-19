@@ -491,8 +491,13 @@ PUSHGATEWAY_RM="docker compose -f ${TREE}/compose/head.yml -p monitoring-head rm
 # leaves on the node for Grafana's socket, the containers' AWS credentials
 # and the Slurm snapshot.
 stack_checks() {
-    local up_nginx up_all reload removed calls="${S}/docker-calls"
+    local up_nginx up_all reload removed listed calls="${S}/docker-calls"
     up_nginx="$(first_line "docker compose -f ${TREE}/compose/head.yml -p monitoring-head up -d nginx" "${calls}")"
+    listed="$(first_line "docker ps -a --filter label=com.docker.compose.project=monitoring-head --format {{.Image}}" "${calls}")"
+    check "[${node_type}] docker-calls: the images of the stack's containers are listed before the first 'up -d'" \
+        test -n "${listed}" -a "${listed:-0}" -lt "${up_nginx:-0}"
+    check_not "[${node_type}] docker-calls has no prune, 'rmi' or forced 'image rm'" \
+        grep -q -E '^docker ((image|system|container|volume) prune|rmi|image rm (-f|--force))( |$)' "${calls}"
     up_all="$(first_line "docker compose -f ${TREE}/compose/head.yml -p monitoring-head up -d" "${calls}")"
     reload="$(first_line "docker exec nginx nginx -s reload" "${calls}")"
     check "[${node_type}] docker-calls: 'up -d nginx' comes before the 'up -d' of the whole stack" \
@@ -1751,9 +1756,16 @@ scenario_slurm_metrics() {
 # A node whose AMI has the container runtime: a first boot and a re-run,
 # both through the fast path, with no package-manager call.
 scenario_prebaked() {
-    local phase
+    local phase compose_file="${TREE}/compose/${compute_compose}" old_image=example.invalid/old-exporter:v0.0.1
+    [[ "${monitoring_node}" == 1 ]] && compose_file="${TREE}/compose/head.yml"
     for phase in boot rerun; do
         : > "${S}/pkg-calls"
+        if [[ "${phase}" == rerun ]]; then
+            # As on an upgrade: one of the node's containers runs an image
+            # that the tree no longer names, the others the tree's images.
+            { echo "${old_image}"; docker compose -f "${compose_file}" config --images; } > "${S}/old-images"
+            : > "${S}/docker-calls"
+        fi
         post_install "${phase}" localtest
         check_rc "[${phase}] post-install" "${rc}" "/w/${phase}.out" "/w/${phase}.err"
         check "[${phase}] install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
@@ -1765,6 +1777,13 @@ scenario_prebaked() {
         # A re-run without --role finds the role that the first run saved.
         [[ "${ROLE}" == pcsla-compute ]] && LA_ROLE_SOURCE="saved identity"
     done
+    # The re-run removed the replaced image, and only that one.
+    check_eq "[rerun] images that the node's containers ran before the re-run" "$(wc -l < "${S}/old-images")" \
+        "$(($(grep -c -E '^ +image: ' "${compose_file}") - $(grep -c -E "^ +profiles: " "${compose_file}") + 1))"
+    check_eq "[rerun] docker-calls: 'docker image' calls" "$(grep -E '^docker image ' "${S}/docker-calls")" \
+        "docker image rm ${old_image}"
+    check "[rerun] log has 'Removed image ${old_image}, which this release no longer runs'" \
+        has_line "[monitoring-install] Removed image ${old_image}, which this release no longer runs" "${LOG}"
     check_eq "[rerun] post-install.sh work dirs left in /tmp" "$(workdirs_left)" 0
 }
 case "${SCENARIO}" in
