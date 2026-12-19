@@ -42,28 +42,6 @@ schema	grafana/dashboards/compute-node-details.json	panels[15]	aliasColors,bars,
 unit	grafana/dashboards/compute-node-details.json	panels[15]	timeseries
 schema	grafana/dashboards/compute-node-details.json	panels[16]	aliasColors,bars,dashLength,dashes,fill,fillGradient,height,hiddenSeries,legend,lines,linewidth,nullPointMode,percentage,pointradius,points,renderer,seriesOverrides,spaceLength,stack,steppedLine,thresholds,timeRegions,tooltip,xaxis,yaxes,yaxis
 unit	grafana/dashboards/compute-node-details.json	panels[16]	timeseries
-unit	grafana/dashboards/gpu-health.json	panels[1]	stat
-unit	grafana/dashboards/gpu-health.json	panels[2]	stat
-unit	grafana/dashboards/gpu-health.json	panels[3]	stat
-unit	grafana/dashboards/gpu-health.json	panels[5]	timeseries
-unit	grafana/dashboards/gpu-health.json	panels[6]	Value
-unit	grafana/dashboards/gpu-health.json	panels[8]	timeseries
-unit	grafana/dashboards/gpu-health.json	panels[9]	timeseries
-unit	grafana/dashboards/gpu-health.json	panels[10]	timeseries
-unit	grafana/dashboards/gpu-health.json	panels[11]	timeseries
-unit	grafana/dashboards/gpu-health.json	panels[12]	timeseries
-unit	grafana/dashboards/gpu-health.json	panels[14]	timeseries
-unit	grafana/dashboards/gpu-health.json	panels[15]	timeseries
-unit	grafana/dashboards/gpu-health.json	panels[16]	Value #A
-unit	grafana/dashboards/gpu-health.json	panels[16]	Value #B
-unit	grafana/dashboards/gpu-health.json	panels[16]	Value #C
-unit	grafana/dashboards/gpu-health.json	panels[16]	Value #D
-unit	grafana/dashboards/gpu-health.json	panels[16]	Value #E
-unit	grafana/dashboards/gpu-health.json	panels[16]	Value #F
-unit	grafana/dashboards/gpu-health.json	panels[18]	timeseries
-unit	grafana/dashboards/gpu-health.json	panels[19]	timeseries
-unit	grafana/dashboards/gpu-health.json	panels[20]	timeseries
-unit	grafana/dashboards/gpu-health.json	panels[21]	timeseries
 import	grafana/dashboards/gpu.json	-	gnetId
 schema	grafana/dashboards/gpu.json	panels[0]	cacheTimeout,colorBackground,colorValue,colors,format,gauge,mappingType,mappingTypes,nullPointMode,nullText,postfix,postfixFontSize,prefix,prefixFontSize,rangeMaps,sparkline,tableColumn,thresholds,valueFontSize,valueMaps,valueName
 unit	grafana/dashboards/gpu.json	panels[0]	stat

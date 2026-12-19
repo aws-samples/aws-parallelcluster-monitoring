@@ -13,7 +13,25 @@
     "to": "now"
   },
   "templating": {
-    "list": []
+    "list": [
+      {
+        "name": "fleet",
+        "label": "Fleet",
+        "type": "query",
+        "query": "label_values(DCGM_FI_DEV_GPU_UTIL_RATIO, instance_name)",
+        "definition": "label_values(DCGM_FI_DEV_GPU_UTIL_RATIO, instance_name)",
+        "current": {
+          "selected": false,
+          "text": "Compute",
+          "value": "Compute"
+        },
+        "refresh": 1,
+        "multi": false,
+        "includeAll": false,
+        "sort": 1,
+        "hide": 0
+      }
+    ]
   },
   "refresh": "1m",
   "links": [
@@ -83,6 +101,7 @@
     {
       "type": "stat",
       "title": "Total GPUs",
+      "description": "The GPUs of the selected fleet that send data: one for each GPU that dcgm-exporter reports. Fleet Compute is the cluster's compute nodes. Fleet RES is the desktops of Amazon Research and Engineering Studio (RES), when RES monitoring is on.",
       "gridPos": {
         "h": 4,
         "w": 4,
@@ -92,12 +111,13 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "count(DCGM_FI_DEV_GPU_UTIL_RATIO) or vector(0)",
+          "expr": "count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name=\"$fleet\"}) or vector(0)",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -105,8 +125,7 @@
                 "value": null
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
@@ -125,6 +144,7 @@
     {
       "type": "stat",
       "title": "GPUs with XID error (last 1h)",
+      "description": "GPUs of the selected fleet with at least one XID error in the last hour. Source: DCGM_EXP_XID_ERRORS_COUNT, the number of XID errors that dcgm-exporter counted in its window of 5 minutes. Reads No GPUs while no GPU of the fleet sends data. A GPU node that started its monitoring containers with an older release reports no count until the installer runs on it again or the node is replaced: until then its GPUs count as GPUs without an XID error.",
       "gridPos": {
         "h": 4,
         "w": 5,
@@ -134,12 +154,13 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "count(max_over_time(DCGM_FI_DEV_XID_ERROR{}[1h]) > 0) or vector(0)",
+          "expr": "count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name=\"$fleet\"}[1h])) > 0) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name=\"$fleet\"}))",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -152,7 +173,7 @@
               }
             ]
           },
-          "noValue": "0"
+          "noValue": "No GPUs"
         }
       },
       "options": {
@@ -171,6 +192,7 @@
     {
       "type": "stat",
       "title": "GPUs with row-remap failure",
+      "description": "GPUs of the selected fleet whose last row remapping failed. Source: DCGM_FI_DEV_ROW_REMAP_FAILED. Such a GPU needs service.",
       "gridPos": {
         "h": 4,
         "w": 5,
@@ -180,12 +202,13 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "count(DCGM_FI_DEV_ROW_REMAP_FAILED > 0) or vector(0)",
+          "expr": "count(DCGM_FI_DEV_ROW_REMAP_FAILED{instance_name=\"$fleet\"} > 0) or vector(0)",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -197,8 +220,7 @@
                 "value": 1
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
@@ -228,7 +250,8 @@
     },
     {
       "type": "timeseries",
-      "title": "XID error rate (last 1h, by instance)",
+      "title": "XID errors (count in the exporter's 5-minute window)",
+      "description": "XID errors of each GPU, by XID code: the number that dcgm-exporter counted in its window of 5 minutes, so an error shows for about 5 minutes. A GPU has a line only while it has errors in the window, so the graph is empty when the fleet's GPUs had no XID error in the time range. Source: DCGM_EXP_XID_ERRORS_COUNT. A GPU node that started its monitoring containers with an older release reports no count until the installer runs on it again or the node is replaced.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -238,15 +261,20 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "changes(DCGM_FI_DEV_XID_ERROR[5m])",
-          "legendFormat": "{{instance_id}} GPU{{gpu}} XID={{xid_err}}"
+          "expr": "sum by (instance_id, gpu, xid) (DCGM_EXP_XID_ERRORS_COUNT{instance_name=\"$fleet\"}) > 0",
+          "legendFormat": "{{instance_id}} GPU{{gpu}} XID {{xid}}"
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
+          "min": 0,
+          "decimals": 0,
           "custom": {
-            "fillOpacity": 20
-          }
+            "fillOpacity": 20,
+            "showPoints": "always"
+          },
+          "noValue": "No XID error in this time range"
         }
       },
       "options": {
@@ -259,61 +287,119 @@
     },
     {
       "type": "table",
-      "title": "Recent XID events",
+      "title": "XID errors in the last hour",
+      "description": "One row for each GPU and XID code with errors in the last hour: the highest number that dcgm-exporter counted in one window of 5 minutes, and the first and the last time that the count was above 0, to the half minute. An error stays in the window for 5 minutes, so the last time is about 5 minutes after the last error. Source: DCGM_EXP_XID_ERRORS_COUNT. A GPU node that started its monitoring containers with an older release reports no count until the installer runs on it again or the node is replaced.",
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 12,
         "y": 6
       },
-      "datasource": "prometheus",
       "targets": [
         {
           "refId": "A",
-          "expr": "DCGM_FI_DEV_XID_ERROR != 0",
+          "expr": "max by (instance_id, gpu, xid) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name=\"$fleet\"}[1h])) > 0",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "refId": "B",
+          "expr": "min by (instance_id, gpu, xid) (min_over_time(timestamp(DCGM_EXP_XID_ERRORS_COUNT{instance_name=\"$fleet\"} > 0)[1h:30s])) * 1000",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "refId": "C",
+          "expr": "max by (instance_id, gpu, xid) (max_over_time(timestamp(DCGM_EXP_XID_ERRORS_COUNT{instance_name=\"$fleet\"} > 0)[1h:30s])) * 1000",
           "format": "table",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "custom": {
             "align": "auto",
             "cellOptions": {
               "type": "auto"
             }
-          }
+          },
+          "noValue": "No XID error in the last hour"
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byType",
+              "options": "number"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": ""
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "First seen"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Last seen"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "showHeader": true,
         "sortBy": [
           {
-            "displayName": "Time",
+            "displayName": "Last seen",
             "desc": true
           }
         ]
       },
       "transformations": [
         {
+          "id": "merge",
+          "options": {}
+        },
+        {
           "id": "organize",
           "options": {
             "excludeByName": {
-              "Time": false,
-              "__name__": true,
-              "job": true,
-              "instance": true,
-              "instance_az": true,
-              "instance_state": true,
-              "instance_vpc": true,
-              "modelName": false
+              "Time": true
             },
             "renameByName": {
               "instance_id": "Instance",
               "gpu": "GPU",
-              "modelName": "Model",
-              "Value": "XID Code"
+              "xid": "XID",
+              "Value #A": "Most in 5 minutes",
+              "Value #B": "First seen",
+              "Value #C": "Last seen"
+            },
+            "indexByName": {
+              "instance_id": 0,
+              "gpu": 1,
+              "xid": 2,
+              "Value #A": 3,
+              "Value #B": 4,
+              "Value #C": 5
             }
           }
         }
@@ -333,7 +419,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Thermal throttle (\u03bcs/sec)",
+      "title": "Thermal throttling (share of time)",
+      "description": "Share of time that each GPU ran throttled because of its temperature, over 5 minutes. Source: the rate of DCGM_FI_DEV_GPU_THERMAL_THROTTLE_SECONDS_TOTAL, the seconds throttled.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -343,7 +430,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(DCGM_FI_DEV_GPU_THERMAL_THROTTLE_SECONDS_TOTAL[5m]) * 1e6",
+          "expr": "rate(DCGM_FI_DEV_GPU_THERMAL_THROTTLE_SECONDS_TOTAL{instance_name=\"$fleet\"}[5m])",
           "legendFormat": "{{instance_id}} GPU{{gpu}}"
         }
       ],
@@ -351,7 +438,10 @@
         "defaults": {
           "custom": {
             "fillOpacity": 10
-          }
+          },
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1
         }
       },
       "options": {
@@ -364,7 +454,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Power throttle (\u03bcs/sec)",
+      "title": "Power throttling (share of time)",
+      "description": "Share of time that each GPU ran throttled because of its power limit, over 5 minutes. Source: the rate of DCGM_FI_DEV_GPU_POWER_THROTTLE_SECONDS_TOTAL, the seconds throttled.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -374,7 +465,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(DCGM_FI_DEV_GPU_POWER_THROTTLE_SECONDS_TOTAL[5m]) * 1e6",
+          "expr": "rate(DCGM_FI_DEV_GPU_POWER_THROTTLE_SECONDS_TOTAL{instance_name=\"$fleet\"}[5m])",
           "legendFormat": "{{instance_id}} GPU{{gpu}}"
         }
       ],
@@ -382,7 +473,10 @@
         "defaults": {
           "custom": {
             "fillOpacity": 10
-          }
+          },
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1
         }
       },
       "options": {
@@ -395,7 +489,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Sync-boost violations",
+      "title": "Sync-boost throttling (share of time)",
+      "description": "Share of time that each GPU ran throttled because of its sync-boost group, over 5 minutes. Source: the rate of DCGM_FI_DEV_GPU_SYNC_BOOST_THROTTLE_SECONDS_TOTAL, the seconds throttled.",
       "gridPos": {
         "h": 6,
         "w": 8,
@@ -405,7 +500,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(DCGM_FI_DEV_GPU_SYNC_BOOST_THROTTLE_SECONDS_TOTAL[5m]) * 1e6",
+          "expr": "rate(DCGM_FI_DEV_GPU_SYNC_BOOST_THROTTLE_SECONDS_TOTAL{instance_name=\"$fleet\"}[5m])",
           "legendFormat": "{{instance_id}} GPU{{gpu}}"
         }
       ],
@@ -413,7 +508,10 @@
         "defaults": {
           "custom": {
             "fillOpacity": 10
-          }
+          },
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1
         }
       },
       "options": {
@@ -426,7 +524,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Board-limit violations",
+      "title": "Board-limit throttling (share of time)",
+      "description": "Share of time that each GPU ran throttled because of the board's limit, over 5 minutes. Source: the rate of DCGM_FI_DEV_GPU_LIMIT_THROTTLE_SECONDS_TOTAL, the seconds throttled.",
       "gridPos": {
         "h": 6,
         "w": 8,
@@ -436,7 +535,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(DCGM_FI_DEV_GPU_LIMIT_THROTTLE_SECONDS_TOTAL[5m]) * 1e6",
+          "expr": "rate(DCGM_FI_DEV_GPU_LIMIT_THROTTLE_SECONDS_TOTAL{instance_name=\"$fleet\"}[5m])",
           "legendFormat": "{{instance_id}} GPU{{gpu}}"
         }
       ],
@@ -444,7 +543,10 @@
         "defaults": {
           "custom": {
             "fillOpacity": 10
-          }
+          },
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1
         }
       },
       "options": {
@@ -457,7 +559,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Reliability violations",
+      "title": "Reliability throttling (share of time)",
+      "description": "Share of time that each GPU ran throttled because of its reliability limits, over 5 minutes. Source: the rate of DCGM_FI_DEV_GPU_RELIABILITY_THROTTLE_SECONDS_TOTAL, the seconds throttled.",
       "gridPos": {
         "h": 6,
         "w": 8,
@@ -467,7 +570,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(DCGM_FI_DEV_GPU_RELIABILITY_THROTTLE_SECONDS_TOTAL[5m]) * 1e6",
+          "expr": "rate(DCGM_FI_DEV_GPU_RELIABILITY_THROTTLE_SECONDS_TOTAL{instance_name=\"$fleet\"}[5m])",
           "legendFormat": "{{instance_id}} GPU{{gpu}}"
         }
       ],
@@ -475,7 +578,10 @@
         "defaults": {
           "custom": {
             "fillOpacity": 10
-          }
+          },
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1
         }
       },
       "options": {
@@ -501,6 +607,7 @@
     {
       "type": "timeseries",
       "title": "ECC single-bit errors (volatile, total)",
+      "description": "New single-bit ECC errors of each GPU per second, over 5 minutes. Source: the rate of DCGM_FI_DEV_ECC_SBE_VOL_TOTAL, which counts the errors since the driver was last loaded.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -510,7 +617,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(DCGM_FI_DEV_ECC_SBE_VOL_TOTAL[5m])",
+          "expr": "rate(DCGM_FI_DEV_ECC_SBE_VOL_TOTAL{instance_name=\"$fleet\"}[5m])",
           "legendFormat": "{{instance_id}} GPU{{gpu}}"
         }
       ],
@@ -518,7 +625,8 @@
         "defaults": {
           "custom": {
             "fillOpacity": 10
-          }
+          },
+          "unit": "cps"
         }
       },
       "options": {
@@ -532,6 +640,7 @@
     {
       "type": "timeseries",
       "title": "ECC double-bit errors (volatile, total)",
+      "description": "New double-bit ECC errors of each GPU per second, over 5 minutes. Source: the rate of DCGM_FI_DEV_ECC_DBE_VOL_TOTAL, which counts the errors since the driver was last loaded.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -541,7 +650,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(DCGM_FI_DEV_ECC_DBE_VOL_TOTAL[5m])",
+          "expr": "rate(DCGM_FI_DEV_ECC_DBE_VOL_TOTAL{instance_name=\"$fleet\"}[5m])",
           "legendFormat": "{{instance_id}} GPU{{gpu}}"
         }
       ],
@@ -549,7 +658,8 @@
         "defaults": {
           "custom": {
             "fillOpacity": 10
-          }
+          },
+          "unit": "cps"
         }
       },
       "options": {
@@ -563,6 +673,7 @@
     {
       "type": "table",
       "title": "Retired pages and remapped rows (current)",
+      "description": "For each GPU: the memory pages retired after single-bit and after double-bit errors, whether pages wait for retirement (1 is yes), the rows remapped after correctable and after uncorrectable errors, and whether a remapping failed (1 is yes). The latest values.",
       "gridPos": {
         "h": 10,
         "w": 24,
@@ -573,37 +684,37 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by(instance_id, gpu, modelName) (DCGM_FI_DEV_PAGE_RETIRED_SBE_TOTAL)",
+          "expr": "max by(instance_id, gpu, modelName) (DCGM_FI_DEV_PAGE_RETIRED_SBE_TOTAL{instance_name=\"$fleet\"})",
           "format": "table",
           "instant": true
         },
         {
           "refId": "B",
-          "expr": "max by(instance_id, gpu, modelName) (DCGM_FI_DEV_PAGE_RETIRED_DBE_TOTAL)",
+          "expr": "max by(instance_id, gpu, modelName) (DCGM_FI_DEV_PAGE_RETIRED_DBE_TOTAL{instance_name=\"$fleet\"})",
           "format": "table",
           "instant": true
         },
         {
           "refId": "C",
-          "expr": "max by(instance_id, gpu, modelName) (DCGM_FI_DEV_PAGE_RETIRED_PENDING)",
+          "expr": "max by(instance_id, gpu, modelName) (DCGM_FI_DEV_PAGE_RETIRED_PENDING{instance_name=\"$fleet\"})",
           "format": "table",
           "instant": true
         },
         {
           "refId": "D",
-          "expr": "max by(instance_id, gpu, modelName) (DCGM_FI_DEV_ROW_REMAP_CORRECTABLE_TOTAL)",
+          "expr": "max by(instance_id, gpu, modelName) (DCGM_FI_DEV_ROW_REMAP_CORRECTABLE_TOTAL{instance_name=\"$fleet\"})",
           "format": "table",
           "instant": true
         },
         {
           "refId": "E",
-          "expr": "max by(instance_id, gpu, modelName) (DCGM_FI_DEV_ROW_REMAP_UNCORRECTABLE_TOTAL)",
+          "expr": "max by(instance_id, gpu, modelName) (DCGM_FI_DEV_ROW_REMAP_UNCORRECTABLE_TOTAL{instance_name=\"$fleet\"})",
           "format": "table",
           "instant": true
         },
         {
           "refId": "F",
-          "expr": "max by(instance_id, gpu, modelName) (DCGM_FI_DEV_ROW_REMAP_FAILED)",
+          "expr": "max by(instance_id, gpu, modelName) (DCGM_FI_DEV_ROW_REMAP_FAILED{instance_name=\"$fleet\"})",
           "format": "table",
           "instant": true
         }
@@ -615,7 +726,8 @@
             "cellOptions": {
               "type": "auto"
             }
-          }
+          },
+          "unit": "none"
         },
         "overrides": [
           {
@@ -738,6 +850,7 @@
     {
       "type": "timeseries",
       "title": "NVLink CRC FLIT errors (rate)",
+      "description": "New NVLink flow-control CRC errors of each GPU per second, over 5 minutes. Source: the rate of DCGM_FI_DEV_NVLINK_CRC_FLIT_ERROR_TOTAL. A GPU without NVLink reports none.",
       "gridPos": {
         "h": 7,
         "w": 8,
@@ -747,7 +860,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(DCGM_FI_DEV_NVLINK_CRC_FLIT_ERROR_TOTAL[5m])",
+          "expr": "rate(DCGM_FI_DEV_NVLINK_CRC_FLIT_ERROR_TOTAL{instance_name=\"$fleet\"}[5m])",
           "legendFormat": "{{instance_id}} GPU{{gpu}}"
         }
       ],
@@ -755,7 +868,8 @@
         "defaults": {
           "custom": {
             "fillOpacity": 10
-          }
+          },
+          "unit": "cps"
         }
       },
       "options": {
@@ -769,6 +883,7 @@
     {
       "type": "timeseries",
       "title": "NVLink CRC DATA errors (rate)",
+      "description": "New NVLink data CRC errors of each GPU per second, over 5 minutes. Source: the rate of DCGM_FI_DEV_NVLINK_CRC_DATA_ERROR_TOTAL. A GPU without NVLink reports none.",
       "gridPos": {
         "h": 7,
         "w": 8,
@@ -778,7 +893,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(DCGM_FI_DEV_NVLINK_CRC_DATA_ERROR_TOTAL[5m])",
+          "expr": "rate(DCGM_FI_DEV_NVLINK_CRC_DATA_ERROR_TOTAL{instance_name=\"$fleet\"}[5m])",
           "legendFormat": "{{instance_id}} GPU{{gpu}}"
         }
       ],
@@ -786,7 +901,8 @@
         "defaults": {
           "custom": {
             "fillOpacity": 10
-          }
+          },
+          "unit": "cps"
         }
       },
       "options": {
@@ -800,6 +916,7 @@
     {
       "type": "timeseries",
       "title": "NVLink Recovery + Replay errors (rate)",
+      "description": "New NVLink recovery errors and retries of each GPU per second, over 5 minutes. Source: the rates of DCGM_FI_DEV_NVLINK_RECOVERY_ERROR_TOTAL and DCGM_FI_DEV_NVLINK_REPLAY_ERROR_TOTAL. A GPU without NVLink reports none.",
       "gridPos": {
         "h": 7,
         "w": 8,
@@ -809,12 +926,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(DCGM_FI_DEV_NVLINK_RECOVERY_ERROR_TOTAL[5m])",
+          "expr": "rate(DCGM_FI_DEV_NVLINK_RECOVERY_ERROR_TOTAL{instance_name=\"$fleet\"}[5m])",
           "legendFormat": "{{instance_id}} GPU{{gpu}} recovery"
         },
         {
           "refId": "B",
-          "expr": "rate(DCGM_FI_DEV_NVLINK_REPLAY_ERROR_TOTAL[5m])",
+          "expr": "rate(DCGM_FI_DEV_NVLINK_REPLAY_ERROR_TOTAL{instance_name=\"$fleet\"}[5m])",
           "legendFormat": "{{instance_id}} GPU{{gpu}} replay"
         }
       ],
@@ -822,7 +939,8 @@
         "defaults": {
           "custom": {
             "fillOpacity": 10
-          }
+          },
+          "unit": "cps"
         }
       },
       "options": {
@@ -836,6 +954,7 @@
     {
       "type": "timeseries",
       "title": "PCIe replay counter (retries/sec)",
+      "description": "PCIe retries of each GPU per second, over 5 minutes. Source: the rate of DCGM_FI_DEV_PCIE_REPLAY_TOTAL.",
       "gridPos": {
         "h": 6,
         "w": 24,
@@ -845,7 +964,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(DCGM_FI_DEV_PCIE_REPLAY_TOTAL[5m])",
+          "expr": "rate(DCGM_FI_DEV_PCIE_REPLAY_TOTAL{instance_name=\"$fleet\"}[5m])",
           "legendFormat": "{{instance_id}} GPU{{gpu}}"
         }
       ],
@@ -853,7 +972,8 @@
         "defaults": {
           "custom": {
             "fillOpacity": 10
-          }
+          },
+          "unit": "cps"
         }
       },
       "options": {

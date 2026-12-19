@@ -703,6 +703,7 @@
     {
       "type": "stat",
       "title": "Total GPUs",
+      "description": "GPUs of the cluster's compute nodes that send data. The GPUs of Amazon RES desktops are not counted here: RES Node List shows them, and GPU Health does with its Fleet set to RES.",
       "gridPos": {
         "h": 4,
         "w": 4,
@@ -712,7 +713,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "count(DCGM_FI_DEV_GPU_UTIL_RATIO) or vector(0)",
+          "expr": "count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name=\"Compute\"}) or vector(0)",
           "instant": true
         }
       ],
@@ -727,8 +728,7 @@
               }
             ]
           },
-          "custom": {},
-          "noValue": "0"
+          "custom": {}
         }
       },
       "options": {
@@ -747,6 +747,7 @@
     {
       "type": "stat",
       "title": "Avg GPU Util",
+      "description": "Average utilization of the GPUs of the cluster's compute nodes. Reads No GPUs while no compute node reports a GPU. The GPUs of Amazon RES desktops are not counted here: RES Node List shows them, and GPU Health does with its Fleet set to RES.",
       "gridPos": {
         "h": 4,
         "w": 4,
@@ -756,7 +757,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "avg(DCGM_FI_DEV_GPU_UTIL_RATIO) * 100 or vector(0)",
+          "expr": "avg(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name=\"Compute\"}) * 100",
           "instant": true
         }
       ],
@@ -780,7 +781,7 @@
             ]
           },
           "custom": {},
-          "noValue": "0"
+          "noValue": "No GPUs"
         }
       },
       "options": {

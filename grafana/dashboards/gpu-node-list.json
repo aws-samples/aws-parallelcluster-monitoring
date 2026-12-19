@@ -14,6 +14,7 @@
     {
       "type": "table",
       "title": "GPU Nodes",
+      "description": "One row for each GPU node of the cluster's compute fleet, with the averages over its GPUs. Click a row for the node's details. The desktops of Amazon RES are not listed here: RES Node List shows them.",
       "gridPos": {
         "h": 14,
         "w": 24,
@@ -24,25 +25,25 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "avg by(instance_id, instance_type, modelName, hostname) (DCGM_FI_DEV_GPU_UTIL_RATIO) * 100",
+          "expr": "avg by(instance_id, instance_type, modelName, hostname) (DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name=\"Compute\"}) * 100",
           "format": "table",
           "instant": true
         },
         {
           "refId": "B",
-          "expr": "avg by(instance_id) (DCGM_FI_DEV_GPU_TEMP_CELSIUS)",
+          "expr": "avg by(instance_id) (DCGM_FI_DEV_GPU_TEMP_CELSIUS{instance_name=\"Compute\"})",
           "format": "table",
           "instant": true
         },
         {
           "refId": "C",
-          "expr": "avg by(instance_id) (DCGM_FI_DEV_BOARD_POWER_WATTS)",
+          "expr": "avg by(instance_id) (DCGM_FI_DEV_BOARD_POWER_WATTS{instance_name=\"Compute\"})",
           "format": "table",
           "instant": true
         },
         {
           "refId": "D",
-          "expr": "avg by(instance_id) (DCGM_FI_DEV_FB_USED_BYTES / (DCGM_FI_DEV_FB_USED_BYTES + DCGM_FI_DEV_FB_FREE_BYTES) * 100)",
+          "expr": "avg by(instance_id) (DCGM_FI_DEV_FB_USED_BYTES{instance_name=\"Compute\"} / (DCGM_FI_DEV_FB_USED_BYTES{instance_name=\"Compute\"} + DCGM_FI_DEV_FB_FREE_BYTES{instance_name=\"Compute\"}) * 100)",
           "format": "table",
           "instant": true
         }
@@ -58,7 +59,7 @@
           "links": [
             {
               "title": "View GPU node details",
-              "url": "/grafana/d/hpcsyl6zhqk/?var-gpu_node=${__data.fields.hostname}",
+              "url": "/grafana/d/hpcsyl6zhqk/?var-gpu_node=${__data.fields.hostname}&var-instance_id=${__data.fields[\"Instance ID\"]}",
               "targetBlank": false
             }
           ]

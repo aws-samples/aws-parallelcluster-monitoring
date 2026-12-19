@@ -1,8 +1,8 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 #
-# Custom DCGM counters file. Bind-mounted into the dcgm-exporter
-# container (compose/compute.gpu.yml) and selected via -f.
+# Custom DCGM counters file. Its directory is bind-mounted into the
+# dcgm-exporter container (compose/compute.gpu.yml), and -f selects the file.
 #
 # Needs dcgm-exporter 4.9.0 or later: the rows use the DCGM 4.7 field
 # names, which older images don't know. Units changed with the names:
@@ -18,6 +18,9 @@
 #   - Retired-page counters
 #   - NVLink CRC, replay and recovery error counters
 #   - Profiling: SM activity / occupancy and per-pipe (FP64/32/16) activity
+#   - DCGM_EXP_XID_ERRORS_COUNT, the number of XID errors in dcgm-exporter's
+#     window (5 minutes by default). The dashboards count XID errors from
+#     it. DCGM_FI_DEV_XID_ERROR, the code of the last XID error, stays.
 #
 # Profiling metrics (DCGM_FI_PROF_*) require Volta+ GPUs (p3/g4dn and
 # later — all current AWS GPU instances qualify).
@@ -48,6 +51,7 @@ DCGM_FI_DEV_DEC_UTIL_RATIO,    gauge, Decoder utilization as a ratio (0-1).
 
 # ─── Errors and violations ─────────────────────────────────────────────
 DCGM_FI_DEV_XID_ERROR,                              gauge,   Value of the last XID error encountered.
+DCGM_EXP_XID_ERRORS_COUNT,                          gauge,   XID errors in dcgm-exporter's window (5 minutes by default).
 DCGM_FI_DEV_GPU_POWER_THROTTLE_SECONDS_TOTAL,       counter, Throttling duration due to power constraints (in s).
 DCGM_FI_DEV_GPU_THERMAL_THROTTLE_SECONDS_TOTAL,     counter, Throttling duration due to thermal constraints (in s).
 DCGM_FI_DEV_GPU_SYNC_BOOST_THROTTLE_SECONDS_TOTAL,  counter, Throttling duration due to sync-boost constraints (in s).
