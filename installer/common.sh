@@ -1227,18 +1227,21 @@ wait_for_slurm_snapshot() {
 
 # ---------------------------------------------------------------------------
 # Print the image of each container of a Compose project, one reference per
-# line, as the container was created with it (name:tag, or
+# line, exactly as the container was created with it (name:tag, or
 # name:tag@sha256:<digest>):
 #   stack_images <project>
 # Called before `compose up`, so that remove_replaced_images can tell
 # afterwards which images the run replaced. It asks `docker ps`, which
 # lists the project's containers by their label, whatever their state.
+# --no-trunc, because `docker ps` otherwise leaves the digest out of a
+# reference: every image that this release pins would then differ from the
+# reference in the compose file, and look replaced at every run.
 # Prints nothing when no container exists or Docker doesn't answer. Always
 # returns 0.
 # ---------------------------------------------------------------------------
 stack_images() {
     local images
-    images="$(docker ps -a --filter "label=com.docker.compose.project=$1" --format '{{.Image}}' 2>/dev/null)" \
+    images="$(docker ps -a --no-trunc --filter "label=com.docker.compose.project=$1" --format '{{.Image}}' 2>/dev/null)" \
         || images=""
     if [[ -n "${images}" ]]; then
         printf '%s\n' "${images}" | sort -u

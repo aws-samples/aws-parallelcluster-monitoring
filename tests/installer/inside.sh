@@ -504,7 +504,7 @@ PUSHGATEWAY_RM="docker compose -f ${TREE}/compose/head.yml -p monitoring-head rm
 stack_checks() {
     local up_nginx up_all reload removed listed f calls="${S}/docker-calls"
     up_nginx="$(first_line "docker compose -f ${TREE}/compose/head.yml -p monitoring-head up -d nginx" "${calls}")"
-    listed="$(first_line "docker ps -a --filter label=com.docker.compose.project=monitoring-head --format {{.Image}}" "${calls}")"
+    listed="$(first_line "docker ps -a --no-trunc --filter label=com.docker.compose.project=monitoring-head --format {{.Image}}" "${calls}")"
     check "[${node_type}] docker-calls: the images of the stack's containers are listed before the first 'up -d'" \
         test -n "${listed}" -a "${listed:-0}" -lt "${up_nginx:-0}"
     check_not "[${node_type}] docker-calls has no prune, 'rmi' or forced 'image rm'" \

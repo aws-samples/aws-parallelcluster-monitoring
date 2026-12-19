@@ -779,7 +779,7 @@ esac
 COMPUTE_YML = os.path.join(q.REPO, "compose", "compute.yml")
 COMPUTE_GPU_YML = os.path.join(q.REPO, "compose", "compute.gpu.yml")
 # How stack_images lists the images of a project's containers.
-PS = "docker ps -a --filter label=com.docker.compose.project=%s --format {{.Image}}"
+PS = "docker ps -a --no-trunc --filter label=com.docker.compose.project=%s --format {{.Image}}"
 PS_COMPUTE = PS % "monitoring-compute"
 
 
@@ -858,7 +858,10 @@ class ComposeUpComputeTest(CommonCase):
 
 # A Docker with images and containers:
 #   ps -a ...                 prints $STUB/old-images, the images of the
-#                             project's containers; fails without that file
+#                             project's containers; fails without that file.
+#                             As the Docker CLI does, it leaves the digest
+#                             out of every reference unless it gets
+#                             --no-trunc
 #   compose ... up ...        exits with the status in $STUB/compose-status
 #   compose ... config --images
 #                             prints $STUB/new-images; fails without it
@@ -871,7 +874,11 @@ DOCKER_IMAGES = r'''#!/bin/bash
 echo "docker $*" >> "${STUB}/docker.log"
 case "$1" in
     ps) [[ -e "${STUB}/old-images" ]] || exit 1
-        cat "${STUB}/old-images" ;;
+        if [[ " $* " == *" --no-trunc "* ]]; then
+            cat "${STUB}/old-images"
+        else
+            sed -E 's/@sha256:[0-9a-f]{64}$//' "${STUB}/old-images"
+        fi ;;
     compose)
         if [[ " $* " == *" config --images "* ]]; then
             [[ -e "${STUB}/new-images" ]] || exit 1
@@ -930,10 +937,25 @@ class ReplacedImagesTest(CommonCase):
         return result, self.box.calls("docker")
 
     def test_stack_images(self):
-        self.lines("old-images", ["b:2", "a:1@" + DIGEST_A, "b:2", "c:3"])
+        # The references in full: `docker ps` prints a:1 for a container
+        # created with a:1@sha256:..., unless it gets --no-trunc.
+        self.lines("old-images", ["b:2", "a:1@" + DIGEST_A, "b:2", "c:3", "d@" + DIGEST_B])
         result = self.bash('stack_images monitoring-head\n')
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "a:1@%s\nb:2\nc:3\n" % DIGEST_A, ""))
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, "a:1@%s\nb:2\nc:3\nd@%s\n" % (DIGEST_A, DIGEST_B), ""))
         self.assertEqual(self.box.calls("docker"), [PS % "monitoring-head"])
+
+    def test_a_run_that_changes_no_image_removes_nothing(self):
+        # Both functions, as install.sh calls them, on a node that already
+        # runs this release's images. Without the full references, every
+        # image would look replaced: at each run the installer would ask
+        # Docker to remove the images that it runs, and log each refusal.
+        self.lines("old-images", NEW_IMAGES)
+        self.lines("new-images", NEW_IMAGES)
+        result = self.bash('old="$(stack_images monitoring-head)"\n'
+                           'remove_replaced_images "$2" monitoring-head "${old}"\n', self.compose_file)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        self.assertEqual(self.box.calls("docker"), [PS % "monitoring-head", self.config])
 
     def test_stack_images_without_containers_or_without_docker(self):
         for label, old in (("no container", []), ("docker ps fails", None)):

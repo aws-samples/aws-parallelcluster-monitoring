@@ -55,7 +55,9 @@
 #                               --format {{.Image}}, as the installer lists
 #                               the images of its containers, it prints
 #                               /w/state/old-images when a scenario wrote
-#                               that file
+#                               that file: in full with --no-trunc, and
+#                               otherwise without the digests, as the real
+#                               CLI prints a container's image
 #   anything else               exit 0
 S=/w/state
 echo "docker $*" >> "${S}/docker-calls"
@@ -175,7 +177,11 @@ case "${1:-}" in
         fi ;;
     ps)
         if [[ " $* " == *" --format {{.Image}} "* && -f "${S}/old-images" ]]; then
-            cat "${S}/old-images"
+            if [[ " $* " == *" --no-trunc "* ]]; then
+                cat "${S}/old-images"
+            else
+                sed -E 's/@sha256:[0-9a-f]{64}$//' "${S}/old-images"
+            fi
         fi ;;
 esac
 exit 0
