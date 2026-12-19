@@ -222,6 +222,20 @@
 #                        again after 10 s (state/real-sleep: the sleep stub
 #                        really waits), and apt-get install waits by
 #                        itself. Needs the network.
+#   pcs-address          pcs-login, pcsla-login. Pre-baked runtime. The
+#                        address of the Slurm controller, which Prometheus
+#                        on a login node scrapes (installer/platform/pcs.sh).
+#                        A first boot on a cluster with IPv4 networking: one
+#                        call to the PCS API, and five targets
+#                        '10.0.0.10:6817'. Then, with state/slurmctld-address:
+#                        ipv6, a cluster with IPv6 networking, whose
+#                        privateIpAddress is empty: a second call, for the
+#                        ipv6Address, five targets '[2001:db8::10]:6817',
+#                        and a file that promtool accepts; empty and none,
+#                        an API that gives no address: the install fails
+#                        with the cluster and both answers, before any
+#                        package-manager or docker call. A run without the
+#                        switch then succeeds.
 #
 # --offline and the AMI bake marker. bake, offline-boot and baked-default
 # run the AMI build component
@@ -464,6 +478,9 @@ case "${SCENARIO}" in
         fake_runtime=0 ;;
     download-retry|pull-retry)
         [[ "${ROLE}" == pc-head || "${ROLE}" == pc-compute ]] || setup_error "${SCENARIO} needs pc-head or pc-compute"
+        fake_runtime=1 ;;
+    pcs-address)
+        [[ "${ROLE}" == pcs-login || "${ROLE}" == pcsla-login ]] || setup_error "pcs-address needs pcs-login or pcsla-login"
         fake_runtime=1 ;;
     bake|offline-boot|baked-default)
         [[ "${ROLE}" == pc-compute || "${ROLE}" == pc-gpu ]] || setup_error "${SCENARIO} needs pc-compute or pc-gpu"
@@ -2214,6 +2231,76 @@ HOLDER
     role_checks
     echo "# info: $(tr '\n' ';' < /w/apt-lock-holder.out) apt-get calls: $(wc -l < "${S}/pkg-calls")"
 }
+# ---------------------------------------------------------------------------
+# AWS PCS: the address of the Slurm controller
+# ---------------------------------------------------------------------------
+# slurm_targets [<host>]: the static targets of the rendered prometheus.yml
+# on slurmctld's port, 6817: those that name the host, or all of them.
+slurm_targets() {
+    if [[ $# -gt 0 ]]; then
+        count_text "- targets: ['$1:6817']" "${TREE}/prometheus/prometheus.yml"
+    else
+        grep -c -E "^ *- targets: \[.*:6817'\]" "${TREE}/prometheus/prometheus.yml" 2>/dev/null || true
+    fi
+}
+get_cluster_calls() { grep -c -E '^aws pcs get-cluster( |$)' "${S}/aws-calls" 2>/dev/null || true; }
+no_address_msg() { # no_address_msg <privateIpAddress> <ipv6Address>: what the API answered
+    echo "[monitoring-install][ERROR] The PCS API gave no address for the Slurm controller of cluster ${PCS_CLUSTER}: privateIpAddress is '$1' and ipv6Address is '$2'. Prometheus on this login node scrapes Slurm's metrics at that address. Check that the cluster is ACTIVE and that this node's role allows pcs:GetCluster"
+}
+scenario_pcs_address() {
+    local word answer
+    # A cluster with IPv4 networking.
+    post_install boot localtest
+    check_rc "[address] boot: post-install" "${rc}" /w/boot.out /w/boot.err
+    check "[address] boot: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    role_checks
+    check_eq "[address] boot: targets '10.0.0.10:6817' in prometheus.yml" "$(slurm_targets 10.0.0.10)" 5
+    check_eq "[address] boot: targets on port 6817 in all" "$(slurm_targets)" 5
+    check_eq "[address] boot: 'aws pcs get-cluster' calls (an IPv4 address takes one)" "$(get_cluster_calls)" 1
+    save_config address-ipv4
+
+    # A cluster with IPv6 networking: the API gives an empty
+    # privateIpAddress, and the address as ipv6Address.
+    echo ipv6 > "${S}/slurmctld-address"
+    : > "${S}/aws-calls"
+    post_install ipv6 localtest
+    check_rc "[address] ipv6: post-install" "${rc}" /w/ipv6.out /w/ipv6.err
+    check "[address] ipv6: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check_eq "[address] ipv6: targets '[2001:db8::10]:6817' in prometheus.yml" "$(slurm_targets '[2001:db8::10]')" 5
+    check_eq "[address] ipv6: targets on port 6817 in all" "$(slurm_targets)" 5
+    check_eq "[address] ipv6: 'aws pcs get-cluster' calls (privateIpAddress, then ipv6Address)" "$(get_cluster_calls)" 2
+    check_not "[address] ipv6: no __PLACEHOLDER__ left in prometheus.yml (the retention anchor comment aside)" \
+        placeholder_left "${TREE}/prometheus/prometheus.yml"
+    stack_checks
+    # run.sh runs promtool on it.
+    save_config address-ipv6
+
+    # The API gives no address: empty fields, or none, as before the cluster
+    # has its endpoints. The install fails before it changes the node.
+    for word in empty none; do
+        answer=""
+        [[ "${word}" == none ]] && answer=None
+        echo "${word}" > "${S}/slurmctld-address"
+        : > "${S}/pkg-calls"
+        : > "${S}/docker-calls"
+        : > "${S}/logger-calls"
+        post_install "${word}" localtest
+        expect_fatal "${word}" 1
+        check "[address] ${word}: install log has '$(no_address_msg "${answer}" "${answer}")'" \
+            has_line "$(no_address_msg "${answer}" "${answer}")" "/w/${word}-install.log"
+        check_not "[address] ${word}: install log doesn't end with '[monitoring-install] Done.'" ends_done "/w/${word}-install.log"
+        check "[address] ${word}: no dnf, yum or apt-get call" test ! -s "${S}/pkg-calls"
+        check "[address] ${word}: no docker call" test ! -s "${S}/docker-calls"
+    done
+
+    # The API answers again.
+    rm -f "${S}/slurmctld-address"
+    post_install recovered localtest
+    check_rc "[address] recovered: post-install" "${rc}" /w/recovered.out /w/recovered.err
+    check "[address] recovered: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check_eq "[address] recovered: targets '10.0.0.10:6817' in prometheus.yml" "$(slurm_targets 10.0.0.10)" 5
+    save_config address-recovered
+}
 # A node whose AMI has the container runtime: a first boot and a re-run,
 # both through the fast path, with no package-manager call.
 # What the installer installs in /usr/local/bin on a head or login node,
@@ -2299,6 +2386,7 @@ case "${SCENARIO}" in
     download-retry)         scenario_download_retry ;;
     pull-retry)             scenario_pull_retry ;;
     apt-lock)               scenario_apt_lock ;;
+    pcs-address)            scenario_pcs_address ;;
     bake)                   scenario_bake ;;
     offline-boot)           scenario_offline_boot ;;
     baked-default)          scenario_baked_default ;;

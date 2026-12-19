@@ -50,6 +50,15 @@ _save_pcs_identity() {
     mv -f "${tmp}" "${PCS_NODE_ENV_FILE}"
 }
 
+# _pcs_slurmctld_field <region> <cluster ID> <field>: print one field of the
+# cluster's SLURMCTLD endpoint, as the PCS API has it. Returns the AWS CLI's
+# exit status.
+_pcs_slurmctld_field() {
+    aws pcs get-cluster --region "$1" --cluster-identifier "$2" \
+        --query "cluster.endpoints[?type==\`SLURMCTLD\`].$3 | [0]" \
+        --output text 2>/dev/null
+}
+
 _load_pcs() {
     local token
     token=$(curl -sf -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' \
@@ -110,14 +119,26 @@ _load_pcs() {
     _save_pcs_identity "${cluster_id}" "${ng_id}" "${node_type}"
 
     # Slurmctld endpoint: needed by Prometheus to scrape native /metrics
-    # on PCS. Discovered via PCS API on the login node.
-    local slurmctld_ip=""
+    # on PCS. Discovered via PCS API on the login node: the endpoint's
+    # privateIpAddress, or, on a cluster with IPv6 networking, where that
+    # field is empty, its ipv6Address. The AWS CLI prints None for a field
+    # that isn't there, as before the cluster has its endpoints.
+    # PCS_SLURMCTLD_IP holds the host as a scrape target names it: an IPv4
+    # address as it is, an IPv6 address in brackets. Without an address the
+    # install stops here: the targets would be ':6817', which is this node.
+    local slurmctld_ip="" slurmctld_ipv4="" slurmctld_ipv6=""
     if [[ "${node_type}" == "login" ]]; then
-        # shellcheck disable=SC2016  # the backticks are a JMESPath literal
-        slurmctld_ip=$(aws pcs get-cluster --region "${region}" \
-            --cluster-identifier "${cluster_id}" \
-            --query 'cluster.endpoints[?type==`SLURMCTLD`].privateIpAddress | [0]' \
-            --output text 2>/dev/null) || die "Could not resolve slurmctld endpoint"
+        slurmctld_ipv4=$(_pcs_slurmctld_field "${region}" "${cluster_id}" privateIpAddress) \
+            || die "Could not resolve slurmctld endpoint"
+        if [[ "${slurmctld_ipv4}" =~ ^[0-9]{1,3}([.][0-9]{1,3}){3}$ ]]; then
+            slurmctld_ip="${slurmctld_ipv4}"
+        else
+            slurmctld_ipv6=$(_pcs_slurmctld_field "${region}" "${cluster_id}" ipv6Address) \
+                || die "Could not resolve slurmctld endpoint"
+            [[ "${slurmctld_ipv6}" =~ ^[0-9A-Fa-f:]{2,39}$ && "${slurmctld_ipv6}" == *:*:* ]] \
+                || die "The PCS API gave no address for the Slurm controller of cluster ${cluster_id}: privateIpAddress is '${slurmctld_ipv4:0:64}' and ipv6Address is '${slurmctld_ipv6:0:64}'. Prometheus on this login node scrapes Slurm's metrics at that address. Check that the cluster is ACTIVE and that this node's role allows pcs:GetCluster"
+            slurmctld_ip="[${slurmctld_ipv6}]"
+        fi
     fi
 
     # The platform user: the image's default user, ubuntu, rocky or

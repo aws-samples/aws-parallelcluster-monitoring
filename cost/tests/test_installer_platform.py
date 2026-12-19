@@ -29,6 +29,7 @@ EXPORTED = ("PLATFORM", "PLATFORM_NODE_TYPE", "PLATFORM_CLUSTER_NAME", "PLATFORM
 INSTANCE = "i-0123456789abcdef0"
 OTHER_INSTANCE = "i-0fedcba9876543210"
 SLURMCTLD = "10.0.0.10"
+SLURMCTLD_IPV6 = "2001:db8::10"
 
 # IMDSv2 from files. Records "<METHOD> <path>" in $STUB/curl.log.
 #   PUT /latest/api/token   the token in $STUB/imds/api/token, when the
@@ -71,12 +72,22 @@ else
     exit 22
 fi
 '''
-# The PCS API: prints $STUB/slurmctld, or fails as the AWS CLI does.
+# The PCS API: prints what the cluster has for the field that --query names,
+# $STUB/slurmctld for privateIpAddress and $STUB/slurmctld-ipv6 for
+# ipv6Address, or fails as the AWS CLI does when that file isn't there.
 AWS = r'''#!/bin/bash
 echo "aws $*" >> "${STUB}/aws.log"
-[[ -e "${STUB}/slurmctld" ]] || exit 255
-cat "${STUB}/slurmctld"
+answer="${STUB}/slurmctld"
+[[ "$*" == *.ipv6Address* ]] && answer="${STUB}/slurmctld-ipv6"
+[[ -e "${answer}" ]] || exit 255
+cat "${answer}"
 '''
+# The call that asks the PCS API for one field of the controller's endpoint.
+GET_CLUSTER = ("aws pcs get-cluster --region eu-west-1 --cluster-identifier pcs_env --query "
+               "cluster.endpoints[?type==`SLURMCTLD`].%s | [0] --output text")
+NO_ADDRESS = ("The PCS API gave no address for the Slurm controller of cluster pcs_env: privateIpAddress is '%s' "
+              "and ipv6Address is '%s'. Prometheus on this login node scrapes Slurm's metrics at that address. "
+              "Check that the cluster is ACTIVE and that this node's role allows pcs:GetCluster")
 # id <user>: 0 when $STUB/users lists the user.
 ID = '#!/bin/bash\ngrep -qxF -- "${1:-}" "${STUB}/users" 2>/dev/null\n'
 # Nothing but what a test sets: neither cfnconfig's variables nor an earlier
@@ -138,8 +149,18 @@ class PlatformCase(unittest.TestCase):
         self.box.write(self.saved, "INSTANCE_ID=%s\nPCS_CLUSTER_ID=%s\nPCS_COMPUTE_NODE_GROUP_ID=%s\n"
                                    "MONITORING_ROLE=%s\n" % (instance, cluster, group, role))
 
-    def slurmctld(self, address=SLURMCTLD):
+    def slurmctld(self, address=SLURMCTLD, ipv6=None):
+        """What the PCS API answers for the controller's privateIpAddress
+        and, with ipv6, for its ipv6Address."""
         self.box.write(os.path.join(self.box.state, "slurmctld"), address + "\n")
+        if ipv6 is not None:
+            self.box.write(os.path.join(self.box.state, "slurmctld-ipv6"), ipv6 + "\n")
+
+    def forget(self, *names):
+        """Remove what the stubs recorded, between two runs of one test."""
+        for name in names:
+            if os.path.exists(os.path.join(self.box.state, name)):
+                os.remove(os.path.join(self.box.state, name))
 
     def detect(self, **env):
         return self.box.run(["bash", "-c", DETECT, "_", self.box.tree], env=env)
@@ -381,18 +402,70 @@ class PcsRoleTest(PlatformCase):
 
 
 class SlurmctldTest(PlatformCase):
+    """The address of the Slurm controller, which Prometheus on a login node
+    scrapes: the endpoint's privateIpAddress, or its ipv6Address on a
+    cluster with IPv6 networking."""
+
+    def login(self):
+        self.forget("aws.log")
+        return self.detect(PCS_CLUSTER_ID="pcs_env", MONITORING_ROLE="login")
 
     def test_a_login_node_asks_the_pcs_api(self):
         self.slurmctld()
-        exported = self.detected(self.detect(PCS_CLUSTER_ID="pcs_env", MONITORING_ROLE="login"))
+        exported = self.detected(self.login())
         self.assertEqual(exported["PCS_SLURMCTLD_IP"], SLURMCTLD)
-        self.assertEqual(self.box.calls("aws"), [
-            "aws pcs get-cluster --region eu-west-1 --cluster-identifier pcs_env --query "
-            "cluster.endpoints[?type==`SLURMCTLD`].privateIpAddress | [0] --output text"])
+        # An IPv4 address is used as it is, after one call.
+        self.assertEqual(self.box.calls("aws"), [GET_CLUSTER % "privateIpAddress"])
+
+    def test_an_ipv6_address_goes_in_brackets(self):
+        # With IPv6 networking the API gives an empty privateIpAddress, and
+        # the address as ipv6Address. A target is written [address]:port.
+        for first in ("", "None"):
+            with self.subTest(privateIpAddress=first):
+                self.slurmctld(first, SLURMCTLD_IPV6)
+                exported = self.detected(self.login())
+                self.assertEqual(exported["PCS_SLURMCTLD_IP"], "[2001:db8::10]")
+                self.assertEqual(self.box.calls("aws"),
+                                 [GET_CLUSTER % "privateIpAddress", GET_CLUSTER % "ipv6Address"])
+
+    def test_ipv6_addresses(self):
+        for address in ("2001:db8:0:1:1234:5678:9abc:def0", "2001:DB8::A", "fd00:ec2::10",
+                        "2001:0db8:0000:0000:0000:0000:0000:0010"):
+            with self.subTest(address=address):
+                self.slurmctld("", address)
+                self.assertEqual(self.detected(self.login())["PCS_SLURMCTLD_IP"], "[%s]" % address)
+
+    def test_no_address_dies(self):
+        # Empty: the cluster has no such address. None: the AWS CLI's text
+        # for a field that isn't there, as before the cluster has endpoints.
+        for first, second in (("", ""), ("None", "None"), ("", "None"), ("None", "")):
+            with self.subTest(privateIpAddress=first, ipv6Address=second):
+                self.slurmctld(first, second)
+                self.assert_dies(self.login(), NO_ADDRESS % (first, second))
+
+    def test_an_answer_that_is_not_an_address_dies(self):
+        long_answer = "a" * 100
+        cases = (("10.0.0", ""), ("10.0.0.10.1", ""), ("10.0.0.10:6817", ""), ("", "10.0.0.10"),
+                 ("", "2001:db8::10/64"), ("", "fe80::1%eth0"), ("", "[2001:db8::10]"), ("", "abcd"), ("", ":"),
+                 ("", "2001:db8::10 2001:db8::11"), ("", "2001:db8::10|x"),
+                 ("", "2001:0db8:0000:0000:0000:0000:0000:0010:1"))
+        for first, second in cases:
+            with self.subTest(privateIpAddress=first, ipv6Address=second):
+                self.slurmctld(first, second)
+                self.assert_dies(self.login(), NO_ADDRESS % (first, second))
+        # The message holds 64 characters of an answer at most.
+        self.slurmctld(long_answer, long_answer)
+        self.assert_dies(self.login(), NO_ADDRESS % ("a" * 64, "a" * 64))
 
     def test_a_failing_call_dies(self):
-        result = self.detect(PCS_CLUSTER_ID="pcs_env", MONITORING_ROLE="login")
+        result = self.login()
         self.assert_dies(result, "Could not resolve slurmctld endpoint")
+        self.assertEqual(self.box.calls("aws"), [GET_CLUSTER % "privateIpAddress"])
+
+    def test_a_failing_second_call_dies(self):
+        self.slurmctld("")
+        self.assert_dies(self.login(), "Could not resolve slurmctld endpoint")
+        self.assertEqual(self.box.calls("aws"), [GET_CLUSTER % "privateIpAddress", GET_CLUSTER % "ipv6Address"])
 
     def test_a_compute_node_makes_no_aws_call(self):
         exported = self.detected(self.detect(PCS_CLUSTER_ID="pcs_env"))

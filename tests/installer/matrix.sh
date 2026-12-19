@@ -48,9 +48,11 @@ al2023     pc-head       download-retry pull-retry
 al2023     pc-compute    prebaked latest-redirect latest-unresolvable fail-late fail-early download-retry pull-retry
 al2023     pc-compute    offline-no-marker offline-latest offline-mismatch offline-runtime-down offline-continue
 al2023     pc-gpu        offline-gpu-no-toolkit
-al2023     pcs-login     prebaked res-twice retention pushgateway fail-late credentials
+al2023     pcs-login     prebaked res-twice retention fail-late credentials
+al2023     pcs-login     pcs-address
 al2023     pcs-compute   prebaked fail-late fail-early
 al2023     pcsla-login   prebaked latest-redirect res-twice retention fail-late
+al2023     pcsla-login   pcs-address
 al2023     pcsla-compute prebaked latest-unresolvable fail-late fail-early
 al2023     res-desktop   prebaked fail-late fail-early
 al2        pc-head       prebaked retention
