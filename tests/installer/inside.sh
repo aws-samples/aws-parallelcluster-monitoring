@@ -149,6 +149,22 @@
 #                        slurm_openmetrics jobs, and the exporter's unit and
 #                        binary are removed); and the exporter again once it
 #                        no longer does.
+#   download-retry       pc-head, pc-compute (on al2 it runs under bash 4.2).
+#                        Pre-baked runtime. Downloads that fail (download in
+#                        post-install.sh and installer/common.sh). With
+#                        state/flaky-downloads at 1 and then at 3, each
+#                        download from GitHub, the tag's tarball and on
+#                        pc-head the Slurm exporter, is requested again
+#                        after 5 s, and after 5, 15 and 30 s, and the
+#                        install succeeds. With state/downloads-down: four
+#                        requests for the tag's tarball, then the error with
+#                        the address, the attempts and curl's message, no
+#                        request for a branch, and the installed tree as it
+#                        was; with --compute-failure=continue the failure is
+#                        kept on pc-compute (component download) and fatal on
+#                        pc-head. On pc-head, also with only the Slurm
+#                        exporter down: the installer fails with that error.
+#                        A run without the switch then succeeds.
 #
 # --offline and the AMI bake marker. bake, offline-boot and baked-default
 # run the AMI build component
@@ -357,6 +373,9 @@ case "${SCENARIO}" in
         fake_runtime=1 ;;
     retention)
         [[ "${monitoring_node}" == 1 ]] || setup_error "retention needs a head or login role"
+        fake_runtime=1 ;;
+    download-retry)
+        [[ "${ROLE}" == pc-head || "${ROLE}" == pc-compute ]] || setup_error "download-retry needs pc-head or pc-compute"
         fake_runtime=1 ;;
     bake|offline-boot|baked-default)
         [[ "${ROLE}" == pc-compute || "${ROLE}" == pc-gpu ]] || setup_error "${SCENARIO} needs pc-compute or pc-gpu"
@@ -1567,6 +1586,120 @@ scenario_slurm_metrics() {
     check_rc "[slurm] back: post-install" "${rc}" /w/back.out /w/back.err
     slurm_source back exporter
 }
+# ---------------------------------------------------------------------------
+# Downloads that fail first, or keep failing
+# ---------------------------------------------------------------------------
+TAG_TARBALL="https://github.com/${SLUG}/archive/refs/tags/localtest.tar.gz"
+# What the curl stub prints for a request that gets no answer.
+NO_ROUTE="curl: (7) Failed to connect to github.com port 443 after 0 ms: Couldn't connect to server (stub)"
+# requests <address> <exit status>: the requests for an address that ended
+# with that exit status, in curl-calls.
+requests() { count_text "curl GET $1 rc=$2" "${S}/curl-calls"; }
+# retry_lines <label> <address> <file> <failures>: the file has one line per
+# failed request that another one followed, with the attempt and the wait,
+# and no line for a later attempt.
+retry_lines() {
+    local l="$1" url="$2" file="$3" n="$4" attempt=1 wait line
+    for wait in 5 15 30; do
+        attempt=$((attempt + 1))
+        line="WARN: could not download ${url} (${NO_ROUTE}): attempt ${attempt} of 4 in ${wait} s"
+        if [[ "${attempt}" -le $((n + 1)) ]]; then
+            check "[download] ${l}: ${url##*/}: '... attempt ${attempt} of 4 in ${wait} s'" has_line "${line}" "${file}"
+        else
+            check_not "[download] ${l}: ${url##*/}: no line for attempt ${attempt}" has_line "${line}" "${file}"
+        fi
+    done
+}
+# retried <label> <address> <file> <failures>: the download failed that many
+# times, and the request after them got the file.
+retried() {
+    check_eq "[download] $1: ${2##*/}: requests that failed" "$(requests "$2" 7)" "$4"
+    check_eq "[download] $1: ${2##*/}: requests that succeeded" "$(requests "$2" 0)" 1
+    retry_lines "$@"
+}
+# gave_up <label> <address> <file>: four requests, then the error.
+gave_up() {
+    check_eq "[download] $1: ${2##*/}: requests that failed" "$(requests "$2" 7)" 4
+    check_eq "[download] $1: ${2##*/}: requests that succeeded" "$(requests "$2" 0)" 0
+    retry_lines "$1" "$2" "$3" 3
+    check "[download] $1: ${2##*/}: 'ERROR: could not download … after 4 attempts: ${NO_ROUTE}'" \
+        has_line "ERROR: could not download $2 after 4 attempts: ${NO_ROUTE}" "$3"
+}
+scenario_download_retry() {
+    local n exporter tree_before
+    exporter="$(cat "${S}/slurm-exporter-url")"
+    # The network drops once for each download, then three times.
+    for n in 1 3; do
+        echo "${n}" > "${S}/flaky-downloads"
+        : > "${S}/curl-calls"
+        : > "${S}/sleep-calls"
+        post_install "flaky${n}" localtest
+        check_rc "[download] flaky${n}: post-install" "${rc}" "/w/flaky${n}.out" "/w/flaky${n}.err"
+        check "[download] flaky${n}: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+        retried "flaky${n}" "${TAG_TARBALL}" "/w/flaky${n}.err" "${n}"
+        check_not "[download] flaky${n}: no refs/heads/ request" grep -q -F '/archive/refs/heads/' "${S}/curl-calls"
+        if [[ "${ROLE}" == pc-head ]]; then
+            retried "flaky${n}" "${exporter}" "${LOG}" "${n}"
+        else
+            # A compute node waits for nothing else.
+            check_eq "[download] flaky${n}: sleeps" "$(tr '\n' ' ' < "${S}/sleep-calls")" \
+                "$([[ "${n}" == 1 ]] && echo 'sleep 5 ' || echo 'sleep 5 sleep 15 sleep 30 ')"
+        fi
+    done
+    role_checks
+    rm -f "${S}/flaky-downloads"
+
+    # GitHub can't be reached: the install fails after four attempts, and
+    # doesn't take the tag for a branch.
+    touch "${S}/downloads-down"
+    tree_before="$(tree_digest "${TREE}")"
+    : > "${S}/curl-calls"
+    : > "${S}/sleep-calls"
+    : > "${S}/logger-calls"
+    post_install down localtest
+    expect_fatal down 0
+    gave_up down "${TAG_TARBALL}" /w/down.err
+    check_eq "[download] down: sleeps between the attempts" "$(tr '\n' ' ' < "${S}/sleep-calls")" "sleep 5 sleep 15 sleep 30 "
+    check_not "[download] down: no refs/heads/ request" grep -q -F '/archive/refs/heads/' "${S}/curl-calls"
+    check "[download] down: stderr has 'ERROR: could not fetch localtest from ${SLUG}'" \
+        has_line "ERROR: could not fetch localtest from ${SLUG}" /w/down.err
+    check_eq "[download] down: ${TREE} unchanged (paths, modes, owners, mtimes, contents)" "$(tree_digest "${TREE}")" "${tree_before}"
+    check "[download] down: no install log" test ! -e "${LOG}"
+    : > "${S}/curl-calls"
+    : > "${S}/logger-calls"
+    post_install down-continue localtest --compute-failure=continue
+    if [[ "${ROLE}" == pc-compute ]]; then
+        expect_kept down-continue 0 download
+    else
+        expect_fatal down-continue 0 "${node_type}"
+    fi
+    gave_up down-continue "${TAG_TARBALL}" /w/down-continue.err
+
+    if [[ "${ROLE}" == pc-head ]]; then
+        # Only the Slurm exporter can't be downloaded: the installer runs,
+        # and fails there.
+        echo prometheus-slurm-exporter > "${S}/downloads-down"
+        : > "${S}/curl-calls"
+        : > "${S}/logger-calls"
+        post_install exporter-down localtest
+        expect_fatal exporter-down 1
+        gave_up exporter-down "${exporter}" /w/exporter-down-install.log
+        check "[download] exporter-down: install log has '[monitoring-install][ERROR] Could not download the Slurm exporter from …: ${NO_ROUTE}'" \
+            has_line "[monitoring-install][ERROR] Could not download the Slurm exporter from ${exporter}: ${NO_ROUTE}" \
+            /w/exporter-down-install.log
+        check_eq "[download] exporter-down: temporary directories left in /tmp" "$(workdirs_left)" 0
+    fi
+
+    # GitHub answers again.
+    rm -f "${S}/downloads-down"
+    post_install recovered localtest --compute-failure=continue
+    if [[ "${ROLE}" == pc-compute ]]; then
+        record_cleared recovered "${rc}" /w/recovered.out /w/recovered.err
+    else
+        check_rc "[download] recovered: post-install" "${rc}" /w/recovered.out /w/recovered.err
+        check "[download] recovered: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    fi
+}
 # A node whose AMI has the container runtime: a first boot and a re-run,
 # both through the fast path, with no package-manager call.
 scenario_prebaked() {
@@ -1600,6 +1733,7 @@ case "${SCENARIO}" in
     fail-dcgm)              scenario_fail_dcgm ;;
     opts)                   scenario_opts ;;
     retention)              scenario_retention ;;
+    download-retry)         scenario_download_retry ;;
     bake)                   scenario_bake ;;
     offline-boot)           scenario_offline_boot ;;
     baked-default)          scenario_baked_default ;;

@@ -18,10 +18,20 @@ dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce
 # If rpm --import also fails (same GPGME issue), fall back to disabling
 # gpgcheck on the Docker repo — acceptable because we fetch the repo
 # definition itself over HTTPS from docker.com.
-if ! rpm --import https://download.docker.com/linux/centos/gpg 2>/dev/null; then
+# The key is downloaded first, with the retries of download (common.sh),
+# into a directory that only root can write, and rpm imports the file: a
+# key that can't be downloaded fails the install, and is not taken for the
+# GPGME failure.
+docker_key_dir="$(mktemp -d)"
+if ! download https://download.docker.com/linux/centos/gpg "${docker_key_dir}/docker.gpg"; then
+    rm -rf "${docker_key_dir}"
+    die "Could not download Docker's GPG key from https://download.docker.com/linux/centos/gpg: ${DOWNLOAD_ERROR}"
+fi
+if ! rpm --import "${docker_key_dir}/docker.gpg" 2>/dev/null; then
     log "WARN: rpm --import failed (GPGME issue); disabling gpgcheck for docker-ce repo"
     sed -i 's/^gpgcheck=1/gpgcheck=0/' /etc/yum.repos.d/docker-ce.repo
 fi
+rm -rf "${docker_key_dir}"
 
 dnf -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
                jq bc curl tar

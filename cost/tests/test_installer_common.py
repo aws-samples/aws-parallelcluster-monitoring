@@ -9,6 +9,7 @@
   release_web_ports_from_apache2, release_prometheus_port_from_cockpit
                                 the services that the installer disables
   install_slurm_exporter        the checksum of the download that root runs
+  download                      a download that fails first, or keeps failing
   xtrace_suspend, xtrace_restore
                                 what keeps secrets out of the install trace
 
@@ -39,6 +40,15 @@ def pinned(name):
     if m is None:
         raise AssertionError("installer/common.sh has no readonly %s" % name)
     return m.group(1)
+
+
+def function_text(rel, name):
+    """The definition of a shell function in a file of the repository: from
+    its "name() {" line to the "}" line that closes it."""
+    m = re.search(r"^%s\(\) \{\n.*?^\}\n" % re.escape(name), q.read(os.path.join(q.REPO, rel)), re.M | re.S)
+    if m is None:
+        raise AssertionError("%s has no function %s" % (rel, name))
+    return m.group(0)
 
 
 class CommonCase(unittest.TestCase):
@@ -749,10 +759,267 @@ class SlurmExporterChecksumTest(CommonCase):
                 self.assertEqual(self.box.calls("systemctl"), [])
                 self.assertEqual(os.listdir(self.box.tmp), [])
 
+    def test_a_download_that_keeps_failing_dies_with_the_address_and_the_error(self):
+        url = ("https://github.com/%s/releases/download/v%s/prometheus-slurm-exporter_linux_amd64.tar.gz"
+               % (pinned("SLURM_EXPORTER_REPO"), pinned("SLURM_EXPORTER_VERSION")))
+        self.box.stub("curl", CURL_SERVER)
+        self.box.record("sleep")
+        self.state("failing", "9 7 000\n")
+        result = self.bash('MONITORING_HOME="$1"\ninstall_slurm_exporter\n', tree=self.box.tree)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr.split("\n")[-3:], [
+            "ERROR: could not download %s after 4 attempts: %s" % (url, NO_ANSWER % 7),
+            "[monitoring-install][ERROR] Could not download the Slurm exporter from %s: %s" % (url, NO_ANSWER % 7),
+            ""])
+        self.assertEqual(self.box.calls("curl"), [url + " rc=7"] * 4)
+        # Nothing is installed or started, and the temp directory is gone.
+        self.assertEqual(os.listdir(self.box.path("/usr/bin")), [])
+        self.assertEqual(self.box.calls("systemctl"), [])
+        self.assertEqual(os.listdir(self.box.tmp), [])
+
     def test_the_pinned_checksums_are_sha256(self):
         for arch in ("AMD64", "ARM64"):
             self.assertRegex(pinned("SLURM_EXPORTER_SHA256_" + arch), r"^[0-9a-f]{64}$")
         self.assertNotEqual(pinned("SLURM_EXPORTER_SHA256_AMD64"), pinned("SLURM_EXPORTER_SHA256_ARM64"))
+
+
+# A server, for download. Records "<url> rc=<exit status>" in $STUB/curl.log
+# and its arguments in $STUB/curl-args.log. The first N requests fail, when
+# $STUB/failing holds "<N> <exit status> <HTTP status>": with that exit
+# status, curl's message on stderr and, with $STUB/partial, a part of the
+# body in the -o file, as when a transfer breaks off. Then the -o file gets
+# $STUB/download. -w prints its format with %{http_code} expanded.
+CURL_SERVER = r'''#!/bin/bash
+echo "curl $*" >> "${STUB}/curl-args.log"
+out="" url="" wfmt=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        -w) wfmt="$2"; shift 2 ;;
+        --max-time|--connect-timeout) shift 2 ;;
+        http*) url="$1"; shift ;;
+        *) shift ;;
+    esac
+done
+finish() { # finish <exit status> <HTTP status>
+    printf '%s' "${wfmt//%\{http_code\}/$2}"
+    echo "${url} rc=$1" >> "${STUB}/curl.log"
+    exit "$1"
+}
+n=0 status=7 code=000
+if [[ -e "${STUB}/failing" ]]; then read -r n status code < "${STUB}/failing"; fi
+if [[ "$(grep -c . "${STUB}/curl.log" 2>/dev/null)" -lt "${n}" ]]; then
+    if [[ "${status}" == 22 ]]; then
+        echo "curl: (22) The requested URL returned error: ${code}" >&2
+    else
+        echo "curl: (${status}) no answer from the server (stub)" >&2
+    fi
+    if [[ -e "${STUB}/partial" ]]; then printf 'half of the fi' > "${out}"; fi
+    finish "${status}" "${code}"
+fi
+cat "${STUB}/download" > "${out}"
+finish 0 200
+'''
+NO_ANSWER = "curl: (%d) no answer from the server (stub)"
+HTTP_ERROR = "curl: (22) The requested URL returned error: %d"
+# The files that hold a copy of download: post-install.sh and the AMI build
+# component run before the tree, and with it installer/common.sh, exists.
+DOWNLOAD_COPIES = ("installer/common.sh", "post-install.sh", "parallelcluster-setup/build-custom-ami-component.sh")
+
+
+def retry_line(url, error, attempt, wait):
+    """What download prints before it waits and tries again."""
+    return "WARN: could not download %s (%s): attempt %d of 4 in %d s\n" % (url, error, attempt, wait)
+
+
+class DownloadFileTest(CommonCase):
+    """download <url> <file>, with stubs of curl and sleep."""
+
+    URL = "https://example.com/files/tool.tar.gz"
+
+    def setUp(self):
+        super().setUp()
+        self.box.stub("curl", CURL_SERVER)
+        self.box.record("sleep")
+        self.state("download", "the file\n")
+        self.folder = os.path.join(self.box.dir, "downloads")
+        os.mkdir(self.folder)
+        self.file = os.path.join(self.folder, "tool.tar.gz")
+
+    def download(self, failures=0, status=7, code="000"):
+        """The first requests fail with curl's exit status and, for 22, the
+        HTTP status. Returns (exit status, DOWNLOAD_ERROR, stderr)."""
+        self.forget("curl.log", "curl-args.log", "sleep.log", "failing")
+        if failures:
+            self.state("failing", "%d %d %s\n" % (failures, status, code))
+        result = self.bash('status=0\ndownload "$2" "$3" || status=$?\n'
+                           'echo "status=${status} error=${DOWNLOAD_ERROR:-}"\n', self.URL, self.file)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        m = re.match(r"^status=(\d+) error=(.*)\n$", result.stdout)
+        self.assertIsNotNone(m, result.stdout)
+        return int(m.group(1)), m.group(2), result.stderr
+
+    def requests(self):
+        return self.box.calls("curl")
+
+    def test_the_file_is_downloaded(self):
+        self.assertEqual(self.download(), (0, "", ""))
+        self.assertEqual(q.read(self.file), "the file\n")
+        # No partial file is left next to it.
+        self.assertEqual(os.listdir(self.folder), ["tool.tar.gz"])
+        self.assertEqual(self.requests(), [self.URL + " rc=0"])
+        self.assertEqual(self.box.calls("sleep"), [])
+
+    def test_each_attempt_has_a_time_limit(self):
+        # 15 s to connect and 300 s in all: a server that accepts the
+        # connection and then says nothing must not hold the install.
+        self.download()
+        self.assertEqual(self.box.calls("curl-args"), [
+            "curl -fsSL --connect-timeout 15 --max-time 300 -o %s.part -w http_code=%%{http_code} %s"
+            % (self.file, self.URL)])
+
+    def test_a_failure_then_the_file(self):
+        status, _, stderr = self.download(1)
+        self.assertEqual((status, stderr), (0, retry_line(self.URL, NO_ANSWER % 7, 2, 5)))
+        self.assertEqual(q.read(self.file), "the file\n")
+        self.assertEqual(os.listdir(self.folder), ["tool.tar.gz"])
+        self.assertEqual(self.requests(), [self.URL + " rc=7", self.URL + " rc=0"])
+        self.assertEqual(self.box.calls("sleep"), ["sleep 5"])
+
+    def test_what_is_tried_again(self):
+        # No answer, a timeout, a connection that breaks off, and the HTTP
+        # statuses that a later request can change.
+        cases = [(status, "000", NO_ANSWER % status) for status in (6, 7, 18, 28, 35, 52, 56)]
+        cases += [(22, str(code), HTTP_ERROR % code) for code in (408, 429, 500, 502, 503, 504)]
+        for status, code, error in cases:
+            with self.subTest(status=status, code=code):
+                self.assertEqual(self.download(1, status, code), (0, error, retry_line(self.URL, error, 2, 5)))
+                self.assertEqual(self.requests(), ["%s rc=%d" % (self.URL, status), self.URL + " rc=0"])
+
+    def test_the_waits_are_5_15_and_30_seconds(self):
+        status, _, stderr = self.download(3)
+        self.assertEqual(status, 0)
+        self.assertEqual(stderr, "".join(retry_line(self.URL, NO_ANSWER % 7, attempt, wait)
+                                         for attempt, wait in ((2, 5), (3, 15), (4, 30))))
+        self.assertEqual(self.requests(), [self.URL + " rc=7"] * 3 + [self.URL + " rc=0"])
+        self.assertEqual(self.box.calls("sleep"), ["sleep 5", "sleep 15", "sleep 30"])
+
+    def test_an_address_that_the_server_refuses_returns_2_at_once(self):
+        # Asked once, without a wait or a message: the caller says what it
+        # means, and a ref that is a branch costs one request for the tag.
+        for code in (400, 401, 403, 404, 410):
+            with self.subTest(code=code):
+                self.assertEqual(self.download(9, 22, str(code)), (2, HTTP_ERROR % code, ""))
+                self.assertEqual(self.requests(), [self.URL + " rc=22"])
+                self.assertEqual(self.box.calls("sleep"), [])
+                self.assertEqual(os.listdir(self.folder), [])
+
+    def test_four_failures_return_1_with_the_error(self):
+        for failures, status, code, error in ((4, 7, "000", NO_ANSWER % 7), (9, 28, "000", NO_ANSWER % 28),
+                                              (9, 22, "503", HTTP_ERROR % 503)):
+            with self.subTest(status=status, code=code):
+                self.assertEqual(self.download(failures, status, code), (1, error, "".join(
+                    [retry_line(self.URL, error, attempt, wait) for attempt, wait in ((2, 5), (3, 15), (4, 30))]
+                    + ["ERROR: could not download %s after 4 attempts: %s\n" % (self.URL, error)])))
+                self.assertEqual(self.requests(), ["%s rc=%d" % (self.URL, status)] * 4)
+                self.assertEqual(self.box.calls("sleep"), ["sleep 5", "sleep 15", "sleep 30"])
+                self.assertEqual(os.listdir(self.folder), [])
+
+    def test_a_download_that_fails_keeps_the_file_of_an_earlier_one(self):
+        # Each attempt leaves a part of the body: it never replaces the
+        # file, and it is removed.
+        self.state("partial", "")
+        self.box.write(self.file, "an earlier download\n")
+        for failures, status, code, want in ((9, 7, "000", 1), (9, 22, "404", 2)):
+            with self.subTest(status=status, code=code):
+                self.assertEqual(self.download(failures, status, code)[0], want)
+                self.assertEqual(q.read(self.file), "an earlier download\n")
+                self.assertEqual(os.listdir(self.folder), ["tool.tar.gz"])
+
+    def test_a_download_replaces_the_file_of_an_earlier_one(self):
+        self.box.write(self.file, "an earlier download\n")
+        self.assertEqual(self.download(1)[0], 0)
+        self.assertEqual(q.read(self.file), "the file\n")
+        self.assertEqual(os.listdir(self.folder), ["tool.tar.gz"])
+
+    def test_a_file_that_cannot_be_written_is_an_error(self):
+        # curl got the body, but the file can't take its place.
+        os.mkdir(self.file)
+        self.box.write(os.path.join(self.file, "in the way"), "")
+        status, error, stderr = self.download()
+        self.assertEqual(status, 1)
+        self.assertIn("mv: ", error)
+        self.assertTrue(stderr.endswith("ERROR: could not download %s after 4 attempts: %s\n" % (self.URL, error)))
+        self.assertEqual(sorted(os.listdir(self.folder)), ["tool.tar.gz"])
+
+    def test_the_three_copies_are_the_same(self):
+        # post-install.sh and the AMI build component can't source
+        # installer/common.sh: they download the tree that holds it.
+        text = function_text(DOWNLOAD_COPIES[0], "download")
+        self.assertIn("curl -fsSL --connect-timeout 15 --max-time 300 ", text)
+        for rel in DOWNLOAD_COPIES[1:]:
+            with self.subTest(file=rel):
+                self.assertEqual(function_text(rel, "download"), text)
+
+
+# docker compose version --short prints $STUB/compose-version, or fails
+# without that file.
+DOCKER_COMPOSE_VERSION = r'''#!/bin/bash
+[[ "$*" == "compose version --short" && -e "${STUB}/compose-version" ]] || exit 1
+cat "${STUB}/compose-version"
+'''
+
+
+class ComposePluginTest(CommonCase):
+    """install_compose_plugin_binary, where the operating system has no
+    package for the Docker Compose plugin."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.relocate(["installer/common.sh"], ["/usr/libexec"])
+        self.box.stub("curl", CURL_SERVER)
+        self.box.stub("docker", DOCKER_COMPOSE_VERSION)
+        self.box.stub("uname", "#!/bin/bash\necho x86_64\n")
+        self.box.record("sleep")
+        self.state("download", "#!/bin/sh\necho the pinned plugin\n")
+        self.version = pinned("COMPOSE_PLUGIN_VERSION")
+        self.plugin = self.box.path("/usr/libexec/docker/cli-plugins/docker-compose")
+        self.url = "https://github.com/docker/compose/releases/download/%s/docker-compose-linux-x86_64" % self.version
+
+    def install(self):
+        return self.bash("install_compose_plugin_binary\n", tree=self.box.tree)
+
+    def test_it_is_downloaded_and_made_executable(self):
+        result = self.install()
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(q.read(self.plugin), "#!/bin/sh\necho the pinned plugin\n")
+        self.assertTrue(os.access(self.plugin, os.X_OK))
+        self.assertEqual(os.listdir(os.path.dirname(self.plugin)), ["docker-compose"])
+        self.assertEqual(self.box.calls("curl"), [self.url + " rc=0"])
+
+    def test_the_pinned_version_is_not_downloaded_again(self):
+        self.box.write(self.plugin, "the plugin of the AMI\n", 0o755)
+        self.state("compose-version", self.version.lstrip("v") + "\n")
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.box.calls("curl"), [])
+        self.assertEqual(q.read(self.plugin), "the plugin of the AMI\n")
+
+    def test_a_download_that_keeps_failing_dies_and_keeps_the_plugin_of_another_version(self):
+        self.box.write(self.plugin, "an older plugin\n", 0o755)
+        self.state("compose-version", "2.0.0\n")
+        self.state("failing", "9 7 000\n")
+        self.state("partial", "")
+        result = self.install()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr.split("\n")[-3:], [
+            "ERROR: could not download %s after 4 attempts: %s" % (self.url, NO_ANSWER % 7),
+            "[monitoring-install][ERROR] Could not download the Docker Compose plugin %s from %s: %s"
+            % (self.version, self.url, NO_ANSWER % 7), ""])
+        self.assertEqual(self.box.calls("curl"), [self.url + " rc=7"] * 4)
+        # Not a truncated binary in the plugin's place.
+        self.assertEqual(q.read(self.plugin), "an older plugin\n")
+        self.assertEqual(os.listdir(os.path.dirname(self.plugin)), ["docker-compose"])
 
 
 TRACED = r'''

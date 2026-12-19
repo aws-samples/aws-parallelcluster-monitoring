@@ -13,6 +13,15 @@
 #                          exits 7, as on a host without a route out. Checked
 #                          before every answer below.
 #   latest-down            https://github.com/*/releases/latest exits 7
+#   flaky-downloads        holds a number N: the first N requests for each
+#                          download from GitHub exit 7, as when the network
+#                          drops, and the request after them gets its
+#                          answer. The downloads are the tag and branch
+#                          tarballs and the release files (the Compose
+#                          binary, the Slurm exporter), not releases/latest.
+#                          The requests are counted in curl-calls.
+#   downloads-down         every download from GitHub exits 7. When the file
+#                          holds a word, only the addresses that contain it.
 #   native-metrics         slurmctld serves its own metrics on port 6820
 #   rotated-credentials    IMDS gives the role's second key
 #   imds-credentials-down  IMDS doesn't answer for the role's credentials
@@ -122,6 +131,19 @@ real_curl() { /usr/bin/curl "${orig[@]}"; exit $?; }
 case "${url}" in
     http://127.0.0.1[:/]*|https://127.0.0.1[:/]*|http://169.254.169.254/*) ;;
     *) [[ -f "${S}/offline-network" ]] && no_route ;;
+esac
+
+# The downloads from GitHub that fail first, or always.
+case "${url}" in
+    https://github.com/*/archive/refs/*|https://github.com/*/releases/download/*)
+        if [[ -f "${S}/downloads-down" ]]; then
+            word="$(cat "${S}/downloads-down")"
+            [[ -z "${word}" || "${url}" == *"${word}"* ]] && no_route
+        fi
+        if [[ -f "${S}/flaky-downloads" ]]; then
+            earlier="$(grep -c -F -- "curl ${method} ${url} rc=" "${S}/curl-calls" 2>/dev/null)"
+            [[ "${earlier:-0}" -lt "$(cat "${S}/flaky-downloads")" ]] && no_route
+        fi ;;
 esac
 
 role="$(cat "${S}/role" 2>/dev/null || echo pc-compute)"
