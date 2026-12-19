@@ -1046,7 +1046,7 @@ ParallelCluster HeadNode / PCS Login Node
 |-----------|---------|
 | Grafana | 13.3.3 (pinned by digest) |
 | Prometheus | v3.17.0 (pinned by digest) |
-| Pushgateway | v1.11.4 (pinned by digest) |
+| Pushgateway | v1.11.5 (pinned by digest) |
 | Node Exporter | v1.13.1 (pinned by digest) |
 | NGINX | 1.30.9 (`1.30.9-alpine`, pinned by digest) |
 | NVIDIA DCGM Exporter | 4.10.0 (`4.8.0-4.10.0`, pinned by digest, DCGM 4.8.0) |

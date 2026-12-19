@@ -38,7 +38,7 @@ services:
       options:
         max-size: '10m'
         max-file: '3'
-    image: prom/pushgateway:v1.11.4@sha256:91a56b89b97dd8a5e1e4fa8b5bbbd86dd57a87a2a3cee3a3ce3368b40ef158ef
+    image: prom/pushgateway:v1.11.5@sha256:bf6442633f6129d3e3f9861fa14c77bc012d74b33a1dd213d7b458b89ce3cc5d
     command: ['--web.listen-address=127.0.0.1:9091']
 
   prometheus:
