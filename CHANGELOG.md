@@ -113,7 +113,12 @@ metrics of your own to the Pushgateway, add `--pushgateway=on` to the
 upgrade command. Then change the IAM policy of the head node's or the login
 node's role, as the Security entry on that policy says: the policy that the
 role has keeps working, and keeps the rights that this release takes away.
-Compute nodes need nothing.
+Nothing has to be run on a compute node. It installs the release that its
+queue or node group names, when it is launched, and gets this release that
+way. Where your queues or compute node groups name an earlier release,
+change the version: until then every node that launches there installs the
+earlier release, without what this release fixes in a node's install. The
+Upgrade notes say how, and what holds for an AWS PCS login node group.
 
 ### Security
 
@@ -397,11 +402,13 @@ Compute nodes need nothing.
 
     The installer saves the choice in
     `/etc/aws-parallelcluster-monitoring/pushgateway.env`, and later runs
-    keep it. With the Pushgateway on, what v3.4.4's notes say about it
-    holds: every local account can push, and Prometheus drops the pushed
-    series under the stack's own names. The upgrade recreates the
-    container in either case, and the Pushgateway keeps pushed metrics in
-    memory only, so push again after the upgrade.
+    keep it. The file is on the instance: on AWS PCS, a login node that
+    takes the place of another starts without it. See Upgrade notes, on
+    the AWS PCS login node group. With the Pushgateway on, what v3.4.4's
+    notes say about it holds: every local account can push, and
+    Prometheus drops the pushed series under the stack's own names. The
+    upgrade recreates the container in either case, and the Pushgateway
+    keeps pushed metrics in memory only, so push again after the upgrade.
   - **Verify:** the first and the fourth Verify commands.
 - **The docs' install snippets ran the `main` branch's script and the
   newest release as root, at every node boot.** Every snippet named
@@ -469,6 +476,16 @@ Compute nodes need nothing.
     and then stops the install, as it does on Enterprise Linux 10.
     Affected: v2.6.2 to v3.4.4. The fallback was not seen to fire in our
     tests.
+  - **Which nodes get these fixes:** the nodes that install this release.
+    The check of the Compose binary and the import of Docker's key are in
+    the step that installs Docker, which a node runs when it has no
+    working Docker and Compose plugin: every new node whose AMI doesn't
+    hold both. The upgrade of a running head or login node skips that
+    step. The images are named by their digests on every node that
+    installs this release: on a head or login node at the upgrade, and on
+    a compute node when it is launched. A node that installs an earlier
+    release gets none of the three: see Upgrade notes, on clusters whose
+    queues, node groups or user data name an earlier release.
   - **Check, on a RHEL 9 or Rocky Linux 9 node** installed by v2.6.2 to
     v3.4.4. An upgrade doesn't run that step again, so it doesn't repair a
     repository file that an earlier install changed:
@@ -487,7 +504,8 @@ Compute nodes need nothing.
     and a pinned version breaks installs when a repository drops an old
     build.
   - **Verify:** the first Verify command, and on a new Amazon Linux node
-    the line `Verified SHA-256 of docker-compose-linux-<arch>` in
+    that installed Docker with this release, the line
+    `Verified SHA-256 of docker-compose-linux-<arch>` in
     `/var/log/parallelcluster-monitoring-install.log`.
 - **Grafana's session cookie had no `Secure` attribute.** nginx serves
   Grafana over HTTPS only, but a browser may send a cookie without that
@@ -798,8 +816,66 @@ Compute nodes need nothing.
   rendered policy, and an AWS PCS login node only its rendered policy.
 - **Running clusters:** run the upgrade under Security on the
   ParallelCluster head node or the AWS PCS login node, then change the
-  role's policy as the Security entry on the node's role says. Compute
-  nodes need nothing.
+  role's policy as the Security entry on the node's role says. Nothing has
+  to be run on a compute node. It gets this release when it installs it:
+  when it is launched, where its queue or node group names `vNEXT` or
+  `latest`. Compute nodes that are running keep the release that they
+  installed until they are replaced.
+- **Clusters whose queues, node groups or user data name an earlier
+  release** keep it on every node that launches: earlier tags are not
+  changed. A node that installs v3.4.4, for example, still:
+  - downloads the Docker Compose binary without a check and runs it as
+    root, on Amazon Linux 2 and 2023;
+  - installs Docker's packages without signature checks when the import
+    of the key fails, on RHEL 9 and Rocky Linux 9;
+  - pulls every image but nginx and dcgm-exporter by its tag, without a
+    digest;
+  - runs its containers without log rotation;
+  - prints its install trace to standard output, where the script address
+    names v3.4.4 too.
+
+  The first two happen where the node installs Docker, which it does
+  unless its AMI holds Docker and the Compose plugin. On a running
+  cluster, nothing else brings those two fixes: the upgrade of the head or
+  login node doesn't install Docker again.
+
+  Move the version to `vNEXT`, in the script address and in its argument:
+  in each queue's `Script` and `Args` with `pcluster update-cluster`,
+  which needs a `QueueUpdateStrategy` or a stopped compute fleet for that
+  change, and on AWS PCS in the compute node groups' node lifecycle
+  action or user data. The same holds for Amazon RES desktops, in the
+  project's launch script. Nodes that are running keep their release
+  until they are replaced. The Check of the Security entry on the install
+  snippets prints the release that a node installed.
+- **The AWS PCS login node group is the exception.** A change of its
+  version or of its arguments is an update of the node group, for which
+  AWS PCS replaces the login node, and the new one starts without the
+  monitoring history: see "What a replaced login node loses" in the
+  README. So the upgrade under Security runs on the login node itself,
+  and the node group keeps what it names. Whenever AWS PCS replaces the
+  login node, the new one installs what the node group names, without
+  what an installer run saved on the old one:
+  - a node group that names an earlier release installs that release
+    again: run the upgrade on the new login node too;
+  - a node group without `--pushgateway=on` among its arguments, or in
+    its user data, leaves the new login node without the Pushgateway once
+    it runs this release. If you push metrics of your own, pass the
+    option to the upgrade again, or turn the Pushgateway on as the
+    Security entry on it says.
+
+  Or change the node group at a time when a new login node is acceptable:
+  its version to `vNEXT`, with `--pushgateway=on` among its arguments if
+  you push metrics of your own.
+- **Custom AMIs** hold the images of the release that their build
+  installed: for v2.12 to v3.4.4, node_exporter v1.13.1 and, on a GPU
+  AMI, dcgm-exporter 4.9.0. A GPU node on such an AMI that installs this
+  release pulls dcgm-exporter 4.10.0 when it is launched: rebuild the AMI
+  (`docs/custom-ami.md`) so that nodes don't pull the new image. Whether a
+  node on such an AMI also asks the registry for node_exporter, whose
+  version is the same and which this release names by its digest, was not
+  tried. Queues in the offline boot mode stay on the release that their
+  AMI holds: to move them, rebuild the AMI and change the queue, as
+  "Upgrades" in `docs/custom-ami.md` says.
 - **The Pushgateway goes,** with its container, its scrape job and its
   nginx route, unless you pass `--pushgateway=on`. `/pushgateway/` then
   answers 404. v3.4.4's third Verify command no longer lists port 9091
@@ -863,8 +939,10 @@ Compute nodes need nothing.
   repository can't be imported,** after three attempts. It used to go on
   without signature checks. On compute nodes, `--compute-failure=continue`
   keeps such a failure like any other.
-- **On Amazon Linux, a new node's Compose plugin is v5.8.1,** checked
-  against its SHA-256. A node that has a working Compose plugin keeps it.
+- **On Amazon Linux, a new node that installs this release gets the
+  Compose plugin v5.8.1,** checked against its SHA-256. A node that has
+  Docker and a working Compose plugin keeps it: a head or login node at
+  the upgrade, and a node on a custom AMI that holds both.
 - **The IAM policies changed.** The policies that existing roles have keep
   working with this release. The new ones take rights away: see the
   Security entry on the node's role for the commands. With a customer

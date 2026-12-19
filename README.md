@@ -178,7 +178,11 @@ Scheduling:
 >   a change of its lifecycle action, replaces the login node, and its
 >   monitoring history goes with it: see
 >   [What a replaced login node loses](#what-a-replaced-login-node-loses).
->   So upgrade the login node in place, as above.
+>   So upgrade the login node in place, as above. The node group then
+>   still names the earlier release, and the new login node installs that
+>   one again whenever AWS PCS replaces the login node: run the upgrade
+>   command on the new login node too, or change the node group's version
+>   at a time when a new login node is acceptable.
 >
 > **Or follow the newest release, with `latest`.** Use
 > `https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/main/post-install.sh`
@@ -454,6 +458,14 @@ dashboards saved in Grafana) and the accumulated totals of Cluster Costs.
 A new login node starts without them. The dashboards that this project
 ships, the Grafana admin password and the Cognito settings come back with
 the install, because they are in the release and in Parameter Store.
+
+The new login node installs the release that its node group's lifecycle
+action or user data names, with the options that they pass. The settings
+that an installer run saved on the old node in
+`/etc/aws-parallelcluster-monitoring/` are not carried over: a size cap on
+Prometheus data, the Pushgateway's choice and Amazon RES discovery. The
+new node has those that the node group's arguments or user data set; set
+the others again on the new node.
 
 AWS PCS replaces the login node:
 
