@@ -29,6 +29,7 @@
 #   native-metrics         slurmctld serves its own metrics on port 6820
 #   rotated-credentials    IMDS gives the role's second key
 #   imds-credentials-down  IMDS doesn't answer for the role's credentials
+#   instance-id-down       IMDS doesn't answer for the instance ID
 #
 # Answers:
 #   https://api.github.com/*       exit 7: the harness never offers the
@@ -188,6 +189,7 @@ case "${url}" in
     "${imds}/meta-data/instance-type")
         printf 'c5.xlarge' | emit ;;
     "${imds}/meta-data/instance-id")
+        [[ -f "${S}/instance-id-down" ]] && no_route
         printf 'i-0123456789abcdef0' | emit ;;
     "${imds}/meta-data/placement/region")
         printf 'us-east-1' | emit ;;

@@ -25,7 +25,7 @@ FILES = ("installer/common.sh", "installer/platform/platform.sh", "installer/pla
 # The absolute paths of those files that the sandbox moves.
 ROOTS = ("/etc/parallelcluster", "/etc/aws-parallelcluster-monitoring", "/home/ubuntu")
 EXPORTED = ("PLATFORM", "PLATFORM_NODE_TYPE", "PLATFORM_CLUSTER_NAME", "PLATFORM_REGION", "PLATFORM_USER",
-            "PCS_CLUSTER_ID", "PCS_NODE_GROUP_ID", "PCS_SLURMCTLD_IP", "CFN_POSTINSTALL")
+            "PCS_CLUSTER_ID", "PCS_NODE_GROUP_ID", "PCS_SLURMCTLD_IP", "PCS_INSTANCE_ID", "CFN_POSTINSTALL")
 INSTANCE = "i-0123456789abcdef0"
 OTHER_INSTANCE = "i-0fedcba9876543210"
 SLURMCTLD = "10.0.0.10"
@@ -94,7 +94,7 @@ ID = '#!/bin/bash\ngrep -qxF -- "${1:-}" "${STUB}/users" 2>/dev/null\n'
 # result come from the environment of whoever runs the tests.
 SOURCE = ('unset cfn_node_type cfn_cluster_user cfn_region stack_name cfn_postinstall\n'
           'unset PLATFORM PLATFORM_NODE_TYPE PLATFORM_CLUSTER_NAME PLATFORM_REGION PLATFORM_USER\n'
-          'unset PCS_NODE_GROUP_ID PCS_SLURMCTLD_IP CFN_POSTINSTALL\n'
+          'unset PCS_NODE_GROUP_ID PCS_SLURMCTLD_IP PCS_INSTANCE_ID CFN_POSTINSTALL\n'
           '. "$1/installer/common.sh"\n. "$1/installer/platform/platform.sh"\n')
 # Runs detect_platform, then writes the environment that a child gets.
 DETECT = SOURCE + 'detect_platform\nenv > "${STUB}/exported"\n'
@@ -240,7 +240,7 @@ class PcsIdentityTest(PlatformCase):
         self.assertEqual(self.detected(result), {
             "PLATFORM": "pcs", "PLATFORM_NODE_TYPE": "compute", "PLATFORM_CLUSTER_NAME": "pcs_env",
             "PLATFORM_REGION": "eu-west-1", "PLATFORM_USER": "ec2-user", "PCS_CLUSTER_ID": "pcs_env",
-            "PCS_NODE_GROUP_ID": "pcs_ng_env", "PCS_SLURMCTLD_IP": ""})
+            "PCS_NODE_GROUP_ID": "pcs_ng_env", "PCS_SLURMCTLD_IP": "", "PCS_INSTANCE_ID": INSTANCE})
         self.assertIn(self.identity_line("node lifecycle action", "pcs_env", "pcs_ng_env", "compute", "default"),
                       result.stdout)
 
@@ -266,7 +266,7 @@ class PcsIdentityTest(PlatformCase):
         self.assertEqual(self.detected(result), {
             "PLATFORM": "pcs", "PLATFORM_NODE_TYPE": "login", "PLATFORM_CLUSTER_NAME": "pcs_mirror",
             "PLATFORM_REGION": "eu-west-1", "PLATFORM_USER": "ec2-user", "PCS_CLUSTER_ID": "pcs_mirror",
-            "PCS_NODE_GROUP_ID": "", "PCS_SLURMCTLD_IP": SLURMCTLD})
+            "PCS_NODE_GROUP_ID": "", "PCS_SLURMCTLD_IP": SLURMCTLD, "PCS_INSTANCE_ID": INSTANCE})
         self.assertIn(self.identity_line("instance tags", "pcs_mirror", "none", "login", "monitoring-role tag"),
                       result.stdout)
 
@@ -529,6 +529,58 @@ class SlurmctldTest(PlatformCase):
         exported = self.detected(self.detect(PCS_CLUSTER_ID="pcs_env"))
         self.assertEqual(exported["PCS_SLURMCTLD_IP"], "")
         self.assertEqual(self.box.calls("aws"), [])
+
+
+class InstanceIdTest(PlatformCase):
+    """This instance's ID: read from IMDS once, saved with the identity, and
+    exported for the login node's own scrape target, which
+    installer/install.sh renders."""
+
+    ASKED = "GET meta-data/instance-id"
+    NOT_SAVED = "[monitoring-install][WARN] Could not read this instance's ID from IMDS: not saving the PCS identity to %s\n"
+
+    def test_exported_and_asked_once(self):
+        self.slurmctld()
+        for env in ({"MONITORING_ROLE": "login"}, {}):
+            with self.subTest(env=env):
+                self.forget("curl.log")
+                # A first install: no identity is saved yet.
+                if os.path.exists(self.saved):
+                    os.remove(self.saved)
+                exported = self.detected(self.detect(PCS_CLUSTER_ID="pcs_env", **env))
+                self.assertEqual(exported["PCS_INSTANCE_ID"], INSTANCE)
+                self.assertEqual(self.requests().count(self.ASKED), 1)
+                self.assertIn("INSTANCE_ID=%s\n" % INSTANCE, q.read(self.saved))
+
+    def test_one_more_request_compares_a_saved_identity(self):
+        # platform.sh asks, before pcs.sh is loaded, whether the saved
+        # identity is this instance's.
+        self.save_identity(cluster="pcs_env", role="compute")
+        self.assertEqual(self.detected(self.detect())["PCS_INSTANCE_ID"], INSTANCE)
+        self.assertEqual(self.requests().count(self.ASKED), 2)
+
+    def test_empty_when_imds_gives_none(self):
+        os.remove(os.path.join(self.box.state, "imds", "meta-data", "instance-id"))
+        self.slurmctld()
+        result = self.detect(PCS_CLUSTER_ID="pcs_env", MONITORING_ROLE="login")
+        self.assertEqual(self.detected(result)["PCS_INSTANCE_ID"], "")
+        self.assertEqual(result.stderr, self.NOT_SAVED % self.saved)
+        self.assertEqual(self.requests().count(self.ASKED), 1)
+        self.assertFalse(os.path.exists(self.saved))
+
+    def test_an_answer_that_is_no_id_is_not_used(self):
+        # The ID goes into a sed expression and into prometheus.yml.
+        for answer in ("i-0123456789abcdef0|x", "i-0123 456", "$(id)", "a" * 129, ""):
+            with self.subTest(answer=answer[:24]):
+                self.imds({"meta-data/instance-id": answer})
+                result = self.detect(PCS_CLUSTER_ID="pcs_env")
+                self.assertEqual(self.detected(result)["PCS_INSTANCE_ID"], "")
+                self.assertEqual(result.stderr, self.NOT_SAVED % self.saved)
+                self.assertFalse(os.path.exists(self.saved))
+
+    def test_other_platforms_export_none(self):
+        self.cfnconfig()
+        self.assertNotIn("PCS_INSTANCE_ID", self.detected(self.detect()))
 
 
 class SavedIdentityTest(PlatformCase):

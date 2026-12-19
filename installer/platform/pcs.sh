@@ -30,13 +30,14 @@
 # Reads cluster metadata (slurmctld endpoint) via the PCS API.
 #
 
-# _save_pcs_identity <cluster ID> <node group ID> <role>: write
-# PCS_NODE_ENV_FILE (root, 0644, through a temporary file and a rename),
-# with this instance's ID. Called by _load_pcs, which defines _imds.
+# _save_pcs_identity <cluster ID> <node group ID> <role> <instance ID>:
+# write PCS_NODE_ENV_FILE (root, 0644, through a temporary file and a
+# rename), with this instance's ID, which _load_pcs read from IMDS. Without
+# an ID nothing is saved: a later run could not tell that the file is this
+# instance's.
 _save_pcs_identity() {
-    local instance_id role="$3" tmp="${PCS_NODE_ENV_FILE}.new"
-    instance_id=$(_imds "instance-id" 2>/dev/null) || instance_id=""
-    if [[ ! "${instance_id}" =~ ^[A-Za-z0-9_-]{1,128}$ ]]; then
+    local instance_id="$4" role="$3" tmp="${PCS_NODE_ENV_FILE}.new"
+    if [[ -z "${instance_id}" ]]; then
         warn "Could not read this instance's ID from IMDS: not saving the PCS identity to ${PCS_NODE_ENV_FILE}"
         return 0
     fi
@@ -128,7 +129,14 @@ _load_pcs() {
             die "The monitoring-role tag of this node is '${node_type:0:64}': it must be login, compute or none" ;;
     esac
     log "PCS identity from ${id_source}: cluster ${cluster_id}, node group ${ng_id:-none}, role ${node_type} (${role_source})"
-    _save_pcs_identity "${cluster_id}" "${ng_id}" "${node_type}"
+    # This instance's ID, read once: for the saved identity, and for the
+    # login node's own scrape target, which installer/install.sh renders.
+    # Empty when IMDS gives none, or something that is no ID: it goes into
+    # a sed expression and into prometheus.yml.
+    local instance_id
+    instance_id=$(_imds "instance-id" 2>/dev/null) || instance_id=""
+    [[ "${instance_id}" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || instance_id=""
+    _save_pcs_identity "${cluster_id}" "${ng_id}" "${node_type}" "${instance_id}"
 
     # Slurmctld endpoint: needed by Prometheus to scrape native /metrics
     # on PCS. Discovered via PCS API on the login node: the endpoint's
@@ -168,4 +176,5 @@ _load_pcs() {
     export PCS_CLUSTER_ID="${cluster_id}"
     export PCS_NODE_GROUP_ID="${ng_id}"
     export PCS_SLURMCTLD_IP="${slurmctld_ip}"
+    export PCS_INSTANCE_ID="${instance_id}"
 }
