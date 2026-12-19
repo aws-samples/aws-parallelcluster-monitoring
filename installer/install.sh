@@ -46,6 +46,12 @@ if [[ -n "${MONITORING_NODE_TYPE_FILE:-}" ]]; then
         printf '%s\n' "${PLATFORM_NODE_TYPE}" > "${MONITORING_NODE_TYPE_FILE}"
     fi
 fi
+# An AWS PCS node whose monitoring-role tag is none is left out on purpose:
+# nothing is installed, Docker included, and the run succeeds.
+if [[ "${PLATFORM_NODE_TYPE}" == none ]]; then
+    log "The monitoring-role tag of this node is none: nothing is installed"
+    exit 0
+fi
 # post-install.sh --offline: only compute nodes can boot from what a custom
 # AMI holds. Head and login nodes download, install packages and pull images.
 if [[ "${MONITORING_OFFLINE:-0}" == 1 ]]; then
@@ -450,7 +456,9 @@ case "${PLATFORM_NODE_TYPE}" in
         ;;
 
     *)
-        warn "Unknown node type: ${PLATFORM_NODE_TYPE}, skipping"
+        # The platform modules give head, login, compute or none, and none
+        # ended the run above.
+        die "Unknown node type: ${PLATFORM_NODE_TYPE}"
         ;;
 esac
 

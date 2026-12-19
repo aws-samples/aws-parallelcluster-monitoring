@@ -236,6 +236,17 @@
 #                        with the cluster and both answers, before any
 #                        package-manager or docker call. A run without the
 #                        switch then succeeds.
+#   role-tag             pcs-login. Pre-baked runtime. The monitoring-role
+#                        tag of an AWS PCS node with a launch template
+#                        (state/role-tag sets what IMDS gives). Login and
+#                        head, which are none of login, compute and none:
+#                        the install fails with the value and the three
+#                        names, also with --compute-failure=continue, and
+#                        makes no package-manager, docker or systemctl
+#                        call. none, the tag that leaves a node out: exit
+#                        status 0 with one line, no Done., nothing
+#                        installed and none of those calls. Then the tag
+#                        login: the stack is installed.
 #
 # --offline and the AMI bake marker. bake, offline-boot and baked-default
 # run the AMI build component
@@ -481,6 +492,9 @@ case "${SCENARIO}" in
         fake_runtime=1 ;;
     pcs-address)
         [[ "${ROLE}" == pcs-login || "${ROLE}" == pcsla-login ]] || setup_error "pcs-address needs pcs-login or pcsla-login"
+        fake_runtime=1 ;;
+    role-tag)
+        [[ "${ROLE}" == pcs-login ]] || setup_error "role-tag needs pcs-login"
         fake_runtime=1 ;;
     bake|offline-boot|baked-default)
         [[ "${ROLE}" == pc-compute || "${ROLE}" == pc-gpu ]] || setup_error "${SCENARIO} needs pc-compute or pc-gpu"
@@ -2301,6 +2315,75 @@ scenario_pcs_address() {
     check_eq "[address] recovered: targets '10.0.0.10:6817' in prometheus.yml" "$(slurm_targets 10.0.0.10)" 5
     save_config address-recovered
 }
+# ---------------------------------------------------------------------------
+# AWS PCS: the monitoring-role tag
+# ---------------------------------------------------------------------------
+role_tag_msg() { echo "[monitoring-install][ERROR] The monitoring-role tag of this node is '$1': it must be login, compute or none"; }
+NONE_LINE="[monitoring-install] The monitoring-role tag of this node is none: nothing is installed"
+# no_node_change <label>: the run called no package manager, no docker and
+# no systemctl.
+no_node_change() {
+    check "[role] $1: no dnf, yum or apt-get call" test ! -s "${S}/pkg-calls"
+    check "[role] $1: no docker call" test ! -s "${S}/docker-calls"
+    check "[role] $1: no systemctl call" test ! -s "${S}/systemctl-calls"
+}
+scenario_role_tag() {
+    local value label
+    # A tag that names none of the three roles: a typo, or head, which is
+    # ParallelCluster's word for the node that AWS PCS calls login.
+    for value in Login head; do
+        label="tag-${value}"
+        printf '%s' "${value}" > "${S}/role-tag"
+        : > "${S}/pkg-calls"
+        : > "${S}/docker-calls"
+        : > "${S}/systemctl-calls"
+        : > "${S}/logger-calls"
+        post_install "${label}" localtest
+        expect_fatal "${label}" 1
+        check "[role] ${value}: install log has '$(role_tag_msg "${value}")'" \
+            has_line "$(role_tag_msg "${value}")" "/w/${label}-install.log"
+        check_not "[role] ${value}: install log has no '[monitoring-install] Done.'" \
+            has_line '[monitoring-install] Done.' "/w/${label}-install.log"
+        no_node_change "${value}"
+    done
+    # The node is not identified as a compute node, so the option that
+    # keeps compute nodes doesn't keep it.
+    : > "${S}/pkg-calls"
+    : > "${S}/docker-calls"
+    : > "${S}/systemctl-calls"
+    post_install tag-continue localtest --compute-failure=continue
+    expect_fatal tag-continue 1 "not identified"
+    check "[role] head, --compute-failure=continue: install log has '$(role_tag_msg head)'" \
+        has_line "$(role_tag_msg head)" /w/tag-continue-install.log
+    no_node_change "head, --compute-failure=continue"
+
+    # none leaves the node out, on purpose: nothing is installed, and the
+    # run succeeds.
+    printf 'none' > "${S}/role-tag"
+    : > "${S}/pkg-calls"
+    : > "${S}/docker-calls"
+    : > "${S}/systemctl-calls"
+    post_install none localtest
+    check_rc "[role] none: post-install" "${rc}" /w/none.out /w/none.err
+    check "[role] none: install log has '${NONE_LINE}'" has_line "${NONE_LINE}" "${LOG}"
+    check "[role] none: install log has 'Node type: none'" has_line '[monitoring-install] Node type: none' "${LOG}"
+    check_not "[role] none: install log has no '[monitoring-install] Done.'" has_line '[monitoring-install] Done.' "${LOG}"
+    check_not "[role] none: install log has no WARN or ERROR line" grep -q -E '^\[monitoring-install\]\[(WARN|ERROR)\]' "${LOG}"
+    no_node_change none
+    check_eq "[role] none: files in /usr/local/bin and /etc/systemd/system" \
+        "$(find /usr/local/bin /etc/systemd/system -mindepth 1 | wc -l)" 0
+    check "[role] none: the saved identity has the role none" \
+        has_line 'MONITORING_ROLE=none' /etc/aws-parallelcluster-monitoring/pcs-node.env
+    check "[role] none: no ${FAILURE_PROM}" test ! -e "${FAILURE_PROM}"
+
+    # The tag is login: the node gets the stack.
+    rm -f "${S}/role-tag"
+    post_install login localtest
+    check_rc "[role] login: post-install" "${rc}" /w/login.out /w/login.err
+    check "[role] login: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    role_checks
+    save_config role-tag-login
+}
 # A node whose AMI has the container runtime: a first boot and a re-run,
 # both through the fast path, with no package-manager call.
 # What the installer installs in /usr/local/bin on a head or login node,
@@ -2387,6 +2470,7 @@ case "${SCENARIO}" in
     pull-retry)             scenario_pull_retry ;;
     apt-lock)               scenario_apt_lock ;;
     pcs-address)            scenario_pcs_address ;;
+    role-tag)               scenario_role_tag ;;
     bake)                   scenario_bake ;;
     offline-boot)           scenario_offline_boot ;;
     baked-default)          scenario_baked_default ;;

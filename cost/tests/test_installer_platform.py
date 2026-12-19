@@ -345,8 +345,11 @@ class PcsIdentityTest(PlatformCase):
 
 
 class PcsRoleTest(PlatformCase):
-    """login or compute: --role, then the monitoring-role tag, then the
-    saved role, then compute."""
+    """login, compute or none: --role (login or compute), then the
+    monitoring-role tag, then the saved role, then compute. Any other
+    value stops the install."""
+
+    TAG = "The monitoring-role tag of this node is '%s': it must be login, compute or none"
 
     def role(self, **env):
         self.slurmctld()
@@ -366,18 +369,48 @@ class PcsRoleTest(PlatformCase):
                 self.assertIn("role %s (--role)\n" % value, stdout)
 
     def test_another_role_dies(self):
-        for value in ("head", "Login", "login compute"):
+        # --role has no none: a node that is left out runs no installer.
+        for value in ("head", "Login", "login compute", "none"):
             with self.subTest(role=value):
                 result = self.detect(PCS_CLUSTER_ID="pcs_env", MONITORING_ROLE=value)
                 self.assert_dies(result, "MONITORING_ROLE must be login or compute, not '%s'" % value)
 
     def test_the_tag(self):
-        for value in ("login", "compute"):
+        for value in ("login", "compute", "none"):
             with self.subTest(tag=value):
                 self.tags(**{"monitoring-role": value})
                 role, stdout = self.role()
                 self.assertEqual(role, value)
                 self.assertIn("role %s (monitoring-role tag)\n" % value, stdout)
+
+    def test_another_tag_dies(self):
+        # Until v3.4.4 such a tag installed nothing, and the install
+        # reported success; head ran the stack without a Slurm target.
+        for value in ("Login", "head", "login ", " login", "LOGIN", "computes", "None", "login,compute", ""):
+            with self.subTest(tag=value):
+                self.tags(**{"monitoring-role": value})
+                self.slurmctld()
+                self.assert_dies(self.detect(PCS_CLUSTER_ID="pcs_env"), self.TAG % value)
+                # Nothing is saved, and the PCS API is not asked.
+                self.assertFalse(os.path.exists(self.saved))
+                self.assertEqual(self.box.calls("aws"), [])
+
+    def test_the_message_holds_64_characters_of_the_tag(self):
+        self.tags(**{"monitoring-role": "x" * 100})
+        self.assert_dies(self.detect(PCS_CLUSTER_ID="pcs_env"), self.TAG % ("x" * 64))
+
+    def test_the_option_wins_over_a_tag_that_is_no_role(self):
+        self.tags(**{"monitoring-role": "Login"})
+        role, stdout = self.role(MONITORING_ROLE="login")
+        self.assertEqual(role, "login")
+        self.assertIn("role login (--role)\n", stdout)
+
+    def test_none_makes_no_aws_call_and_is_saved(self):
+        self.tags(**{"monitoring-role": "none"})
+        exported = self.detected(self.detect(PCS_CLUSTER_ID="pcs_env"))
+        self.assertEqual((exported["PLATFORM_NODE_TYPE"], exported["PCS_SLURMCTLD_IP"]), ("none", ""))
+        self.assertEqual(self.box.calls("aws"), [])
+        self.assertIn("MONITORING_ROLE=none\n", q.read(self.saved))
 
     def test_the_option_wins_over_the_tag_and_the_saved_role(self):
         self.tags(**{"monitoring-role": "login"})
@@ -395,10 +428,35 @@ class PcsRoleTest(PlatformCase):
 
     def test_the_saved_role(self):
         # A re-run of install.sh outside the lifecycle action: no --role.
-        self.save_identity(cluster="pcs_env", role="login")
+        for value in ("login", "compute", "none"):
+            with self.subTest(saved=value):
+                self.save_identity(cluster="pcs_env", role=value)
+                role, stdout = self.role()
+                self.assertEqual(role, value)
+                self.assertIn("role %s (saved identity)\n" % value, stdout)
+
+    def test_a_saved_role_that_is_no_role_dies(self):
+        # An earlier release saved the tag's value as it was.
+        for value in ("Login", "head", "computes"):
+            with self.subTest(saved=value):
+                self.save_identity(cluster="pcs_env", role=value)
+                self.slurmctld()
+                self.assert_dies(self.detect(), (
+                    "The role saved in %s is '%s': it must be login, compute or none. Run post-install.sh with "
+                    "--role login or --role compute to replace it") % (self.saved, value))
+                self.assertEqual(self.box.calls("aws"), [])
+
+    def test_an_empty_saved_role_is_the_default(self):
+        self.save_identity(cluster="pcs_env", role="")
         role, stdout = self.role()
+        self.assertEqual(role, "compute")
+        self.assertIn("role compute (default)\n", stdout)
+
+    def test_the_option_replaces_a_saved_role_that_is_no_role(self):
+        self.save_identity(cluster="pcs_env", role="head")
+        role, _ = self.role(MONITORING_ROLE="login")
         self.assertEqual(role, "login")
-        self.assertIn("role login (saved identity)\n", stdout)
+        self.assertIn("MONITORING_ROLE=login\n", q.read(self.saved))
 
 
 class SlurmctldTest(PlatformCase):
