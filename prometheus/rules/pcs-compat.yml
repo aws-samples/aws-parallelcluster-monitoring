@@ -13,15 +13,23 @@
 # nodes. A ParallelCluster head node scrapes the native endpoints when its
 # slurmctld serves them, and the Slurm exporter otherwise. With the
 # exporter, the native series don't exist and the snapshot writes only its
-# health families, so these rules record nothing (docs/slurm-metrics.md).
+# health families, so the rules that translate names record nothing
+# (docs/slurm-metrics.md).
+#
+# Three records give the dashboards one series on all three paths, so
+# their rules also read the Slurm exporter's own series:
+# cluster:slurm_cpus:sum, cluster:slurm_source:up (both in pcs_slurm_nodes)
+# and slurm_backfill_cycles_total (in pcs_slurm_scheduler).
 #
 # The snapshot's series are read only from the monitoring node's own
 # node_exporter: job ec2_instances (ParallelCluster) or login_node (PCS),
 # with instance_name="HeadNode". Slurm's native series are read only from
-# the jobs that scrape slurmctld, job=~"slurm_openmetrics.*". So a series
-# with one of these names from any other scrape target is recorded by no
-# rule. Recording-rule outputs have no job label, and every scraped series
-# has one, so {job=""} selects only these rules, as in cost.yml.
+# the jobs that scrape slurmctld, job=~"slurm_openmetrics.*", and
+# Prometheus's own up only for those jobs. The Slurm exporter's series are
+# read only from its job, job="slurm_exporter". So a series with one of
+# these names from any other scrape target is recorded by no rule.
+# Recording-rule outputs have no job label, and every scraped series has
+# one, so {job=""} selects only these rules, as in cost.yml.
 #
 # The node-state rules record each node in the state sinfo shows for it,
 # from the snapshot, while it is fresh and holds node data. Otherwise they
@@ -61,10 +69,10 @@ groups:
   # From the snapshot, each node counts in its sinfo compact state, and the
   # CPUs are sinfo's CPUS(A/I/O/T): the free CPUs of drained, draining and
   # down nodes count as other, not idle. A node in several partitions
-  # counts once in the cluster totals and once in each partition. The seven
-  # states below always have a series; the last two rules record the other
-  # compact states (drain~, down~, drain*, comp, ...), which have no native
-  # counterpart.
+  # counts once in the cluster totals, of nodes and of CPUs, and once in
+  # each partition. The seven states below always have a series; two rules
+  # record the other compact states (drain~, down~, drain*, comp, ...),
+  # which have no native counterpart.
   #
   # From the native series, while the snapshot is unavailable: summed over
   # the partitions, because Slurm's cluster-wide slurm_nodes_* and
@@ -160,24 +168,25 @@ groups:
           (sum without(partition) (slurm_partition_nodes_drained{job=~"slurm_openmetrics.*"}) unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: drain}
 
-      # CPU totals across the partitions
+      # CPU totals of the cluster. From the snapshot, each node counts once.
+      # From the native series, a node counts once in each of its partitions.
       - record: slurm_cpus_per_state
         expr: |
-          (sum(slurm_snapshot_partition_cpus{job=~"ec2_instances|login_node",instance_name="HeadNode",state="idle"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          (sum(slurm_snapshot_cpus{job=~"ec2_instances|login_node",instance_name="HeadNode",state="idle"}) and on() slurm_snapshot:nodes_fresh{job=""})
           or
           (sum without(partition) (slurm_partition_nodes_cpus_idle{job=~"slurm_openmetrics.*"}) unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: idle}
       - record: slurm_cpus_per_state
         expr: |
-          (sum(slurm_snapshot_partition_cpus{job=~"ec2_instances|login_node",instance_name="HeadNode",state="allocated"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          (sum(slurm_snapshot_cpus{job=~"ec2_instances|login_node",instance_name="HeadNode",state="allocated"}) and on() slurm_snapshot:nodes_fresh{job=""})
           or
           (sum without(partition) (slurm_partition_nodes_cpus_alloc{job=~"slurm_openmetrics.*"}) unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: alloc}
-      # The CPUs of the idle~ nodes, which Idle CPU-hours (last 24h) leaves
-      # out. From the native series, a partition without nodes adds nothing.
+      # The CPUs of the idle~ nodes, the powered-down nodes. From the native
+      # series, a partition without nodes adds nothing.
       - record: slurm_cpus_per_state
         expr: |
-          (sum(slurm_snapshot_partition_node_cpus{job=~"ec2_instances|login_node",instance_name="HeadNode",state="idle~"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          (sum(slurm_snapshot_node_cpus{job=~"ec2_instances|login_node",instance_name="HeadNode",state="idle~"}) and on() slurm_snapshot:nodes_fresh{job=""})
           or
           (sum without(partition) ((clamp_min(slurm_partition_nodes_idle{job=~"slurm_openmetrics.*"} - slurm_partition_nodes_drained{job=~"slurm_openmetrics.*"}, 0) - clamp_min(slurm_partition_nodes_idle{job=~"slurm_openmetrics.*"} - slurm_partition_nodes_drained{job=~"slurm_openmetrics.*"} - slurm_partition_nodes_powered_down{job=~"slurm_openmetrics.*"}, 0)) * slurm_partition_cpus{job=~"slurm_openmetrics.*"} / (slurm_partition_nodes{job=~"slurm_openmetrics.*"} > 0)) unless on() slurm_snapshot:nodes_fresh{job=""})
         labels: {state: "idle~"}
@@ -246,6 +255,65 @@ groups:
       - record: slurm_partition_node_count
         expr: sum by(partition, state) (slurm_snapshot_partition_nodes{job=~"ec2_instances|login_node",instance_name="HeadNode",state!~"idle|idle~|alloc|mix|drng|down|drain"}) and on() slurm_snapshot:nodes_fresh{job=""}
 
+      # The cluster's CPUs for Cluster Summary, each node once: the allocated
+      # CPUs, and the idle CPUs of the nodes that have an instance, which
+      # are sinfo's idle CPUs without those of the powered-down nodes
+      # (idle~). Each state has one rule, and each rule records from one
+      # source:
+      #   - the snapshot, while it is fresh and holds node data;
+      #   - otherwise Slurm's native series, summed over the partitions, so
+      #     that a node in several partitions counts once in each while the
+      #     snapshot is unavailable. Slurm's cluster-wide CPU counts would
+      #     count the login nodes of AWS PCS;
+      #   - the Slurm exporter's own totals on a ParallelCluster head node
+      #     that runs it, where the first two sources have no series. The
+      #     exporter counts each node once, as sinfo counts its CPUs
+      #     (allocated, idle, other, total), and serves the total, the idle
+      #     CPUs and the CPUs of the nodes in each state. The allocated CPUs
+      #     are the total without the idle CPUs and without the CPUs of
+      #     down and drained nodes, which sinfo counts as other. The free
+      #     CPUs of a draining node, other for sinfo too, count as
+      #     allocated here: the exporter has no series for them.
+      - record: cluster:slurm_cpus:sum
+        expr: |
+          (sum(slurm_snapshot_cpus{job=~"ec2_instances|login_node",instance_name="HeadNode",state="allocated"}) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (sum(slurm_partition_nodes_cpus_alloc{job=~"slurm_openmetrics.*"}) unless on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (sum(slurm_cpus_total{job="slurm_exporter"}) - sum(slurm_cpus_idle{job="slurm_exporter"}) - (sum(slurm_cpus_per_state{job="slurm_exporter",state=~"(down|drain).*"}) or vector(0)))
+        labels: {state: allocated}
+      - record: cluster:slurm_cpus:sum
+        expr: |
+          ((sum(slurm_snapshot_cpus{job=~"ec2_instances|login_node",instance_name="HeadNode",state="idle"}) - sum(slurm_snapshot_node_cpus{job=~"ec2_instances|login_node",instance_name="HeadNode",state="idle~"})) and on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          ((sum(slurm_partition_nodes_cpus_idle{job=~"slurm_openmetrics.*"}) - (sum((clamp_min(slurm_partition_nodes_idle{job=~"slurm_openmetrics.*"} - slurm_partition_nodes_drained{job=~"slurm_openmetrics.*"}, 0) - clamp_min(slurm_partition_nodes_idle{job=~"slurm_openmetrics.*"} - slurm_partition_nodes_drained{job=~"slurm_openmetrics.*"} - slurm_partition_nodes_powered_down{job=~"slurm_openmetrics.*"}, 0)) * slurm_partition_cpus{job=~"slurm_openmetrics.*"} / (slurm_partition_nodes{job=~"slurm_openmetrics.*"} > 0)) or vector(0))) unless on() slurm_snapshot:nodes_fresh{job=""})
+          or
+          (sum(slurm_cpus_idle{job="slurm_exporter"}) - (sum(slurm_cpus_per_state{job="slurm_exporter",state="idle~"}) or vector(0)))
+        labels: {state: idle}
+
+      # 1 while a Slurm source supplies data, and absent otherwise. The
+      # dashboards fill a missing count with 0 only while this series is
+      # present, so that they show "No data", not an empty cluster, when no
+      # source answers. A source supplies data when the Slurm exporter's
+      # last scrape held its node totals (it serves none when its sinfo
+      # fails, although the exporter still answers), when Prometheus reached
+      # one of slurmctld's native endpoints at the last scrape, or when the
+      # snapshot is fresh and holds node data.
+      - record: cluster:slurm_source:up
+        expr: |
+          group(slurm_cpus_total{job="slurm_exporter"})
+          or
+          group(max(up{job=~"slurm_openmetrics.*"}) == 1)
+          or
+          group(slurm_snapshot:nodes_fresh{job=""})
+
+      # Present while slurm_jobs.prom, the job-to-node mapping
+      # (slurm_job_node), is less than 150 s old. The snapshot rewrites the
+      # file every 60 s, and leaves it as it is when its squeue fails.
+      # Compute Node List shows the jobs only while this series is present.
+      - record: slurm_snapshot:jobs_fresh
+        expr: (time() - max(node_textfile_mtime_seconds{job=~"ec2_instances|login_node",instance_name="HeadNode",file=~".*/slurm_jobs\\.prom"})) < 150
+
   # ─────────────────────────────────────────────────────────────────────
   # The panels that Slurm's native metrics can't feed: pending reasons, RPC
   # statistics (sdiag), CPU load per partition, and the memory of running
@@ -301,6 +369,12 @@ groups:
       # (bf_cycle_sum).
       - record: slurm_backfill_cycle_counter
         expr: slurm_bf_cycle_cnt{job=~"slurm_openmetrics.*"}
+      # The same count under a counter's name, from Slurm's native series
+      # or from the Slurm exporter, for rate(): Prometheus's rate() expects
+      # a name that ends in _total. sdiag's counters start again at 0 when
+      # they are reset, which rate() takes as a counter reset.
+      - record: slurm_backfill_cycles_total
+        expr: slurm_bf_cycle_cnt{job=~"slurm_openmetrics.*"} or slurm_backfill_cycle_counter{job="slurm_exporter"}
       - record: slurm_backfill_last_depth
         expr: slurm_bf_last_depth{job=~"slurm_openmetrics.*"}
       - record: slurm_daemon_thread_count

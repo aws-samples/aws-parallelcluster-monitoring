@@ -6,8 +6,10 @@
 # prometheus/rules/pcs-compat.yml, and for the dashboard queries that read
 # them. Run from this directory:
 #   promtool test rules slurm_compat_test.yml
-# The input series are the per-partition counts of Slurm's
-# /metrics/partitions, as a ParallelCluster head node scrapes them.
+# The input series of cases A to C are the per-partition counts of Slurm's
+# /metrics/partitions, as a ParallelCluster head node scrapes them. Cases D
+# to K cover the rules that also read the Slurm exporter's series,
+# Prometheus's up for the native jobs, and the age of slurm_jobs.prom.
 rule_files:
   - ../rules/pcs-compat.yml
 evaluation_interval: 30s
@@ -387,3 +389,248 @@ tests:
             value: 0
           - labels: '{partition="q"}'
             value: 2
+  # Case D, the Slurm exporter path, measured on ParallelCluster 3.16.3: a
+  # second partition over the two nodes of the first, and one 2-CPU job. The
+  # static node has 2 of its 4 CPUs allocated (mix), and the dynamic node, 4
+  # CPUs, is powered down (idle~). The exporter counts each node once: 8
+  # CPUs, 6 of them idle. Its per-partition series add up to 4 allocated and
+  # 12 idle CPUs. The snapshot writes only its health families.
+  - interval: 30s
+    input_series:
+      - series: 'node_textfile_mtime_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",file="/textfile/slurm_snapshot.prom"}'
+        values: '0+30x10'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="scontrol"}'
+        values: '1x10'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="squeue"}'
+        values: '1x10'
+      - series: 'up{job="slurm_exporter",instance="localhost:9092"}'
+        values: '1x10'
+      - series: 'slurm_cpus_total{job="slurm_exporter",instance="localhost:9092"}'
+        values: '8x10'
+      - series: 'slurm_cpus_idle{job="slurm_exporter",instance="localhost:9092"}'
+        values: '6x10'
+      - series: 'slurm_cpus_per_state{job="slurm_exporter",instance="localhost:9092",state="mix"}'
+        values: '4x10'
+      - series: 'slurm_cpus_per_state{job="slurm_exporter",instance="localhost:9092",state="idle~"}'
+        values: '4x10'
+      - series: 'slurm_partition_alloc_cpus{job="slurm_exporter",instance="localhost:9092",partition="cpu*",state="mix"}'
+        values: '2x10'
+      - series: 'slurm_partition_alloc_cpus{job="slurm_exporter",instance="localhost:9092",partition="cpux",state="mix"}'
+        values: '2x10'
+      - series: 'slurm_partition_idle_cpus{job="slurm_exporter",instance="localhost:9092",partition="cpu*"}'
+        values: '6x10'
+      - series: 'slurm_partition_idle_cpus{job="slurm_exporter",instance="localhost:9092",partition="cpux"}'
+        values: '6x10'
+    promql_expr_test:
+      # The allocated CPUs, and the idle CPUs without those of the powered-down node.
+      - expr: 'cluster:slurm_cpus:sum'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'cluster:slurm_cpus:sum{state="allocated"}'
+            value: 2
+          - labels: 'cluster:slurm_cpus:sum{state="idle"}'
+            value: 2
+      - expr: 'sum(slurm_partition_alloc_cpus)'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 4
+      - expr: 'cluster:slurm_source:up'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'cluster:slurm_source:up'
+            value: 1
+      - expr: 'slurm_snapshot:nodes_fresh'
+        eval_time: 2m
+        exp_samples: []
+  # Case E, the Slurm exporter path with nodes that sinfo counts as other. One
+  # node has 2 of its 4 CPUs allocated (mix), one is powered down (idle~), one
+  # is down and powered down (down~), and one is drained (drain), 4 CPUs each.
+  # sinfo shows CPUS(A/I/O/T) 2/6/8/16. The 8 CPUs of the down and the drained
+  # node are neither allocated nor idle: they are left out of the allocated
+  # CPUs, and the down~ node's CPUs are not taken out of the idle CPUs.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="slurm_exporter",instance="localhost:9092"}'
+        values: '1x10'
+      - series: 'slurm_cpus_total{job="slurm_exporter",instance="localhost:9092"}'
+        values: '16x10'
+      - series: 'slurm_cpus_idle{job="slurm_exporter",instance="localhost:9092"}'
+        values: '6x10'
+      - series: 'slurm_cpus_per_state{job="slurm_exporter",instance="localhost:9092",state="mix"}'
+        values: '4x10'
+      - series: 'slurm_cpus_per_state{job="slurm_exporter",instance="localhost:9092",state="idle~"}'
+        values: '4x10'
+      - series: 'slurm_cpus_per_state{job="slurm_exporter",instance="localhost:9092",state="down~"}'
+        values: '4x10'
+      - series: 'slurm_cpus_per_state{job="slurm_exporter",instance="localhost:9092",state="drain"}'
+        values: '4x10'
+    promql_expr_test:
+      - expr: 'cluster:slurm_cpus:sum'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'cluster:slurm_cpus:sum{state="allocated"}'
+            value: 2
+          - labels: 'cluster:slurm_cpus:sum{state="idle"}'
+            value: 2
+  # Case F, cluster:slurm_source:up with one source at a time. First the Slurm
+  # exporter, until 2m. Then it stops: its target is down and its series end.
+  # The snapshot is fresh all along and, as on the exporter path, holds no
+  # node data, so no source supplies data from 2m30s.
+  - interval: 30s
+    input_series:
+      - series: 'node_textfile_mtime_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",file="/textfile/slurm_snapshot.prom"}'
+        values: '0+30x10'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="scontrol"}'
+        values: '1x10'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="squeue"}'
+        values: '1x10'
+      - series: 'up{job="slurm_exporter",instance="localhost:9092"}'
+        values: '1x4 0x6'
+      - series: 'slurm_cpus_total{job="slurm_exporter",instance="localhost:9092"}'
+        values: '8x4 stale'
+      - series: 'slurm_cpus_idle{job="slurm_exporter",instance="localhost:9092"}'
+        values: '6x4 stale'
+    promql_expr_test:
+      - expr: 'cluster:slurm_source:up'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'cluster:slurm_source:up'
+            value: 1
+      - expr: 'slurm_snapshot:fresh'
+        eval_time: 2m30s
+        exp_samples:
+          - labels: 'slurm_snapshot:fresh'
+            value: 0
+      - expr: 'cluster:slurm_source:up'
+        eval_time: 2m30s
+        exp_samples: []
+      - expr: 'cluster:slurm_cpus:sum'
+        eval_time: 2m30s
+        exp_samples: []
+      # The dashboards' zero-fill: 0 while a source supplies data, and nothing after.
+      - expr: '(vector(0) and on() cluster:slurm_source:up{job=""})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: '(vector(0) and on() cluster:slurm_source:up{job=""})'
+        eval_time: 2m30s
+        exp_samples: []
+  # Case G, the Slurm exporter answers, and slurmctld doesn't. The exporter's
+  # sinfo fails, so it serves no node series, while its target stays up. No
+  # source supplies data.
+  - interval: 30s
+    input_series:
+      - series: 'node_textfile_mtime_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",file="/textfile/slurm_snapshot.prom"}'
+        values: '0+30x10'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="scontrol"}'
+        values: '1x10'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="squeue"}'
+        values: '1x10'
+      - series: 'up{job="slurm_exporter",instance="localhost:9092"}'
+        values: '1x10'
+      - series: 'slurm_node_scrape_error{job="slurm_exporter",instance="localhost:9092"}'
+        values: '0+1x10'
+    promql_expr_test:
+      - expr: 'cluster:slurm_source:up'
+        eval_time: 2m
+        exp_samples: []
+  # Case H, Slurm's native endpoints alone, as on an AWS PCS login node whose
+  # snapshot is stale: one endpoint that answers is enough. From 2m30s none
+  # answers, and slurmctld's last series are still in the lookback window.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions"}'
+        values: '1x4 0x6'
+      - series: 'up{job="slurm_openmetrics_scheduler",instance="localhost:6820",slurm_endpoint="scheduler"}'
+        values: '0x10'
+      - series: 'slurm_partition_nodes_cpus_alloc{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '3x4 stale'
+    promql_expr_test:
+      - expr: 'cluster:slurm_source:up'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'cluster:slurm_source:up'
+            value: 1
+      - expr: 'cluster:slurm_cpus:sum{state="allocated"}'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'cluster:slurm_cpus:sum{state="allocated"}'
+            value: 3
+      - expr: 'cluster:slurm_source:up'
+        eval_time: 2m30s
+        exp_samples: []
+  # Case I, the snapshot alone, on an AWS PCS login node that can't reach
+  # slurmctld's endpoints: a fresh snapshot with node data is a source.
+  - interval: 30s
+    input_series:
+      - series: 'node_textfile_mtime_seconds{job="login_node",instance="localhost:9100",instance_name="HeadNode",file="/textfile/slurm_snapshot.prom"}'
+        values: '0+30x10'
+      - series: 'slurm_snapshot_partition_nodes{job="login_node",instance="localhost:9100",instance_name="HeadNode",partition="cpu",state="idle"}'
+        values: '1x10'
+      - series: 'up{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions"}'
+        values: '0x10'
+    promql_expr_test:
+      - expr: 'cluster:slurm_source:up'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'cluster:slurm_source:up'
+            value: 1
+  # Case J, the backfill cycles under a counter's name, from each path. On
+  # the native path the count grows by 2 a minute. On the exporter path it
+  # grows by 1 a minute and starts again at 0 at 5m, as when sdiag's counters
+  # are reset. Slurm Detail's Backfill Cycles per Minute reads their rate.
+  - interval: 30s
+    input_series:
+      - series: 'slurm_bf_cycle_cnt{job="slurm_openmetrics_scheduler",instance="localhost:6820",slurm_endpoint="scheduler"}'
+        values: '0+1x20'
+      - series: 'slurm_backfill_cycle_counter{job="slurm_exporter",instance="localhost:9092"}'
+        values: '100 100 101 101 102 102 103 103 104 104 0 0 1 1 2 2 3 3 4 4 5'
+    promql_expr_test:
+      - expr: 'slurm_backfill_cycles_total'
+        eval_time: 10m
+        exp_samples:
+          - labels: 'slurm_backfill_cycles_total{job="slurm_openmetrics_scheduler",instance="localhost:6820",slurm_endpoint="scheduler"}'
+            value: 20
+          - labels: 'slurm_backfill_cycles_total{job="slurm_exporter",instance="localhost:9092"}'
+            value: 5
+      - expr: 'sum(rate(slurm_backfill_cycles_total{slurm_endpoint="scheduler"}[5m])) * 60'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+      - expr: 'sum(rate(slurm_backfill_cycles_total{job="slurm_exporter"}[5m])) * 60'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      # The count itself is still recorded from the native series only.
+      - expr: 'slurm_backfill_cycle_counter{job!="slurm_exporter"}'
+        eval_time: 10m
+        exp_samples:
+          - labels: 'slurm_backfill_cycle_counter{job="slurm_openmetrics_scheduler",instance="localhost:6820",slurm_endpoint="scheduler"}'
+            value: 20
+  # Case K, slurm_snapshot:jobs_fresh, the age of slurm_jobs.prom: present at
+  # 149 s, at 2m, and absent at 151 s, at 2m30s. The age of slurm_snapshot.prom
+  # doesn't count.
+  - interval: 30s
+    input_series:
+      - series: 'node_textfile_mtime_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",file="/textfile/slurm_jobs.prom"}'
+        values: '-29x4 -1x6'
+      - series: 'node_textfile_mtime_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",file="/textfile/slurm_snapshot.prom"}'
+        values: '0+30x10'
+    promql_expr_test:
+      - expr: 'slurm_snapshot:jobs_fresh'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_snapshot:jobs_fresh'
+            value: 149
+      - expr: 'slurm_snapshot:jobs_fresh'
+        eval_time: 2m30s
+        exp_samples: []
+      - expr: 'slurm_snapshot:fresh'
+        eval_time: 2m30s
+        exp_samples:
+          - labels: 'slurm_snapshot:fresh'
+            value: 0

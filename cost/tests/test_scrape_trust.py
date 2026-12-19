@@ -24,8 +24,9 @@ must reach Prometheus only from the monitoring node's own sources:
     don't listen. Each target keeps the instance label that the name gave
     it, so no series changes.
   - RuleSourceTest: every selector of prometheus/rules/pcs-compat.yml names
-    its source, and MonitoringInstallFailed reads only a compute node's
-    node_exporter.
+    its source (the Slurm snapshot, Slurm's native series, the Slurm
+    exporter, Prometheus's up for the native jobs, or a rule output), and
+    MonitoringInstallFailed reads only a compute node's node_exporter.
 
 The configs and the expressions are ours, so standard-library scans are
 enough.
@@ -91,7 +92,7 @@ TARGETS = (
      {"job": "ec2_instances", "instance_name": "Compute", "instance": "10.0.0.11:9400"}, DCGM),
     ("an instance named like the head node, port 9400",
      {"job": "ec2_instances", "instance_name": "HeadNode", "instance": "10.0.0.12:9400"}, DCGM),
-    ("an instance without a Name tag, port 9100",
+    ("a target without the instance_name label, port 9100",
      {"job": "ec2_instances", "instance": "10.0.0.13:9100"}, OWN + DCGM),
     ("a RES desktop, port 9100",
      {"job": "res_instances", "instance_name": "RES", "instance": "10.0.0.14:9100"}, OWN + DCGM),
@@ -116,6 +117,10 @@ TARGETS_RE = re.compile(r"^(\s*)- targets: \[([^\]]*)\]\s*$")
 ADDRESS_RE = re.compile(r"(\d{1,3}(?:\.\d{1,3}){3}|__SLURMCTLD_IP__):(\d+)")
 
 NATIVE_SOURCE = 'job=~"slurm_openmetrics.*"'
+EXPORTER_SOURCE = 'job="slurm_exporter"'
+# How many selectors of pcs-compat.yml read Slurm's native series, the Slurm
+# exporter's series, and Prometheus's up.
+NATIVE_EXPORTER_UP = (67, 7, 1)
 INSTALL_FAILED = ('aws_parallelcluster_monitoring_install_failed'
                   '{job="ec2_instances", instance_name="Compute", instance=~".+:9100"} == 1')
 
@@ -315,15 +320,21 @@ def static_target_problems(name, text):
 
 def rule_source_problems(exprs):
     """Selectors of pcs-compat.yml that don't name their source: {job=""}
-    for a rule output, q.S for the snapshot's series, NATIVE_SOURCE for
-    Slurm's native series. Returns (problems, {kind: count})."""
-    problems, counts = [], {"rule output": 0, "snapshot": 0, "native": 0}
+    for a rule output, q.S for the snapshot's series, EXPORTER_SOURCE for
+    the Slurm exporter's series, NATIVE_SOURCE for Slurm's native series and
+    for Prometheus's up, which each target has. Returns (problems, {kind:
+    count})."""
+    problems, counts = [], {"rule output": 0, "snapshot": 0, "native": 0, "exporter": 0, "up": 0}
     for expr in exprs:
         for name, block in metric_selectors(expr):
             if ":" in name:
                 kind, ok = "rule output", block == q.RULE_SELECTOR
             elif name.startswith(("slurm_snapshot_", "node_textfile_")):
                 kind, ok = "snapshot", block is not None and q.S in block
+            elif name == "up":
+                kind, ok = "up", block is not None and NATIVE_SOURCE in block
+            elif block is not None and EXPORTER_SOURCE in block:
+                kind, ok = "exporter", True
             else:
                 kind, ok = "native", block is not None and NATIVE_SOURCE in block
             counts[kind] += 1
@@ -360,19 +371,22 @@ class DiscoveryFilterTest(unittest.TestCase):
 
     def test_only_the_parallelcluster_jobs_can_name_a_target_headnode(self):
         # The second rule keeps every name from instance_name="HeadNode".
-        # On ParallelCluster the label is the instance's Name tag: in the
-        # compute fleet's job, whose targets are tagged as compute nodes,
-        # and in the head node's own scrape config, which has no filter. On
-        # AWS PCS and for RES the label is a constant.
+        # On ParallelCluster the label is the node type that ParallelCluster's
+        # parallelcluster:node-type tag gives the instance: in the compute
+        # fleet's job, whose targets are tagged as compute nodes, and in the
+        # head node's own scrape config, which has no filter. The Name tag
+        # is not read: a Name tag in the cluster's Tags replaces the head
+        # node's. On AWS PCS and for RES the label is a constant.
         pattern = re.compile(r"^      - (?:source_labels: \[([^\]]*)\]\n        )?target_label: instance_name\n"
                              r"(?:        replacement: (\S+)\n)?", re.M)
         cases = DISCOVERY_JOBS + ((HEAD_NODE_CONFIG, HEAD_NODE_JOB),)
-        for (config, job), expected in zip(cases, (("__meta_ec2_tag_Name", ""), ("", "Compute"), ("", "RES"),
-                                                   ("__meta_ec2_tag_Name", ""))):
+        node_type = ("__meta_ec2_tag_parallelcluster_node_type", "")
+        for (config, job), expected in zip(cases, (node_type, ("", "Compute"), ("", "RES"), node_type)):
             with self.subTest(config=config, job=job):
                 text = q.jobs(q.read(os.path.join(q.PROMETHEUS, config)))[job]
                 self.assertEqual(text.count("target_label: instance_name\n"), 1)
                 self.assertEqual([(m.group(1) or "", m.group(2) or "") for m in pattern.finditer(text)], [expected])
+                self.assertNotIn("__meta_ec2_tag_Name]\n        target_label: instance_name", text)
 
     def test_each_rule_is_needed(self):
         # Without any one of the five rules, some target keeps another set
@@ -567,19 +581,46 @@ class RuleSourceTest(unittest.TestCase):
     def test_every_selector_names_its_source(self):
         problems, counts = rule_source_problems(q.rule_expressions(self.text))
         self.assertEqual(problems, [])
-        self.assertEqual(counts["native"], 57)
+        self.assertEqual((counts["native"], counts["exporter"], counts["up"]), NATIVE_EXPORTER_UP)
         self.assertGreater(counts["snapshot"], 0)
         self.assertGreater(counts["rule output"], 0)
 
+    def occurrences(self, text):
+        """Where text occurs in the rule file, outside its comments."""
+        return [m.start() for m in re.finditer(re.escape(text), self.text)
+                if not self.text[:m.start()].rsplit("\n", 1)[-1].lstrip().startswith("#")]
+
     def test_the_scan_catches_each_native_selector_without_a_source(self):
+        # Slurm's native series, and Prometheus's up of the native jobs.
         block = "{%s}" % NATIVE_SOURCE
-        starts = [m.start() for m in re.finditer(re.escape(block), self.text)
-                  if not self.text[:m.start()].rsplit("\n", 1)[-1].lstrip().startswith("#")]
-        self.assertEqual(len(starts), 57)
+        starts = self.occurrences(block)
+        self.assertEqual(len(starts), NATIVE_EXPORTER_UP[0] + NATIVE_EXPORTER_UP[2])
         for start in starts:
             copy = self.text[:start] + self.text[start + len(block):]
             problems, _ = rule_source_problems(q.rule_expressions(copy))
             self.assertEqual(len(problems), 1, start)
+
+    def test_the_scan_catches_each_exporter_selector_without_a_source(self):
+        # Without its job, a selector of the Slurm exporter's series would
+        # read a series of that name from any target.
+        starts = self.occurrences(EXPORTER_SOURCE)
+        self.assertEqual(len(starts), NATIVE_EXPORTER_UP[1])
+        for start in starts:
+            copy = (self.text[:start] + self.text[start + len(EXPORTER_SOURCE):]).replace("{,", "{")
+            problems, counts = rule_source_problems(q.rule_expressions(copy))
+            self.assertEqual(len(problems), 1, start)
+            self.assertEqual(counts["exporter"], NATIVE_EXPORTER_UP[1] - 1, start)
+
+    def test_the_scan_catches_up_of_another_job(self):
+        # Every target has an up series: the rules read only that of the
+        # jobs that scrape slurmctld.
+        selector = "up{%s}" % NATIVE_SOURCE
+        self.assertEqual(len(self.occurrences(selector)), NATIVE_EXPORTER_UP[2])
+        for other in ("up", 'up{job="ec2_instances"}', 'up{job=~".+"}', 'up{instance_name="HeadNode"}'):
+            with self.subTest(selector=other):
+                copy = self.text.replace(selector, other)
+                problems, _ = rule_source_problems(q.rule_expressions(copy))
+                self.assertEqual(len(problems), NATIVE_EXPORTER_UP[2])
 
     def test_install_failed_alert_reads_only_a_compute_nodes_node_exporter(self):
         text = q.read(HEALTH)
