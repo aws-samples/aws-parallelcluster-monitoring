@@ -192,6 +192,8 @@ check_compose() {
     echo "== head node: listen addresses, the credentials group and AWS credentials"
     expect head "prometheus listens on 127.0.0.1:9090" \
         '.services.prometheus.command | index("--web.listen-address=127.0.0.1:9090") != null'
+    expect head "prometheus answers no cross-origin request (an empty --web.cors.origin)" \
+        '.services.prometheus.command | index("--web.cors.origin=") != null'
     expect head "pushgateway listens on 127.0.0.1:9091" \
         '.services.pushgateway.command | index("--web.listen-address=127.0.0.1:9091") != null'
     # No user: the image's, uid 472, owns the socket's directory.

@@ -41,7 +41,7 @@ tests:
               instance_id: i-0aaa
             exp_annotations:
               summary: 'Compute node i-0aaa sends no metrics'
-              description: 'Prometheus has not reached node_exporter on 10.0.0.11:9100 for 15 minutes. Check /var/log/parallelcluster-monitoring-install.log on the node. Causes: a failed install kept by post-install.sh --compute-failure=continue, a queue or node group that does not run the installer, or a security group that blocks port 9100 from the head or login node.'
+              description: 'Prometheus has had no successful scrape of node_exporter on 10.0.0.11:9100 for 15 minutes. Check /var/log/parallelcluster-monitoring-install.log on the node. Causes: a failed install kept by post-install.sh --compute-failure=continue, a queue or node group that does not run the installer, a security group that blocks port 9100 from the head or login node, or a node that sent more than 50,000 samples, or a body over 10 MB, in one scrape (the error of the target on the Prometheus targets page then says sample limit exceeded or body size limit exceeded).'
       - eval_time: 30m
         alertname: ComputeNodeNotMonitored
         exp_alerts:
@@ -53,7 +53,7 @@ tests:
               instance_id: i-0aaa
             exp_annotations:
               summary: 'Compute node i-0aaa sends no metrics'
-              description: 'Prometheus has not reached node_exporter on 10.0.0.11:9100 for 15 minutes. Check /var/log/parallelcluster-monitoring-install.log on the node. Causes: a failed install kept by post-install.sh --compute-failure=continue, a queue or node group that does not run the installer, or a security group that blocks port 9100 from the head or login node.'
+              description: 'Prometheus has had no successful scrape of node_exporter on 10.0.0.11:9100 for 15 minutes. Check /var/log/parallelcluster-monitoring-install.log on the node. Causes: a failed install kept by post-install.sh --compute-failure=continue, a queue or node group that does not run the installer, a security group that blocks port 9100 from the head or login node, or a node that sent more than 50,000 samples, or a body over 10 MB, in one scrape (the error of the target on the Prometheus targets page then says sample limit exceeded or body size limit exceeded).'
       # No node exports the failure metric here.
       - eval_time: 30m
         alertname: MonitoringInstallFailed

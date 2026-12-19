@@ -61,6 +61,13 @@ services:
       - '--web.external-url=/prometheus/'
       - '--web.route-prefix=/'
       - '--web.listen-address=127.0.0.1:9090'
+      # No CORS header for any origin: the empty pattern matches none. By
+      # default Prometheus answers every origin, so a web page of another
+      # site, open in the browser of someone who reaches /prometheus/
+      # through SSM port forwarding, could read the API. Grafana queries
+      # Prometheus from its server, and Prometheus's own pages come from
+      # the same origin: neither needs the header.
+      - '--web.cors.origin='
 
   grafana:
     container_name: grafana

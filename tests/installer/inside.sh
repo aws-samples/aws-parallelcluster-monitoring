@@ -525,12 +525,14 @@ role_checks() {
         check "[pcsla] log has 'PCS identity from node lifecycle action: cluster ${PCS_CLUSTER}, node group ${LA_GROUP}, role ${node_type} (${LA_ROLE_SOURCE})'" \
             has_text "[monitoring-install] PCS identity from node lifecycle action: cluster ${PCS_CLUSTER}, node group ${LA_GROUP}, role ${node_type} (${LA_ROLE_SOURCE})" "${LOG}"
     fi
-    local f
+    local f limited
     case "${ROLE}" in
         pc-head|pcs-login|pcsla-login)
             if [[ "${ROLE}" == pc-head ]]; then
                 check "[head] prometheus.yml filters on the cluster name localtest" \
                     has_text "values: ['localtest']" "${TREE}/prometheus/prometheus.yml"
+                check_eq "[head] prometheus.yml: scrape configs of the head node's own node_exporter (ec2_instances_head_node)" \
+                    "$(count_text "job_name: 'ec2_instances_head_node'" "${TREE}/prometheus/prometheus.yml")" 1
                 check "[head] log has 'Verified SHA-256 of prometheus-slurm-exporter_linux_amd64.tar.gz'" \
                     has_text 'Verified SHA-256 of prometheus-slurm-exporter_linux_amd64.tar.gz' "${LOG}"
                 check "[head] /usr/bin/prometheus-slurm-exporter is installed" test -x /usr/bin/prometheus-slurm-exporter
@@ -541,12 +543,23 @@ role_checks() {
                     has_text "'10.0.0.10:6817'" "${TREE}/prometheus/prometheus.yml"
                 check "[login] prometheus.yml has the cluster ID pcs_localtest0001" \
                     has_text "'pcs_localtest0001'" "${TREE}/prometheus/prometheus.yml"
+                check_eq "[login] prometheus.yml: ec2_instances_head_node scrape configs (ParallelCluster only)" \
+                    "$(count_text "job_name: 'ec2_instances_head_node'" "${TREE}/prometheus/prometheus.yml")" 0
             fi
             for f in prometheus/prometheus.yml cloudwatch-exporter/config.yml \
                      grafana/datasources/datasource.yml compose/head.yml; do
                 check_not "[${node_type}] no __PLACEHOLDER__ left in ${f} (the retention anchor comment aside)" \
                     placeholder_left "${TREE}/${f}"
             done
+            # One limit of each kind per job that scrapes compute nodes or
+            # RES desktops, and nowhere else.
+            limited="$(grep -c -E "^  - job_name: '(ec2|res)_instances'$" "${TREE}/prometheus/prometheus.yml" || true)"
+            check_eq "[${node_type}] prometheus.yml: 'sample_limit: 50000' lines, for ${limited} job(s) with untrusted targets" \
+                "$(grep -c -E '^ *sample_limit:' "${TREE}/prometheus/prometheus.yml" || true) $(grep -c -x -F '    sample_limit: 50000' "${TREE}/prometheus/prometheus.yml" || true)" \
+                "${limited} ${limited}"
+            check_eq "[${node_type}] prometheus.yml: 'body_size_limit: 10MB' lines, for ${limited} job(s) with untrusted targets" \
+                "$(grep -c -E '^ *body_size_limit:' "${TREE}/prometheus/prometheus.yml" || true) $(grep -c -x -F '    body_size_limit: 10MB' "${TREE}/prometheus/prometheus.yml" || true)" \
+                "${limited} ${limited}"
             check_eq "[${node_type}] prometheus.yml retention time" "$(retention_time)" 15d
             if [[ ! -e "${ENVF}" ]]; then
                 check_eq "[${node_type}] prometheus.yml retention size (default: a quarter of the Docker root's file system)" \

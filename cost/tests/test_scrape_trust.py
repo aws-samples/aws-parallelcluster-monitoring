@@ -9,6 +9,10 @@ must reach Prometheus only from the monitoring node's own sources:
     (ec2_instances and res_instances) drop those names, and keep only DCGM_*
     from port 9400, where any process can listen while dcgm-exporter
     doesn't. The five rules are applied here as Prometheus applies them.
+  - ScrapeLimitTest: those jobs also bound what one scrape can bring, and
+    the ParallelCluster head node's own node_exporter, which serves one
+    series per running job and node, is scraped by a config of its own,
+    without a limit, under the same job label.
   - ReservedNamesTest: every metric name that a dashboard or a rule file
     reads is one that the filter reserves, a per-node name (node_*, DCGM_*)
     or one of three names listed here, and the pushgateway job drops the
@@ -57,6 +61,12 @@ FILTER = [
      "target_label": "__tmp_drop", "replacement": ""},
     {"source_labels": ["__tmp_drop"], "regex": ".+", "action": "drop"},
 ]
+# The scrape config of the ParallelCluster head node's own node_exporter.
+HEAD_NODE_CONFIG, HEAD_NODE_JOB = "prometheus.yml", "ec2_instances_head_node"
+# What one scrape of a target of the discovery jobs may bring.
+LIMITS = {"sample_limit": "50000", "body_size_limit": "10MB"}
+LIMIT_RE = re.compile(r"^\s*(sample_limit|body_size_limit|label_limit|label_name_length_limit|"
+                      r"label_value_length_limit|target_limit|keep_dropped_targets):\s*(\S+)\s*$", re.M)
 # The second drop rule of the pushgateway job. The first is q.DROP_REGEX.
 PUSH_DROP_REGEX = "slurm_.+|cluster:.+|aws_efs_.+|aws_fsx_.+|aws_parallelcluster_monitoring_.+|up"
 
@@ -72,7 +82,7 @@ DCGM = ("DCGM_FI_DEV_GPU_UTIL_RATIO", "DCGM_EXP_XID_ERRORS_COUNT")
 NAMES = RESERVED + OWN + DCGM
 # (target, its labels, the names that Prometheus keeps from it).
 TARGETS = (
-    ("the head node, port 9100",
+    ("a target named HeadNode, port 9100 (the second rule)",
      {"job": "ec2_instances", "instance_name": "HeadNode", "instance": "10.0.0.10:9100"}, RESERVED + OWN + DCGM),
     ("a compute node, port 9100",
      {"job": "ec2_instances", "instance_name": "Compute", "instance": "10.0.0.11:9100"}, OWN + DCGM),
@@ -346,14 +356,17 @@ class DiscoveryFilterTest(unittest.TestCase):
                             out = relabel(rules, dict(target, __name__=name, **served))
                             self.assertEqual([k for k in out or {} if k.startswith("__tmp")], [])
 
-    def test_only_the_parallelcluster_job_can_name_a_target_headnode(self):
+    def test_only_the_parallelcluster_jobs_can_name_a_target_headnode(self):
         # The second rule keeps every name from instance_name="HeadNode".
-        # On ParallelCluster the head node is a target of the job, named by
-        # its Name tag. On AWS PCS and for RES the label is a constant.
+        # On ParallelCluster the label is the instance's Name tag: in the
+        # compute fleet's job, whose targets are tagged as compute nodes,
+        # and in the head node's own scrape config, which has no filter. On
+        # AWS PCS and for RES the label is a constant.
         pattern = re.compile(r"^      - (?:source_labels: \[([^\]]*)\]\n        )?target_label: instance_name\n"
                              r"(?:        replacement: (\S+)\n)?", re.M)
-        for (config, job), expected in zip(DISCOVERY_JOBS, (("__meta_ec2_tag_Name", ""), ("", "Compute"),
-                                                            ("", "RES"))):
+        cases = DISCOVERY_JOBS + ((HEAD_NODE_CONFIG, HEAD_NODE_JOB),)
+        for (config, job), expected in zip(cases, (("__meta_ec2_tag_Name", ""), ("", "Compute"), ("", "RES"),
+                                                   ("__meta_ec2_tag_Name", ""))):
             with self.subTest(config=config, job=job):
                 text = q.jobs(q.read(os.path.join(q.PROMETHEUS, config)))[job]
                 self.assertEqual(text.count("target_label: instance_name\n"), 1)
@@ -368,6 +381,83 @@ class DiscoveryFilterTest(unittest.TestCase):
             with self.subTest(without_rule=i + 1):
                 rules = FILTER[:i] + FILTER[i + 1:]
                 self.assertNotEqual([kept_names(rules, target) for _, target, _ in TARGETS], expected)
+
+
+def node_type_filters(job):
+    """(port, the values of the parallelcluster:node-type filter) for each
+    discovery of a scrape job (its text from q.jobs)."""
+    return [(int(port), [value.strip() for value in values.split(",")]) for port, values in re.findall(
+        r"^      - port: (\d+)\n(?:        .*\n)*?          - name: tag:parallelcluster:node-type\n"
+        r"            values: \[([^\]]*)\]\n", job, re.M)]
+
+
+class ScrapeLimitTest(unittest.TestCase):
+    """Up to v3.4.4 no scrape job had a limit: one scrape of a process on a
+    compute node could bring any number of series."""
+
+    def test_the_discovery_jobs_bound_one_scrape(self):
+        for config, job in DISCOVERY_JOBS:
+            with self.subTest(config=config, job=job):
+                text = q.jobs(q.read(os.path.join(q.PROMETHEUS, config)))[job]
+                self.assertEqual(dict(LIMIT_RE.findall(text)), LIMITS)
+                # At the job's own level, not inside a discovery or a rule.
+                for name, value in LIMITS.items():
+                    self.assertIn("\n    %s: %s\n" % (name, value), text)
+
+    def test_no_other_job_has_a_limit(self):
+        # The monitoring node's own targets: the Slurm jobs, the head or
+        # login node's node_exporter, cloudwatch-exporter and Prometheus. A
+        # limit there would blank the cost and Slurm panels of a busy
+        # cluster.
+        discovery = dict((config, job) for config, job in DISCOVERY_JOBS)
+        for name in sorted(os.path.basename(path) for path in glob.glob(os.path.join(q.PROMETHEUS, "*.yml"))):
+            text = q.read(os.path.join(q.PROMETHEUS, name))
+            blocks = q.jobs(text)
+            with self.subTest(config=name):
+                self.assertGreater(len(blocks), 0)
+                limited = sorted(job for job, block in blocks.items() if LIMIT_RE.search(block))
+                self.assertEqual(limited, [discovery[name]] if name in discovery else [])
+                # And none outside a job, such as in the global section.
+                self.assertEqual(len(LIMIT_RE.findall(q.without_comments(text))),
+                                 sum(len(LIMIT_RE.findall(block)) for block in blocks.values()))
+
+    def test_the_head_node_has_its_own_scrape_config(self):
+        blocks = q.jobs(q.read(os.path.join(q.PROMETHEUS, HEAD_NODE_CONFIG)))
+        head, fleet = blocks[HEAD_NODE_JOB], blocks["ec2_instances"]
+        # Only the head node, on node_exporter's port.
+        self.assertEqual(node_type_filters(head), [(9100, ["HeadNode"])])
+        # And the compute fleet's job no longer discovers it.
+        self.assertEqual(node_type_filters(fleet), [(9100, ["Compute"]), (9400, ["Compute"])])
+        # It keeps every name, without a limit.
+        self.assertNotIn("metric_relabel_configs", head)
+        self.assertIsNone(LIMIT_RE.search(head))
+        # Of this cluster, while it runs, at the compute fleet's interval.
+        for line in ("    scrape_interval: 5s\n", "            values: ['__PC_CLUSTER_NAME__']\n",
+                     "            values: [running]\n"):
+            self.assertEqual(head.count(line), 1, line)
+            self.assertIn(line, fleet)
+
+    def test_its_series_keep_the_job_label_of_the_compute_fleet(self):
+        # The cost rules and panels select job=~"ec2_instances|login_node"
+        # (q.S), and the head node's dashboards its other labels: the same
+        # relabel rules as the compute fleet's job, then the job label.
+        blocks = q.jobs(q.read(os.path.join(q.PROMETHEUS, HEAD_NODE_CONFIG)))
+        relabel = re.compile(r"^    relabel_configs:\n((?:      .*\n|        .*\n)+)", re.M)
+        head = relabel.search(blocks[HEAD_NODE_JOB]).group(1)
+        fleet = relabel.search(blocks["ec2_instances"]).group(1)
+        job_rule = "      - target_label: job\n        replacement: ec2_instances\n"
+        self.assertEqual(head, fleet + job_rule)
+        self.assertIn('job=~"ec2_instances|login_node"', q.S)
+
+    def test_only_the_parallelcluster_config_has_it(self):
+        for name in ("prometheus-pcs.yml", "prometheus-res.yml", "scrape-slurm-native.yml",
+                     "scrape-slurm-exporter.yml"):
+            with self.subTest(config=name):
+                text = q.read(os.path.join(q.PROMETHEUS, name))
+                self.assertNotIn(HEAD_NODE_JOB, q.jobs(text))
+                self.assertNotIn("target_label: job\n", q.without_comments(text))
+        # On AWS PCS the login node's node_exporter has a static job.
+        self.assertIn("login_node", q.jobs(q.read(os.path.join(q.PROMETHEUS, "prometheus-pcs.yml"))))
 
 
 class ReservedNamesTest(unittest.TestCase):
