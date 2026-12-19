@@ -270,7 +270,9 @@ check_compose() {
     expect head "cloudwatch-exporter is published on 127.0.0.1:9106 only, off the host network" \
         '(.services["cloudwatch-exporter"].ports | map({host_ip, target, published})) == [{"host_ip":"127.0.0.1","target":9106,"published":"9106"}] and .services["cloudwatch-exporter"].network_mode == null'
     # A directory, not config.yml alone: the container must see the file that
-    # the installer's tar and sed -i replace.
+    # the installer's tar and sed -i replace. The exporter reads the file
+    # when it starts, so a release that changes config.yml alone must also
+    # restart the container: the installer doesn't.
     expect head "cloudwatch-exporter reads the install tree's cloudwatch-exporter directory, read-only" \
         '[.services["cloudwatch-exporter"].volumes[] | select(.target | startswith("/config")) | {source, target, read_only}]
          == [{"source":"/opt/aws-parallelcluster-monitoring/cloudwatch-exporter","target":"/config","read_only":true}]'
