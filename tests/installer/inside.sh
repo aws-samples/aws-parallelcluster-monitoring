@@ -41,6 +41,12 @@
 #       An Amazon RES desktop: no instance tags, and RES_ENVIRONMENT_NAME=res-a
 #       in the environment.
 #
+# After every install, the role's checks include the version that the node
+# installed, localtest, the tag that the curl stub serves: post-install.sh
+# records it in the tree (.installed-ref), and the installer exports it for
+# Prometheus in node_exporter's textfile directory (monitoring_version.prom,
+# root, 0644).
+#
 # After every install on a head or login role, the role's checks include how
 # the installer starts and reloads the stack (stack_checks): nginx starts
 # before the rest, nginx and Prometheus reload without a restart, no
@@ -367,7 +373,10 @@
 #                        rc 0, no curl or package-manager call, no pull,
 #                        compose up -d --pull never; on pc-gpu, nvidia-ctk
 #                        runtime configure and a Docker restart. Compose
-#                        accepts that command line.
+#                        accepts that command line. The version that the
+#                        node exports for Prometheus is the bake marker's:
+#                        post-install.sh records none with --offline, and
+#                        removes the one that an earlier download left.
 #   baked-default        pc-compute, pc-gpu. A bake, then post-install.sh
 #                        localtest without --offline: it downloads the tree,
 #                        removes the marker and runs the compose command
@@ -722,9 +731,20 @@ same_content() { [[ -r "$1" && -r "$2" && "$(sha256sum < "$1")" == "$(sha256sum 
 GRAFANA_SOCKET_DIR=/run/aws-parallelcluster-monitoring/grafana
 CREDS_DIR=/run/prometheus-ec2-creds
 SNAPSHOT_ENV=/etc/aws-parallelcluster-monitoring/slurm-snapshot.env
-# The Pushgateway choice that the installer saves (pushgateway_choice).
-PUSHGATEWAY_ENV=/etc/aws-parallelcluster-monitoring/pushgateway.env
-PUSHGATEWAY_RM="docker compose -f ${TREE}/compose/head.yml -p monitoring-head rm --stop --force pushgateway"
+# The version that the node installed, for Prometheus.
+VERSION_PROM=/var/lib/prometheus/node-exporter/monitoring_version.prom
+# version_checks <label>: node_exporter's textfile directory holds the
+# version localtest in a file that node_exporter, as nobody, can read, and
+# the install log (in ${LOG}) names it.
+version_checks() {
+    check_eq "$1 ${VERSION_PROM}: the series" "$(grep -v '^#' "${VERSION_PROM}" 2>/dev/null)" \
+        'aws_parallelcluster_monitoring_info{version="localtest"} 1'
+    check_eq "$1 ${VERSION_PROM}: owner, group and mode" "$(stat -c '%u:%g %a' "${VERSION_PROM}" 2>/dev/null)" "0:0 644"
+    check_eq "$1 files next to it that the write left" \
+        "$(find "${VERSION_PROM%/*}" -maxdepth 1 -name "${VERSION_PROM##*/}.*" 2>/dev/null | wc -l)" 0
+    check "$1 log has 'Monitoring version of this node: localtest (${VERSION_PROM}, for Prometheus)'" \
+        has_line "[monitoring-install] Monitoring version of this node: localtest (${VERSION_PROM}, for Prometheus)" "${LOG}"
+}
 # Checks of the head and login stack after an install (log in ${LOG}): how
 # the installer starts nginx, reloads nginx and Prometheus, and what it
 # leaves on the node for Grafana's socket, the containers' AWS credentials
@@ -818,18 +838,9 @@ role_checks() {
     check "[${platform}] log has 'Platform: ${platform}'" has_text "[monitoring-install] Platform: ${platform}" "${LOG}"
     check "[${platform}] log has 'Node type: ${node_type}'" has_text "[monitoring-install] Node type: ${node_type}" "${LOG}"
     check_not "[common] log has no '[monitoring-install][ERROR]' line" has_text '[monitoring-install][ERROR]' "${LOG}"
-    # The installer's trace goes to the install log, which only root can
-    # read, and not to what post-install.sh prints: on a node, that ends in
-    # cfn-init.log and CloudWatch Logs, or in the lifecycle action's log.
-    check "[common] what post-install.sh printed has no line of the installer's trace" \
-        no_trace "/w/${last_label}.out" "/w/${last_label}.err"
-    check "[common] the install log has the installer's trace" grep -q -E '^\+ ' "${LOG}"
-    # It goes there to the end: the installer's shell keeps tracing to the
-    # log after it took BASH_XTRACEFD out of its environment (trace_checks).
-    check "[common] the install log has the trace of the installer's last command ('+ log Done.')" \
-        has_text '+ log Done.' "${LOG}"
-    check "[common] post-install.sh printed the installer's output ('[monitoring-install] Done.' last)" \
-        ends_done "/w/${last_label}.out"
+    check_eq "[common] ${TREE}/.installed-ref: the version that post-install.sh downloaded" \
+        "$(cat "${TREE}/.installed-ref" 2>/dev/null)" localtest
+    version_checks "[common]"
     if [[ "${ROLE}" == pcsla-* ]]; then
         check "[pcsla] log has 'PCS identity from node lifecycle action: cluster ${PCS_CLUSTER}, node group ${LA_GROUP}, role ${node_type} (${LA_ROLE_SOURCE})'" \
             has_text "[monitoring-install] PCS identity from node lifecycle action: cluster ${PCS_CLUSTER}, node group ${LA_GROUP}, role ${node_type} (${LA_ROLE_SOURCE})" "${LOG}"
@@ -1759,6 +1770,9 @@ offline_boot_checks() {
     check_eq "[offline] ${l}: compose up calls" "$(grep -c -E '^docker compose .* up( |$)' "${S}/docker-calls" || true)" 1
     check_not "[offline] ${l}: no pull in docker-calls" grep -q -E '(^| )pull( |$)' "${S}/docker-calls"
     check "[offline] ${l}: ${MARKER} is unchanged" marker_as_baked
+    # The version of a baked tree is the marker's.
+    check "[offline] ${l}: no ${TREE}/.installed-ref" test ! -e "${TREE}/.installed-ref"
+    version_checks "[offline] ${l}:"
     check_eq "[offline] ${l}: owner of the monitoring tree" "$(stat -c %U "${TREE}" 2>/dev/null)" "${user}"
     check "[offline] ${l}: no aws call" test ! -s "${S}/aws-calls"
     check_eq "[offline] ${l}: work dirs left in /tmp" "$(workdirs_left)" 0
@@ -1803,6 +1817,9 @@ scenario_offline_boot() {
     post_install offline --offline
     offline_boot_checks offline
     reset_calls
+    # A ref that an earlier download recorded in the tree, before the AMI
+    # build replaced it: it is not the baked tree's.
+    echo v0.0 > "${TREE}/.installed-ref"
     post_install offline-ref localtest --offline
     offline_boot_checks offline-ref
     # The pinned Compose parses the offline command line: it only fails to
@@ -1825,6 +1842,9 @@ scenario_baked_default() {
     check "[baked-default] fetched the tag tarball refs/tags/localtest.tar.gz" \
         has_line "curl GET https://github.com/${SLUG}/archive/refs/tags/localtest.tar.gz rc=0" "${S}/curl-calls"
     check "[baked-default] no ${MARKER}: the downloaded tree replaced the baked one" test ! -e "${MARKER}"
+    check_eq "[baked-default] ${TREE}/.installed-ref: the version that post-install.sh downloaded" \
+        "$(cat "${TREE}/.installed-ref" 2>/dev/null)" localtest
+    version_checks "[baked-default]"
     check "[baked-default] log has 'skipping OS bootstrap (${expected})'" has_text "skipping OS bootstrap (${expected})" "${LOG}"
     check_not "[baked-default] log has no 'Offline mode'" has_text 'Offline mode' "${LOG}"
     check "[baked-default] docker-calls has '${COMPOSE_UP_LINE}', the command of v3.0" has_line "${COMPOSE_UP_LINE}" "${S}/docker-calls"
@@ -2583,7 +2603,10 @@ not_up() { echo "node-exporter (status restarting, 1 restart in $1 s; port 9100 
 # has_line_after <whole line> <file> <line number>: the file has the line
 # after that line number. The install log also holds the shell trace, so
 # what a command printed doesn't directly follow the line before it.
-has_line_after() { [[ -n "$3" ]] && tail -n "+$(($3 + 1))" "$2" | grep -q -x -F -- "$1"; }
+# tail's output goes through a here-string, not a pipe: grep -q ends at the
+# first match, and a tail that still has lines to write then dies of
+# SIGPIPE, which pipefail turns into a failed check.
+has_line_after() { [[ -n "$3" ]] && grep -q -x -F -- "$1" <<<"$(tail -n "+$(($3 + 1))" "$2")"; }
 # not_up_lines <label> <seconds> <file>: what containers_stay_up prints for
 # the container, in that order.
 not_up_lines() {

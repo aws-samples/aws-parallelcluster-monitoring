@@ -547,4 +547,9 @@ if [[ -e "${INSTALL_FAILURE_TEXTFILE}" ]]; then
     rm -f "${INSTALL_FAILURE_TEXTFILE}"
     log "Deleted ${INSTALL_FAILURE_TEXTFILE}: the failure that an earlier install kept is over"
 fi
+# The version that this node installed, for Prometheus: node_exporter
+# exports it from its textfile directory, the Monitoring Health dashboard
+# shows it, and the MonitoringVersionSkew alert compares the compute nodes
+# with the head or login node.
+write_version_metric
 log "Done."

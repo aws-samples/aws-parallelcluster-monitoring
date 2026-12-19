@@ -616,7 +616,7 @@ class DownloadTest(PostInstallCase):
         self.assert_installed(result)
         self.assertFalse(os.path.exists(os.path.join(self.home, ".ami-bake")))
         # The tarball's one top directory is not part of the installed tree.
-        self.assertEqual(sorted(os.listdir(self.home)), ["from", "installer"])
+        self.assertEqual(sorted(os.listdir(self.home)), [".installed-ref", "from", "installer"])
 
     def test_the_tree_goes_to_the_cluster_user(self):
         result = self.run_script("localtest")
@@ -635,6 +635,65 @@ class DownloadTest(PostInstallCase):
         # The download doesn't touch it.
         self.assertEqual(q.read(key), "the key of an earlier run\n")
         self.assertEqual(stat.S_IMODE(os.stat(key).st_mode), 0o600)
+
+
+class InstalledRefTest(PostInstallCase):
+    """.installed-ref in the tree: the version that post-install.sh
+    installed. installer/install.sh exports it for Prometheus
+    (write_version_metric in installer/common.sh)."""
+
+    def setUp(self):
+        super().setUp()
+        self.recorded = os.path.join(self.home, ".installed-ref")
+
+    def test_a_tag(self):
+        self.assert_installed(self.run_script("localtest"))
+        self.assertEqual(q.read(self.recorded), "localtest\n")
+        self.assertEqual(stat.S_IMODE(os.stat(self.recorded).st_mode), 0o644)
+
+    def test_latest_is_the_release_that_it_resolved_to(self):
+        for args in ((), ("latest",)):
+            with self.subTest(args=args):
+                self.assert_installed(self.run_script(*args))
+                self.assertEqual(q.read(self.recorded), "v9.9\n")
+
+    def test_a_branch(self):
+        self.assert_installed(self.run_script("main"))
+        self.assertEqual(q.read(self.recorded), "main\n")
+
+    def test_a_later_download_replaces_it(self):
+        self.assert_installed(self.run_script("main"))
+        self.assert_installed(self.run_script("localtest", "example/fork"))
+        self.assertEqual(q.read(self.recorded), "localtest\n")
+
+    def test_a_download_that_fails_leaves_it_with_the_tree_that_is_there(self):
+        self.assert_installed(self.run_script("localtest"))
+        result = self.run_script("nosuchref")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(q.read(self.recorded), "localtest\n")
+
+    def test_offline_writes_none_and_removes_the_one_of_an_earlier_download(self):
+        # With --offline the tree is the one that the AMI build baked,
+        # whose version its marker names.
+        marker = os.path.join(self.home, ".ami-bake")
+        self.box.write(marker, "MONITORING_REF=v9.9\nMONITORING_REPO_SLUG=%s\n" % SLUG)
+        self.box.write(os.path.join(self.home, "installer", "install.sh"), INSTALLER, 0o755)
+        for label, recorded in (("a baked tree", None), ("a tree with the ref of an earlier download", "v1.0\n")):
+            with self.subTest(tree=label):
+                if recorded is not None:
+                    self.box.write(self.recorded, recorded)
+                result = self.run_script("--offline")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(os.path.exists(self.recorded))
+                self.assertEqual(q.read(marker), "MONITORING_REF=v9.9\nMONITORING_REPO_SLUG=%s\n" % SLUG)
+                self.assertEqual(self.urls(), [])
+
+    def test_an_offline_run_that_is_refused_changes_nothing(self):
+        # No marker: the tree is the one of a download.
+        self.assert_installed(self.run_script("localtest"))
+        result = self.run_script("--offline")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(q.read(self.recorded), "localtest\n")
 
 
 class SavedProxyTest(PostInstallCase):
