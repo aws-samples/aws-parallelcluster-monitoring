@@ -740,16 +740,36 @@ reload_nginx() {
 # container then looks as it does when another process holds port 9090. So
 # the messages for a prometheus container that doesn't run, or that Docker
 # started again, name the limit as the other possible cause
-# (wait_for_prometheus, containers_stay_up). Prints the limit in MiB and
-# the README section that says what to do, or nothing: for a container
-# without a limit, as one that an earlier release started, for which Docker
-# gives 0, and when Docker gives no answer.
+# (wait_for_prometheus, containers_stay_up, reload_prometheus_load_rules).
+# Prints the limit in MiB and the README section that says what to do, or
+# nothing: for a container without a limit, as one that an earlier release
+# started, for which Docker gives 0, and when Docker gives no answer.
 # ---------------------------------------------------------------------------
 prometheus_memory_hint() {
     local bytes
     bytes="$(docker inspect -f '{{.HostConfig.Memory}}' prometheus </dev/null 2>/dev/null)" || bytes=""
     if [[ "${bytes}" =~ ^[1-9][0-9]{0,17}$ ]]; then
         echo "the kernel may have stopped Prometheus at the memory limit of its container, $((bytes / 1048576)) MiB: see 'Prometheus memory use' in README.md"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# The same, for the end of a message that names the limit only when Docker
+# has started the prometheus container again:
+#   prometheus_restarted_hint <restart count>
+# Prints "; " and what prometheus_memory_hint prints when the container's
+# restart count is higher than <restart count>, which the caller read
+# before, and nothing otherwise. A Prometheus that the kernel stops at the
+# limit while reload_prometheus_load_rules works with it gives no answer,
+# has no process, or doesn't load its configuration in time. Each of these
+# has other causes while the same Prometheus runs on.
+# ---------------------------------------------------------------------------
+prometheus_restarted_hint() {
+    local now hint
+    now="$(docker inspect -f '{{.RestartCount}}' prometheus </dev/null 2>/dev/null)" || now=""
+    if [[ "$1" =~ ^[0-9]{1,9}$ && "${now}" =~ ^[0-9]{1,9}$ ]] && (( 10#${now} > 10#$1 )); then
+        hint="$(prometheus_memory_hint)"
+        printf '%s' "${hint:+; ${hint}}"
     fi
 }
 
@@ -1369,12 +1389,17 @@ prometheus_runtimeinfo() {
 # collector installed. Fail when Prometheus doesn't stay up, or rejects the
 # new configuration, which it then ignores and keeps running the previous
 # one. A slow write-ahead-log replay only warns: Prometheus loads its
-# configuration from disk once the replay is over. Responses go straight
-# into here-strings: a variable would copy them into the install trace, and
+# configuration from disk once the replay is over. A Prometheus that doesn't
+# stay up may be one that the kernel stops at the memory limit of its
+# container, during that replay for example. It logs nothing then, so the
+# message names the limit (prometheus_memory_hint), and so do the later
+# messages when Docker has started the container again since this function
+# began (prometheus_restarted_hint). Responses go straight into
+# here-strings: a variable would copy them into the install trace, and
 # `curl | grep -q` can fail under pipefail.
 # ---------------------------------------------------------------------------
 reload_prometheus_load_rules() {
-    local restarts state before succeeded pid now ok deadline
+    local restarts state before succeeded pid now ok deadline hint
     restarts="$(docker inspect -f '{{.RestartCount}}' prometheus 2>/dev/null)" || restarts=0
     deadline=$((SECONDS + 300))
     # Match the body: another service on port 9090 may answer too.
@@ -1387,7 +1412,8 @@ reload_prometheus_load_rules() {
             warn "listeners on port 9090:"
             ss -Hltnp '( sport = :9090 )' >&2 || true
             docker logs --tail 20 prometheus >&2 || true
-            die "Prometheus is not up (${state}; RestartCount was ${restarts}); see 'docker logs prometheus'"
+            hint="$(prometheus_memory_hint)"
+            die "Prometheus is not up (${state}; RestartCount was ${restarts}); see 'docker logs prometheus'${hint:+; ${hint}}"
         fi
         if (( SECONDS >= deadline )); then
             warn "Prometheus is running but not ready after 300 s, probably still replaying its write-ahead log. It loads the configuration and the cost rules on disk once the replay is over; see 'docker logs prometheus'"
@@ -1398,7 +1424,7 @@ reload_prometheus_load_rules() {
     before="$(prometheus_runtimeinfo lastConfigTime)"
     succeeded="$(prometheus_runtimeinfo reloadConfigSuccess)"
     [[ -n "${before}" && -n "${succeeded}" ]] \
-        || die "Prometheus is ready but its /api/v1/status/runtimeinfo has no lastConfigTime or reloadConfigSuccess; see 'docker logs prometheus'"
+        || die "Prometheus is ready but its /api/v1/status/runtimeinfo has no lastConfigTime or reloadConfigSuccess; see 'docker logs prometheus'$(prometheus_restarted_hint "${restarts}")"
     # lastConfigTime has a resolution of one second: a reload in the second
     # of the last load would not change it.
     sleep 1
@@ -1409,8 +1435,8 @@ reload_prometheus_load_rules() {
     # entrypoint, /bin/prometheus, and .State.Pid is its PID on the host.
     pid="$(docker inspect -f '{{.State.Pid}}' prometheus 2>/dev/null)" || pid=""
     [[ "${pid}" =~ ^[1-9][0-9]*$ && "$(cat "/proc/${pid}/comm" 2>/dev/null)" == prometheus ]] \
-        || die "Could not find the process of the prometheus container (pid '${pid}'); see 'docker ps -a'"
-    kill -s HUP "${pid}" || die "Could not send SIGHUP to Prometheus (pid ${pid})"
+        || die "Could not find the process of the prometheus container (pid '${pid}'); see 'docker ps -a'$(prometheus_restarted_hint "${restarts}")"
+    kill -s HUP "${pid}" || die "Could not send SIGHUP to Prometheus (pid ${pid})$(prometheus_restarted_hint "${restarts}")"
     deadline=$((SECONDS + 60))
     while :; do
         sleep 1
@@ -1426,7 +1452,7 @@ reload_prometheus_load_rules() {
         fi
         if (( SECONDS >= deadline )); then
             docker logs --tail 20 prometheus >&2 || true
-            die "Prometheus did not reload its configuration within 60 s of SIGHUP (reloadConfigSuccess: ${ok:-no answer}); see 'docker logs prometheus'"
+            die "Prometheus did not reload its configuration within 60 s of SIGHUP (reloadConfigSuccess: ${ok:-no answer}); see 'docker logs prometheus'$(prometheus_restarted_hint "${restarts}")"
         fi
     done
     deadline=$((SECONDS + 30))
