@@ -22,6 +22,10 @@
 #                          The requests are counted in curl-calls.
 #   downloads-down         every download from GitHub exits 7. When the file
 #                          holds a word, only the addresses that contain it.
+#   role-tag               holds the value of the monitoring-role tag that
+#                          IMDS gives the role pcs-login, in place of login.
+#                          The value is the file's text, without the newline
+#                          that ends it.
 #   native-metrics         slurmctld serves its own metrics on port 6820
 #   rotated-credentials    IMDS gives the role's second key
 #   imds-credentials-down  IMDS doesn't answer for the role's credentials
@@ -201,7 +205,11 @@ case "${url}" in
         printf 'pcs_localtest0001' | emit ;;
     "${imds}/meta-data/tags/instance/monitoring-role")
         [[ "${role}" == pcs-login ]] || not_found
-        printf 'login' | emit ;;
+        if [[ -f "${S}/role-tag" ]]; then
+            printf '%s' "$(cat "${S}/role-tag")" | emit
+        else
+            printf 'login' | emit
+        fi ;;
     "${imds}/meta-data/tags/instance/aws:pcs:cluster-id")
         [[ "${role}" == pcs-compute || "${role}" == pcs-gpu ]] || not_found
         printf 'pcs_localtest0001' | emit ;;

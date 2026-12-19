@@ -96,10 +96,14 @@ _load_pcs() {
 
     region=$(_imds "placement/region") || die "Could not read region"
 
-    # Node type: login runs the full monitoring stack, compute the exporters.
-    # post-install.sh --role sets MONITORING_ROLE; with a launch template the
-    # monitoring-role tag does (any other value, such as none, skips the
-    # install). Default: compute.
+    # Node type: login runs the full monitoring stack, compute the exporters,
+    # and none leaves the node out: installer/install.sh installs nothing
+    # there. post-install.sh --role sets MONITORING_ROLE, to login or
+    # compute; with a launch template the monitoring-role tag does. Default:
+    # compute. Any other value of the tag, or of the role that an earlier
+    # install saved from it, stops the install: up to v3.4.4 a tag such as
+    # Login installed nothing and the install reported success, and head ran
+    # the stack without the address of the Slurm controller.
     if [[ -n "${MONITORING_ROLE:-}" ]]; then
         case "${MONITORING_ROLE}" in
             login|compute) node_type="${MONITORING_ROLE}" ;;
@@ -115,6 +119,14 @@ _load_pcs() {
         node_type="compute"
         role_source="default"
     fi
+    case "${node_type}" in
+        login|compute|none) ;;
+        *)
+            if [[ "${role_source}" == "saved identity" ]]; then
+                die "The role saved in ${PCS_NODE_ENV_FILE} is '${node_type:0:64}': it must be login, compute or none. Run post-install.sh with --role login or --role compute to replace it"
+            fi
+            die "The monitoring-role tag of this node is '${node_type:0:64}': it must be login, compute or none" ;;
+    esac
     log "PCS identity from ${id_source}: cluster ${cluster_id}, node group ${ng_id:-none}, role ${node_type} (${role_source})"
     _save_pcs_identity "${cluster_id}" "${ng_id}" "${node_type}"
 
@@ -147,7 +159,7 @@ _load_pcs() {
     platform_user="$(default_cluster_user)"
 
     export PLATFORM="pcs"
-    export PLATFORM_NODE_TYPE="${node_type}"      # login | compute
+    export PLATFORM_NODE_TYPE="${node_type}"      # login | compute | none
     export PLATFORM_CLUSTER_NAME="${cluster_id}"
     export PLATFORM_REGION="${region}"
     export PLATFORM_USER="${platform_user}"
