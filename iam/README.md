@@ -197,7 +197,8 @@ features needs more: see below.
 
 | Sid | Actions and what calls them | Resource scope |
 |---|---|---|
-| PcsReadThisCluster | `pcs:GetCluster`: the installer, to find the slurmctld endpoint, and the cost collector, for the AWS PCS fees. `pcs:ListComputeNodeGroups`: the cost collector, for the node group names | Only the cluster, by its ID |
+| PcsReadThisCluster | `pcs:GetCluster`: the installer, to find the slurmctld endpoint, and the cost collector, for the AWS PCS fees | Only the cluster, by its ID |
+| PcsListNodeGroupsOfThisCluster | `pcs:ListComputeNodeGroups`: the cost collector, for the node group names | Only the cluster and its node groups, by the cluster's ID. AWS PCS checks this action against the cluster's node groups (`cluster/<cluster-id>/computenodegroup/*`), while its reference names the cluster: with the cluster alone, the call is denied. The statement names both |
 | PcsRegisterLoginNodeOfThisCluster | `pcs:RegisterComputeNodeGroupInstance`: AWS PCS requires it of every node group's role, and the login node uses it when its node group launches it | Only the cluster, by its ID |
 | EC2DescribeForPrometheusSdAndCostMetrics, PricingReadForCostMetrics, CloudWatchMetricsReadForStorageDashboard | The same statements as on the HeadNode | As on the HeadNode |
 | S3ReadPostInstallBucketOnly | The same statement as on the HeadNode: only if you host `post-install.sh` in your own S3 bucket, where AWS PCS reads a node lifecycle script with the node's role. `render-policy.sh` adds this statement only when you pass the bucket | Only that bucket |
@@ -370,9 +371,13 @@ IAM policy simulator (`aws iam simulate-custom-policy`):
   group are `allowed` in the cluster's region.
 - **AWS PCS, in the login node's policy:** `pcs:GetCluster`,
   `pcs:ListComputeNodeGroups` and `pcs:RegisterComputeNodeGroupInstance`
-  are `allowed` on the cluster and `implicitDeny` on another cluster. The
-  SSM agent's actions are `allowed`. In the HeadNode's policy, the AWS PCS
-  actions and the agent's actions are `implicitDeny`.
+  are `allowed` on the cluster and `implicitDeny` on another cluster.
+  `pcs:ListComputeNodeGroups` is also `allowed` on the cluster's node
+  groups and `implicitDeny` on another cluster's: on a login node whose
+  role had this policy alone, the call was denied until the policy named
+  the node groups. The SSM agent's actions are `allowed`. In the
+  HeadNode's policy, the AWS PCS actions and the agent's actions are
+  `implicitDeny`.
 
 The release notes of `vNEXT`, in [CHANGELOG.md](../CHANGELOG.md), describe
 the checks of both policies on live clusters.

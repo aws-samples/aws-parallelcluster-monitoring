@@ -5,10 +5,20 @@
       "Sid": "PcsReadThisCluster",
       "Effect": "Allow",
       "Action": [
-        "pcs:GetCluster",
-        "pcs:ListComputeNodeGroups"
+        "pcs:GetCluster"
       ],
       "Resource": "arn:${Partition}:pcs:${Region}:${AccountId}:cluster/${ClusterId}"
+    },
+    {
+      "Sid": "PcsListNodeGroupsOfThisCluster",
+      "Effect": "Allow",
+      "Action": [
+        "pcs:ListComputeNodeGroups"
+      ],
+      "Resource": [
+        "arn:${Partition}:pcs:${Region}:${AccountId}:cluster/${ClusterId}",
+        "arn:${Partition}:pcs:${Region}:${AccountId}:cluster/${ClusterId}/computenodegroup/*"
+      ]
     },
     {
       "Sid": "PcsRegisterLoginNodeOfThisCluster",

@@ -58,7 +58,8 @@ PLATFORMS = (
               "CloudWatchLogsReadForClusterLogs", "CloudWatchLogsQueryAndListForClusterLogs"]),
     Platform("pcs", ("--platform", "pcs"), os.path.join(q.REPO, "iam", "monitoring-login-node-policy.json"),
              "ClusterId", "pcs_abc123def4", "/pcs/pcs_abc123def4/grafana/",
-             ["PcsReadThisCluster", "PcsRegisterLoginNodeOfThisCluster", "EC2DescribeForPrometheusSdAndCostMetrics",
+             ["PcsReadThisCluster", "PcsListNodeGroupsOfThisCluster", "PcsRegisterLoginNodeOfThisCluster",
+              "EC2DescribeForPrometheusSdAndCostMetrics",
               "PricingReadForCostMetrics", S3_SID, "SSMReadTheGrafanaParametersOfThisCluster",
               "SSMCreateTheGrafanaAdminPasswordOnce", "SSMNeverOverwriteTheGrafanaParameters",
               "CloudWatchMetricsReadForStorageDashboard", "SsmAgentSessionManagerAndRunCommand"]),
@@ -436,19 +437,38 @@ class ClusterScopeTest(RenderCase):
                          ("*", {"StringEquals": {"aws:RequestedRegion": "us-east-1"}}))
         self.assertNotIn("logs:", q.read(LOGIN.template))
 
-    def test_the_pcs_actions_name_only_the_cluster(self):
+    def test_the_pcs_actions_name_only_the_cluster_and_its_node_groups(self):
         policy = self.rendered(LOGIN)
         cluster = "arn:aws:pcs:us-east-1:%s:cluster/pcs_abc123def4" % ACCOUNT
+        # AWS PCS checks pcs:ListComputeNodeGroups against the cluster's
+        # node groups, cluster/<id>/computenodegroup/*, while its reference
+        # names the cluster for the action. With the cluster alone the call
+        # is denied, as a login node showed whose role had only this policy:
+        # the statement names both.
+        node_groups = cluster + "/computenodegroup/*"
         pcs = [s for s in policy["Statement"] if any(a.startswith("pcs:") for a in actions(s))]
         self.assertEqual([(s["Sid"], s["Effect"], s["Action"], s["Resource"]) for s in pcs], [
-            ("PcsReadThisCluster", "Allow", ["pcs:GetCluster", "pcs:ListComputeNodeGroups"], cluster),
+            ("PcsReadThisCluster", "Allow", ["pcs:GetCluster"], cluster),
+            ("PcsListNodeGroupsOfThisCluster", "Allow", ["pcs:ListComputeNodeGroups"], [cluster, node_groups]),
             ("PcsRegisterLoginNodeOfThisCluster", "Allow", ["pcs:RegisterComputeNodeGroupInstance"], cluster)])
+        mine = (cluster, node_groups, cluster + "/computenodegroup/pcs_ng0login01")
+        others = [arn.replace("pcs_abc123def4", other) for arn in mine
+                  for other in ("pcs_abc123def45", "pcs_other", "*")]
         for statement in pcs:
             self.assertNotIn("Condition", statement)
-            for other in ("pcs_abc123def45", "pcs_other", "*"):
-                with self.subTest(sid=statement["Sid"], other=other):
-                    self.assertFalse(policies.matches(statement["Resource"],
-                                                      cluster.replace("pcs_abc123def4", other)))
+            for arn in others:
+                with self.subTest(sid=statement["Sid"], other=arn):
+                    self.assertFalse(any(policies.matches(r, arn) for r in resources(statement)))
+        # The list call is the only one that reaches the node groups, and no
+        # statement reaches the cluster's queues.
+        listing = resources(pcs[1])
+        for arn in mine:
+            with self.subTest(allowed=arn):
+                self.assertTrue(any(policies.matches(r, arn) for r in listing))
+        for statement in (pcs[0], pcs[2]):
+            self.assertFalse(any(policies.matches(r, mine[2]) for r in resources(statement)))
+        for statement in pcs:
+            self.assertFalse(any(policies.matches(r, cluster + "/queue/pcs_q0000cpu1") for r in resources(statement)))
         self.assertNotIn("pcs:", q.read(HEAD.template))
 
     def test_the_login_node_gets_the_agents_actions_and_the_head_node_does_not(self):
