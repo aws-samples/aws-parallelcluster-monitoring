@@ -384,7 +384,7 @@ class PcsRoleTest(PlatformCase):
                 self.assertIn("role %s (monitoring-role tag)\n" % value, stdout)
 
     def test_another_tag_dies(self):
-        # Until v3.4.4 such a tag installed nothing, and the install
+        # In earlier releases such a tag installed nothing, and the install
         # reported success; head ran the stack without a Slurm target.
         for value in ("Login", "head", "login ", " login", "LOGIN", "computes", "None", "login,compute", ""):
             with self.subTest(tag=value):

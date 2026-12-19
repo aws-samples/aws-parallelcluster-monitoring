@@ -139,7 +139,7 @@ case "${PLATFORM_NODE_TYPE}" in
 
         # Each script of custom-metrics/ is installed in /usr/local/bin by
         # name, as root, where it is set up (below, and install_efa_collector
-        # in common.sh). Up to v3.4.4 the whole directory was copied there
+        # in common.sh). Earlier releases copied the whole directory there
         # first, with the tree's owner: an in-place upgrade copied back a
         # script that the new release no longer had.
 
