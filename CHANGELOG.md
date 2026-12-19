@@ -516,8 +516,12 @@ Compute nodes need nothing.
     the first install of a cluster.
   - **The secrets directory belonged to Grafana's user.**
     `/run/grafana-secrets` and its files, the admin password and the
-    Cognito client secret, belonged to uid 472, so Grafana's own process
-    could replace them. They now belong to root, and Grafana's container
+    Cognito client secret, belonged to uid 472, the user that Grafana runs
+    as in its container, which only needs to read them. Grafana's
+    container has always mounted the directory read-only, so Grafana's own
+    process could not write there. Besides root, only a process with uid
+    472 outside that container could have replaced the files, and the
+    stack starts none. They now belong to root, and Grafana's container
     reads them through the group 472. Affected: v2.0 to v3.4.4.
   - **A second copy of the role's credentials.** The credentials timer
     wrote the instance role's key twice. Nothing has read the second file,
