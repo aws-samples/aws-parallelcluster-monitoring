@@ -24,7 +24,7 @@
 #   scenario  default | prebaked | res-twice | latest-redirect |
 #             latest-unresolvable | fail-late | fail-early | fail-dcgm |
 #             opts | retention | logs | credentials | slurm-metrics |
-#             download-retry | bake |
+#             download-retry | pull-retry | bake |
 #             offline-boot | baked-default | offline-no-marker |
 #             offline-latest | offline-mismatch | offline-head |
 #             offline-runtime-down | offline-gpu-no-toolkit |

@@ -1075,23 +1075,94 @@ installing_component() {
 }
 
 # ---------------------------------------------------------------------------
+# Print the registry that Docker pulls an image from:
+#   image_registry <image>
+# The part before the first "/" when it is a host name (it has a "." or a
+# ":", or is localhost), as in quay.io/prometheus/node-exporter:v1.13.1.
+# Any other image, such as prom/prometheus:v3.16.0 or nginx:1.30.9-alpine,
+# comes from Docker Hub.
+# ---------------------------------------------------------------------------
+image_registry() {
+    local first="${1%%/*}"
+    if [[ "$1" == */* && ( "${first}" == *.* || "${first}" == *:* || "${first}" == localhost ) ]]; then
+        echo "${first}"
+    else
+        echo "Docker Hub (registry-1.docker.io)"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Pull the images of a Compose file that the node doesn't have, before
+# Compose starts the containers:
+#   pull_missing_images <compose arguments...>
+# with the arguments that name the file and the project, as in
+#   pull_missing_images -f compose/head.yml -p monitoring-head
+# Compose pulls a missing image when it starts a container, once: a registry
+# that doesn't answer, or that refuses an anonymous pull for a while, fails
+# the install. Here each missing image is pulled up to 3 times, 15 and 45 s
+# apart, with a line before each wait, and Compose then starts the containers
+# without a pull. An image that the node has, from a custom AMI or an earlier
+# install, is not pulled.
+# Returns 1 at the first image that can't be pulled, after one WARN line
+# with the image, its registry, the attempts and Docker's last error, and
+# with the image in PULL_FAILED_IMAGE. Returns 0 in every other case, also
+# when this Compose can't list the images of the file, as a plugin older
+# than `config --images` on a custom AMI: Compose then pulls as before.
+# ---------------------------------------------------------------------------
+pull_missing_images() {
+    local images image attempt error waits=(15 45)
+    if ! images="$(docker compose "$@" config --images 2>/dev/null)"; then
+        log "This Docker Compose can't list the images of the Compose file: it pulls the missing ones itself when it starts the containers"
+        return 0
+    fi
+    # The loop reads the list: Docker gets no stdin, so it can't take lines
+    # of it.
+    while read -r image; do
+        if [[ -z "${image}" ]] || docker image inspect "${image}" </dev/null >/dev/null 2>&1; then
+            continue
+        fi
+        log "Pulling ${image}"
+        for attempt in 1 2 3; do
+            # Docker's message on one line: stdout is the image's name.
+            if error="$(docker pull -q "${image}" 2>&1 >/dev/null </dev/null)"; then
+                continue 2
+            fi
+            read -r error <<<"${error//$'\n'/ }" || true
+            if [[ "${attempt}" -lt 3 ]]; then
+                log "Could not pull ${image} (${error}): attempt $((attempt + 1)) of 3 in ${waits[attempt - 1]} s"
+                sleep "${waits[attempt - 1]}"
+            fi
+        done
+        # shellcheck disable=SC2034  # used by installer/install.sh
+        PULL_FAILED_IMAGE="${image}"
+        warn "Could not pull ${image} from $(image_registry "${image}") after 3 attempts: ${error}. This node needs HTTPS access to that registry: see 'Network requirements' in README.md"
+        return 1
+    done <<<"${images}"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
 # Start the compute-node containers: compose_up_compute <compose file>.
 # With post-install.sh --offline (MONITORING_OFFLINE=1), Compose never pulls:
 # the images come from the custom AMI, and a pull would contact a registry.
-# The default branch is the command of earlier releases, unchanged, so
-# Compose still pulls only the images that are missing.
-# When Compose fails, the exporters whose containers don't run are the failed
-# components: on a GPU node, dcgm-exporter can fail at start, when the NVIDIA
-# runtime's hook runs, while node_exporter runs. "exporters" stays when both
-# run.
+# In the default branch the installer first pulls the images that the node
+# doesn't have, with retries (pull_missing_images), and Compose then runs
+# the command of earlier releases, unchanged. When an image can't be pulled,
+# Compose is not run.
+# When the pull or Compose fails, the exporters whose containers don't run
+# are the failed components: on a GPU node, dcgm-exporter can fail at start,
+# when the NVIDIA runtime's hook runs, while node_exporter runs. "exporters"
+# stays when both run.
 # ---------------------------------------------------------------------------
 compose_up_compute() {
     local rc=0 name down=""
     installing_component exporters
     if [[ "${MONITORING_OFFLINE:-0}" == 1 ]]; then
         docker compose -f "$1" -p monitoring-compute up -d --pull never || rc=$?
-    else
+    elif pull_missing_images -f "$1" -p monitoring-compute; then
         docker compose -f "$1" -p monitoring-compute up -d || rc=$?
+    else
+        rc=1
     fi
     if [[ "${rc}" == 0 ]]; then
         return 0

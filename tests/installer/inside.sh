@@ -165,6 +165,21 @@
 #                        pc-head. On pc-head, also with only the Slurm
 #                        exporter down: the installer fails with that error.
 #                        A run without the switch then succeeds.
+#   pull-retry           pc-head, pc-compute. Pre-baked runtime, on a node
+#                        without the stack's images (state/images-missing).
+#                        With state/flaky-pull at 1 and then at 2, the
+#                        installer pulls each image of its Compose file
+#                        again after 15 s, and after 15 and 45 s, before
+#                        Compose starts the containers, and the install
+#                        succeeds. A re-run on the node that now has the
+#                        images pulls nothing. With state/pull-down: three
+#                        pulls of the first image, one WARN line with the
+#                        image, its registry, the attempts and Docker's
+#                        message, and no 'compose … up'; the failure is
+#                        fatal on pc-head, with the ERROR line that names
+#                        the registry, and with --compute-failure=continue
+#                        it is kept on pc-compute (component node-exporter).
+#                        A run without the switch then succeeds.
 #
 # --offline and the AMI bake marker. bake, offline-boot and baked-default
 # run the AMI build component
@@ -374,8 +389,8 @@ case "${SCENARIO}" in
     retention)
         [[ "${monitoring_node}" == 1 ]] || setup_error "retention needs a head or login role"
         fake_runtime=1 ;;
-    download-retry)
-        [[ "${ROLE}" == pc-head || "${ROLE}" == pc-compute ]] || setup_error "download-retry needs pc-head or pc-compute"
+    download-retry|pull-retry)
+        [[ "${ROLE}" == pc-head || "${ROLE}" == pc-compute ]] || setup_error "${SCENARIO} needs pc-head or pc-compute"
         fake_runtime=1 ;;
     bake|offline-boot|baked-default)
         [[ "${ROLE}" == pc-compute || "${ROLE}" == pc-gpu ]] || setup_error "${SCENARIO} needs pc-compute or pc-gpu"
@@ -1700,6 +1715,120 @@ scenario_download_retry() {
         check "[download] recovered: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
     fi
 }
+# ---------------------------------------------------------------------------
+# Image pulls that fail first, or keep failing
+# ---------------------------------------------------------------------------
+# What the docker stub prints for a pull that fails.
+PULL_ERROR='Error response from daemon: Get "https://registry-1.docker.io/v2/": net/http: request canceled while waiting for connection (Client.Timeout exceeded while awaiting headers) (stub)'
+NETWORK_HINT="This node needs HTTPS access to that registry: see 'Network requirements' in README.md"
+pulls_of() { grep -c -x -F -- "docker pull -q $1" "${S}/docker-calls" 2>/dev/null || true; }
+all_pulls() { grep -c -E '^docker pull ' "${S}/docker-calls" 2>/dev/null || true; }
+# registry_of <image>: where Docker pulls it from, as the installer names it.
+registry_of() {
+    case "$1" in
+        quay.io/*) echo quay.io ;;
+        nvcr.io/*) echo nvcr.io ;;
+        *)         echo "Docker Hub (registry-1.docker.io)" ;;
+    esac
+}
+scenario_pull_retry() {
+    local file="${TREE}/compose/${compute_compose}" images image n first last_pull first_up
+    [[ "${monitoring_node}" == 1 ]] && file="${TREE}/compose/head.yml"
+    touch "${S}/images-missing"
+    # Each pull fails once, then twice.
+    for n in 1 2; do
+        echo "${n}" > "${S}/flaky-pull"
+        rm -f "${S}/pulled-images" "${S}/pull-attempts"
+        : > "${S}/docker-calls"
+        : > "${S}/sleep-calls"
+        post_install "flaky${n}" localtest
+        check_rc "[pull] flaky${n}: post-install" "${rc}" "/w/flaky${n}.out" "/w/flaky${n}.err"
+        check "[pull] flaky${n}: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+        # The images of the rendered file, from the pinned Compose itself.
+        images="$(/usr/local/libexec/monitoring-installer-test/docker-compose -f "${file}" config --images 2>/dev/null)"
+        check_eq "[pull] flaky${n}: images of ${file##*/}" "$(grep -c . <<<"${images}")" \
+            "$([[ "${monitoring_node}" == 1 ]] && echo 6 || echo 1)"
+        while read -r image; do
+            check_eq "[pull] flaky${n}: pulls of ${image}" "$(pulls_of "${image}")" "$((n + 1))"
+            check "[pull] flaky${n}: ${image}: '... attempt 2 of 3 in 15 s'" \
+                has_line "[monitoring-install] Could not pull ${image} (${PULL_ERROR}): attempt 2 of 3 in 15 s" "${LOG}"
+            if [[ "${n}" == 2 ]]; then
+                check "[pull] flaky${n}: ${image}: '... attempt 3 of 3 in 45 s'" \
+                    has_line "[monitoring-install] Could not pull ${image} (${PULL_ERROR}): attempt 3 of 3 in 45 s" "${LOG}"
+            fi
+        done <<<"${images}"
+        check_not "[pull] flaky${n}: no '[WARN] Could not pull' line" has_text '[monitoring-install][WARN] Could not pull' "${LOG}"
+        last_pull="$(grep -n -E '^docker pull ' "${S}/docker-calls" | tail -n 1 | cut -d: -f1)"
+        first_up="$(grep -n -E '^docker compose .* up( |$)' "${S}/docker-calls" | head -n 1 | cut -d: -f1)"
+        check "[pull] flaky${n}: every pull comes before the first 'compose … up'" \
+            test -n "${last_pull}" -a -n "${first_up}" -a "${last_pull:-0}" -lt "${first_up:-0}"
+        if [[ "${monitoring_node}" != 1 ]]; then
+            # A compute node waits for nothing else.
+            check_eq "[pull] flaky${n}: sleeps" "$(tr '\n' ' ' < "${S}/sleep-calls")" \
+                "$([[ "${n}" == 1 ]] && echo 'sleep 15 ' || echo 'sleep 15 sleep 45 ')"
+        fi
+    done
+    role_checks
+    rm -f "${S}/flaky-pull"
+
+    # The node now has the images: a re-run asks Docker for each, and pulls
+    # none.
+    : > "${S}/docker-calls"
+    post_install present localtest
+    check_rc "[pull] present: post-install" "${rc}" /w/present.out /w/present.err
+    check "[pull] present: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check_eq "[pull] present: 'docker image inspect' calls" \
+        "$(grep -c -E '^docker image inspect ' "${S}/docker-calls" || true)" "$(grep -c . <<<"${images}")"
+    check_eq "[pull] present: pulls" "$(all_pulls)" 0
+
+    # The registry can't be reached, and the node has no image. Compose
+    # lists the images in no fixed order: the first one that the installer
+    # asks for is the one that fails.
+    rm -f "${S}/pulled-images" "${S}/pull-attempts"
+    touch "${S}/pull-down"
+    : > "${S}/docker-calls"
+    : > "${S}/sleep-calls"
+    : > "${S}/logger-calls"
+    post_install down localtest
+    expect_fatal down 1
+    first="$(sed -n 's/^docker pull -q //p' "${S}/docker-calls" | head -n 1)"
+    check "[pull] down: the image that was pulled is one of ${file##*/} (${first:-none})" \
+        grep -q -x -F -- "${first:-none}" <<<"${images}"
+    check_eq "[pull] down: pulls of ${first}" "$(pulls_of "${first}")" 3
+    check_eq "[pull] down: pulls in all (it stops at the first image)" "$(all_pulls)" 3
+    check "[pull] down: install log has '[WARN] Could not pull ${first} from $(registry_of "${first}") after 3 attempts: …'" \
+        has_line "[monitoring-install][WARN] Could not pull ${first} from $(registry_of "${first}") after 3 attempts: ${PULL_ERROR}. ${NETWORK_HINT}" \
+        /w/down-install.log
+    check_not "[pull] down: no 'compose … up' call" grep -q -E '^docker compose .* up( |$)' "${S}/docker-calls"
+    if [[ "${monitoring_node}" == 1 ]]; then
+        check "[pull] down: install log has '[ERROR] The monitoring stack's containers were not started or updated: …'" \
+            has_line "[monitoring-install][ERROR] The monitoring stack's containers were not started or updated: ${first} could not be pulled from $(registry_of "${first}") (see 'Network requirements' in README.md)" \
+            /w/down-install.log
+    else
+        check_eq "[pull] down: sleeps between the attempts" "$(tr '\n' ' ' < "${S}/sleep-calls")" "sleep 15 sleep 45 "
+    fi
+    : > "${S}/docker-calls"
+    : > "${S}/logger-calls"
+    post_install down-continue localtest --compute-failure=continue
+    if [[ "${node_type}" == compute ]]; then
+        expect_kept down-continue 1 node-exporter
+    else
+        expect_fatal down-continue 1 "${node_type}"
+    fi
+    check_not "[pull] down-continue: no 'compose … up' call" grep -q -E '^docker compose .* up( |$)' "${S}/docker-calls"
+
+    # The registry answers again.
+    rm -f "${S}/pull-down"
+    : > "${S}/docker-calls"
+    post_install recovered localtest --compute-failure=continue
+    if [[ "${node_type}" == compute ]]; then
+        record_cleared recovered "${rc}" /w/recovered.out /w/recovered.err
+    else
+        check_rc "[pull] recovered: post-install" "${rc}" /w/recovered.out /w/recovered.err
+        check "[pull] recovered: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    fi
+    check_eq "[pull] recovered: pulls" "$(all_pulls)" "$(grep -c . <<<"${images}")"
+}
 # A node whose AMI has the container runtime: a first boot and a re-run,
 # both through the fast path, with no package-manager call.
 scenario_prebaked() {
@@ -1734,6 +1863,7 @@ case "${SCENARIO}" in
     opts)                   scenario_opts ;;
     retention)              scenario_retention ;;
     download-retry)         scenario_download_retry ;;
+    pull-retry)             scenario_pull_retry ;;
     bake)                   scenario_bake ;;
     offline-boot)           scenario_offline_boot ;;
     baked-default)          scenario_baked_default ;;
