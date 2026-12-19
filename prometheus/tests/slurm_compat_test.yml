@@ -7,9 +7,10 @@
 # them. Run from this directory:
 #   promtool test rules slurm_compat_test.yml
 # The input series of cases A to C are the per-partition counts of Slurm's
-# /metrics/partitions, as a ParallelCluster head node scrapes them. Cases D
-# to K cover the rules that also read the Slurm exporter's series,
-# Prometheus's up for the native jobs, and the age of slurm_jobs.prom.
+# /metrics/partitions, as a ParallelCluster head node scrapes them, with
+# Prometheus's up of that scrape job. Cases D to K cover the rules that
+# also read the Slurm exporter's series, Prometheus's up for the native
+# jobs, and the age of slurm_jobs.prom.
 rule_files:
   - ../rules/pcs-compat.yml
 evaluation_interval: 30s
@@ -19,6 +20,8 @@ tests:
   # one mixed node and one powered-down node (idle~), 4 CPUs.
   - interval: 30s
     input_series:
+      - series: 'up{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions"}'
+        values: '1x10'
       - series: 'slurm_partition_nodes{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
         values: '3x10'
       - series: 'slurm_partition_nodes_alloc{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
@@ -95,49 +98,75 @@ tests:
             value: 0
           - labels: 'slurm_partition_node_count{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="drain",partition="cpu2"}'
             value: 0
-      # Cluster Summary: Total Nodes, Nodes Allocated, Nodes Idle and Nodes Down/Drain.
-      - expr: '(sum(slurm_node_count_per_state)) or vector(0)'
+      # Cluster Summary: Total Nodes, and its buckets Nodes Allocated, Nodes Idle, Powered down,
+      # Nodes Down/Drain and Reserved/other.
+      - expr: 'sum(slurm_node_count_per_state)'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 5
-      - expr: 'sum(slurm_node_count_per_state{state=~"(alloc|mix).*"}) or vector(0)'
+      - expr: 'sum(slurm_node_count_per_state{state=~"(alloc|mix|comp|boot).*"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 3
-      - expr: 'sum(slurm_node_count_per_state{state=~"idle.*"}) or vector(0)'
+      - expr: 'sum(slurm_node_count_per_state{state=~"(idle|plnd).*",state!="idle~"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
-            value: 2
-      - expr: 'sum(slurm_node_count_per_state{state=~"(down|drain|drng).*"}) or vector(0)'
+            value: 1
+      - expr: 'sum(slurm_node_count_per_state{state="idle~"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(slurm_node_count_per_state{state=~"(down|drain|drng|fail|failg|inval|unk).*"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 0
-      # Idle node-hours (last 24h), its inner sum: the idle nodes without idle~.
-      - expr: 'sum(slurm_node_count_per_state{state=~"idle.*", state!~".*~.*"})'
+      - expr: 'sum(slurm_node_count_per_state{state!~"(alloc|mix|comp|boot|idle|plnd|down|drain|drng|fail|failg|inval|unk).*"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      # Idle node-hours (last 24h), its inner expression: the idle nodes without idle~.
+      - expr: 'sum(slurm_node_count_per_state{state=~"(idle|plnd).*", state!~".*~.*"}) or vector(0)'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 1
-      # Slurm Detail Partitions: Nodes Busy (A), Nodes Idle (B) and Nodes Down/Drain (C).
-      - expr: 'sum by(partition) (slurm_partition_node_count{state!~"idle.*|down.*|drain.*|drng.*"}) or sum by(partition) (slurm_partition_node_count) * 0'
+      # Slurm Detail Partitions: Nodes Busy (A), Nodes Idle (B), Powered down (C), Nodes Down/Drain (D)
+      # and Reserved/other (E).
+      - expr: 'sum by(partition) (slurm_partition_node_count{state=~"(alloc|mix|comp|boot).*"}) or sum by(partition) (slurm_partition_node_count) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{partition="cpu"}'
             value: 2
           - labels: '{partition="cpu2"}'
             value: 1
-      - expr: 'sum by(partition) (slurm_partition_node_count{state=~"idle.*"})'
+      - expr: 'sum by(partition) (slurm_partition_node_count{state=~"(idle|plnd).*",state!="idle~"}) or sum by(partition) (slurm_partition_node_count) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{partition="cpu"}'
             value: 1
           - labels: '{partition="cpu2"}'
+            value: 0
+      - expr: 'sum by(partition) (slurm_partition_node_count{state="idle~"}) or sum by(partition) (slurm_partition_node_count) * 0'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{partition="cpu"}'
+            value: 0
+          - labels: '{partition="cpu2"}'
             value: 1
-      - expr: 'sum by(partition) (slurm_partition_node_count{state=~"down.*|drain.*|drng.*"})'
+      - expr: 'sum by(partition) (slurm_partition_node_count{state=~"(down|drain|drng|fail|failg|inval|unk).*"}) or sum by(partition) (slurm_partition_node_count) * 0'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{partition="cpu"}'
+            value: 0
+          - labels: '{partition="cpu2"}'
+            value: 0
+      - expr: 'sum by(partition) (slurm_partition_node_count{state!~"(alloc|mix|comp|boot|idle|plnd|down|drain|drng|fail|failg|inval|unk).*"}) or sum by(partition) (slurm_partition_node_count) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{partition="cpu"}'
@@ -151,6 +180,8 @@ tests:
   # Allocated 2 and Nodes Down/Drain 2.
   - interval: 30s
     input_series:
+      - series: 'up{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions"}'
+        values: '1x10'
       - series: 'slurm_partition_nodes{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
         values: '3x10'
       - series: 'slurm_partition_nodes_alloc{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
@@ -227,60 +258,88 @@ tests:
             value: 0
           - labels: 'slurm_partition_node_count{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="drain",partition="cpu"}'
             value: 0
-      # Cluster Summary: Total Nodes, Nodes Allocated, Nodes Idle and Nodes Down/Drain.
-      - expr: '(sum(slurm_node_count_per_state)) or vector(0)'
+      # Cluster Summary: Total Nodes, and its buckets Nodes Allocated, Nodes Idle, Powered down,
+      # Nodes Down/Drain and Reserved/other.
+      - expr: 'sum(slurm_node_count_per_state)'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 5
-      - expr: 'sum(slurm_node_count_per_state{state=~"(alloc|mix).*"}) or vector(0)'
+      - expr: 'sum(slurm_node_count_per_state{state=~"(alloc|mix|comp|boot).*"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 2
-      - expr: 'sum(slurm_node_count_per_state{state=~"idle.*"}) or vector(0)'
+      - expr: 'sum(slurm_node_count_per_state{state=~"(idle|plnd).*",state!="idle~"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(slurm_node_count_per_state{state="idle~"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 1
-      - expr: 'sum(slurm_node_count_per_state{state=~"(down|drain|drng).*"}) or vector(0)'
+      - expr: 'sum(slurm_node_count_per_state{state=~"(down|drain|drng|fail|failg|inval|unk).*"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 2
-      # Idle node-hours (last 24h), its inner sum: the idle nodes without idle~.
-      - expr: 'sum(slurm_node_count_per_state{state=~"idle.*", state!~".*~.*"})'
+      - expr: 'sum(slurm_node_count_per_state{state!~"(alloc|mix|comp|boot|idle|plnd|down|drain|drng|fail|failg|inval|unk).*"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 0
-      # Slurm Detail Partitions: Nodes Busy (A), Nodes Idle (B) and Nodes Down/Drain (C).
-      - expr: 'sum by(partition) (slurm_partition_node_count{state!~"idle.*|down.*|drain.*|drng.*"}) or sum by(partition) (slurm_partition_node_count) * 0'
+      # Idle node-hours (last 24h), its inner expression: the idle nodes without idle~.
+      - expr: 'sum(slurm_node_count_per_state{state=~"(idle|plnd).*", state!~".*~.*"}) or vector(0)'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      # Slurm Detail Partitions: Nodes Busy (A), Nodes Idle (B), Powered down (C), Nodes Down/Drain (D)
+      # and Reserved/other (E).
+      - expr: 'sum by(partition) (slurm_partition_node_count{state=~"(alloc|mix|comp|boot).*"}) or sum by(partition) (slurm_partition_node_count) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{partition="cpu"}'
             value: 1
           - labels: '{partition="cpu2"}'
             value: 1
-      - expr: 'sum by(partition) (slurm_partition_node_count{state=~"idle.*"})'
+      - expr: 'sum by(partition) (slurm_partition_node_count{state=~"(idle|plnd).*",state!="idle~"}) or sum by(partition) (slurm_partition_node_count) * 0'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{partition="cpu"}'
+            value: 0
+          - labels: '{partition="cpu2"}'
+            value: 0
+      - expr: 'sum by(partition) (slurm_partition_node_count{state="idle~"}) or sum by(partition) (slurm_partition_node_count) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{partition="cpu"}'
             value: 1
           - labels: '{partition="cpu2"}'
             value: 0
-      - expr: 'sum by(partition) (slurm_partition_node_count{state=~"down.*|drain.*|drng.*"})'
+      - expr: 'sum by(partition) (slurm_partition_node_count{state=~"(down|drain|drng|fail|failg|inval|unk).*"}) or sum by(partition) (slurm_partition_node_count) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{partition="cpu"}'
             value: 1
           - labels: '{partition="cpu2"}'
             value: 1
+      - expr: 'sum by(partition) (slurm_partition_node_count{state!~"(alloc|mix|comp|boot|idle|plnd|down|drain|drng|fail|failg|inval|unk).*"}) or sum by(partition) (slurm_partition_node_count) * 0'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{partition="cpu"}'
+            value: 0
+          - labels: '{partition="cpu2"}'
+            value: 0
   # Case C, the documented approximation: two idle nodes and a drained down
   # node give idle 1, down 1, drain 1, where sinfo shows idle 2, drain 1. A
   # partition without nodes adds 0 idle~ CPUs, not NaN.
   - interval: 30s
     input_series:
+      - series: 'up{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions"}'
+        values: '1x10'
       - series: 'slurm_partition_nodes{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="q"}'
         values: '3x10'
       - series: 'slurm_partition_nodes_alloc{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="q"}'
@@ -340,55 +399,81 @@ tests:
         exp_samples:
           - labels: 'slurm_cpus_per_state{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",state="idle~"}'
             value: 0
-      # Cluster Summary: Total Nodes, Nodes Allocated, Nodes Idle and Nodes Down/Drain.
-      - expr: '(sum(slurm_node_count_per_state)) or vector(0)'
+      # Cluster Summary: Total Nodes, and its buckets Nodes Allocated, Nodes Idle, Powered down,
+      # Nodes Down/Drain and Reserved/other.
+      - expr: 'sum(slurm_node_count_per_state)'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 3
-      - expr: 'sum(slurm_node_count_per_state{state=~"(alloc|mix).*"}) or vector(0)'
+      - expr: 'sum(slurm_node_count_per_state{state=~"(alloc|mix|comp|boot).*"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 0
-      - expr: 'sum(slurm_node_count_per_state{state=~"idle.*"}) or vector(0)'
+      - expr: 'sum(slurm_node_count_per_state{state=~"(idle|plnd).*",state!="idle~"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 1
-      - expr: 'sum(slurm_node_count_per_state{state=~"(down|drain|drng).*"}) or vector(0)'
+      - expr: 'sum(slurm_node_count_per_state{state="idle~"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(slurm_node_count_per_state{state=~"(down|drain|drng|fail|failg|inval|unk).*"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 2
-      # Idle node-hours (last 24h), its inner sum: the idle nodes without idle~.
-      - expr: 'sum(slurm_node_count_per_state{state=~"idle.*", state!~".*~.*"})'
+      - expr: 'sum(slurm_node_count_per_state{state!~"(alloc|mix|comp|boot|idle|plnd|down|drain|drng|fail|failg|inval|unk).*"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      # Idle node-hours (last 24h), its inner expression: the idle nodes without idle~.
+      - expr: 'sum(slurm_node_count_per_state{state=~"(idle|plnd).*", state!~".*~.*"}) or vector(0)'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 1
-      # Slurm Detail Partitions: Nodes Busy (A), Nodes Idle (B) and Nodes Down/Drain (C).
-      - expr: 'sum by(partition) (slurm_partition_node_count{state!~"idle.*|down.*|drain.*|drng.*"}) or sum by(partition) (slurm_partition_node_count) * 0'
+      # Slurm Detail Partitions: Nodes Busy (A), Nodes Idle (B), Powered down (C), Nodes Down/Drain (D)
+      # and Reserved/other (E).
+      - expr: 'sum by(partition) (slurm_partition_node_count{state=~"(alloc|mix|comp|boot).*"}) or sum by(partition) (slurm_partition_node_count) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{partition="empty"}'
             value: 0
           - labels: '{partition="q"}'
             value: 0
-      - expr: 'sum by(partition) (slurm_partition_node_count{state=~"idle.*"})'
+      - expr: 'sum by(partition) (slurm_partition_node_count{state=~"(idle|plnd).*",state!="idle~"}) or sum by(partition) (slurm_partition_node_count) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{partition="empty"}'
             value: 0
           - labels: '{partition="q"}'
             value: 1
-      - expr: 'sum by(partition) (slurm_partition_node_count{state=~"down.*|drain.*|drng.*"})'
+      - expr: 'sum by(partition) (slurm_partition_node_count{state="idle~"}) or sum by(partition) (slurm_partition_node_count) * 0'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{partition="empty"}'
+            value: 0
+          - labels: '{partition="q"}'
+            value: 0
+      - expr: 'sum by(partition) (slurm_partition_node_count{state=~"(down|drain|drng|fail|failg|inval|unk).*"}) or sum by(partition) (slurm_partition_node_count) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{partition="empty"}'
             value: 0
           - labels: '{partition="q"}'
             value: 2
+      - expr: 'sum by(partition) (slurm_partition_node_count{state!~"(alloc|mix|comp|boot|idle|plnd|down|drain|drng|fail|failg|inval|unk).*"}) or sum by(partition) (slurm_partition_node_count) * 0'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{partition="empty"}'
+            value: 0
+          - labels: '{partition="q"}'
+            value: 0
   # Case D, the Slurm exporter path, measured on ParallelCluster 3.16.3: a
   # second partition over the two nodes of the first, and one 2-CPU job. The
   # static node has 2 of its 4 CPUs allocated (mix), and the dynamic node, 4

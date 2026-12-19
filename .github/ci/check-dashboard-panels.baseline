@@ -6,20 +6,6 @@
 # One violation per line, the fields separated by a tab: the check, the
 # dashboard file, the JSON path of the panel or variable (- for the
 # dashboard itself), and the detail (the keys, the column, or the name).
-unit	grafana/dashboards/ParallelCluster.json	panels[0]	stat
-unit	grafana/dashboards/ParallelCluster.json	panels[1]	stat
-unit	grafana/dashboards/ParallelCluster.json	panels[2]	stat
-unit	grafana/dashboards/ParallelCluster.json	panels[3]	stat
-unit	grafana/dashboards/ParallelCluster.json	panels[4]	stat
-unit	grafana/dashboards/ParallelCluster.json	panels[5]	stat
-unit	grafana/dashboards/ParallelCluster.json	panels[6]	timeseries
-unit	grafana/dashboards/ParallelCluster.json	panels[7]	timeseries
-unit	grafana/dashboards/ParallelCluster.json	panels[8]	stat
-unit	grafana/dashboards/ParallelCluster.json	panels[9]	stat
-unit	grafana/dashboards/ParallelCluster.json	panels[10]	stat
-unit	grafana/dashboards/ParallelCluster.json	panels[11]	stat
-unit	grafana/dashboards/ParallelCluster.json	panels[12]	stat
-unit	grafana/dashboards/ParallelCluster.json	panels[14]	timeseries
 import	grafana/dashboards/compute-node-details.json	-	gnetId
 schema	grafana/dashboards/compute-node-details.json	panels[0]	cacheTimeout,colorBackground,colorPostfix,colorPrefix,colorValue,colors,decimals,format,gauge,mappingType,mappingTypes,nullPointMode,nullText,postfix,postfixFontSize,prefix,prefixFontSize,rangeMaps,sparkline,tableColumn,thresholds,valueFontSize,valueMaps,valueName
 unit	grafana/dashboards/compute-node-details.json	panels[0]	stat
@@ -56,8 +42,6 @@ schema	grafana/dashboards/compute-node-details.json	panels[15]	aliasColors,bars,
 unit	grafana/dashboards/compute-node-details.json	panels[15]	timeseries
 schema	grafana/dashboards/compute-node-details.json	panels[16]	aliasColors,bars,dashLength,dashes,fill,fillGradient,height,hiddenSeries,legend,lines,linewidth,nullPointMode,percentage,pointradius,points,renderer,seriesOverrides,spaceLength,stack,steppedLine,thresholds,timeRegions,tooltip,xaxis,yaxes,yaxis
 unit	grafana/dashboards/compute-node-details.json	panels[16]	timeseries
-schema	grafana/dashboards/compute-node-list.json	panels[0]	showHeader,sort
-unit	grafana/dashboards/compute-node-list.json	panels[0]	Value #D
 unit	grafana/dashboards/gpu-health.json	panels[1]	stat
 unit	grafana/dashboards/gpu-health.json	panels[2]	stat
 unit	grafana/dashboards/gpu-health.json	panels[3]	stat
@@ -191,49 +175,6 @@ schema	grafana/dashboards/res-node-details.json	panels[16]	aliasColors,bars,dash
 unit	grafana/dashboards/res-node-details.json	panels[16]	timeseries
 schema	grafana/dashboards/res-node-list.json	panels[0]	showHeader,sort
 unit	grafana/dashboards/res-node-list.json	panels[0]	Value #D
-unit	grafana/dashboards/slurm-detail.json	panels[1]	Value #A
-unit	grafana/dashboards/slurm-detail.json	panels[1]	Value #B
-unit	grafana/dashboards/slurm-detail.json	panels[1]	Value #C
-unit	grafana/dashboards/slurm-detail.json	panels[1]	Value #D
-unit	grafana/dashboards/slurm-detail.json	panels[1]	Value #E
-unit	grafana/dashboards/slurm-detail.json	panels[3]	timeseries
-unit	grafana/dashboards/slurm-detail.json	panels[4]	bargauge
-unit	grafana/dashboards/slurm-detail.json	panels[5]	stat
-unit	grafana/dashboards/slurm-detail.json	panels[6]	stat
-unit	grafana/dashboards/slurm-detail.json	panels[7]	stat
-unit	grafana/dashboards/slurm-detail.json	panels[8]	stat
-unit	grafana/dashboards/slurm-detail.json	panels[10]	Value #A
-unit	grafana/dashboards/slurm-detail.json	panels[10]	Value #C
-unit	grafana/dashboards/slurm-detail.json	panels[10]	Value #D
-unit	grafana/dashboards/slurm-detail.json	panels[11]	Value #A
-unit	grafana/dashboards/slurm-detail.json	panels[11]	Value #C
-unit	grafana/dashboards/slurm-detail.json	panels[11]	Value #D
-unit	grafana/dashboards/slurm-detail.json	panels[13]	Value #A
-unit	grafana/dashboards/slurm-detail.json	panels[13]	Value #B
-unit	grafana/dashboards/slurm-detail.json	panels[13]	Value #E
-unit	grafana/dashboards/slurm-detail.json	panels[13]	Value #F
-unit	grafana/dashboards/slurm-detail.json	panels[15]	stat
-unit	grafana/dashboards/slurm-detail.json	panels[16]	stat
-unit	grafana/dashboards/slurm-detail.json	panels[17]	stat
-unit	grafana/dashboards/slurm-detail.json	panels[18]	stat
-unit	grafana/dashboards/slurm-detail.json	panels[19]	timeseries
-unit	grafana/dashboards/slurm-detail.json	panels[20]	timeseries
-unit	grafana/dashboards/slurm-detail.json	panels[21]	Value #A
-unit	grafana/dashboards/slurm-detail.json	panels[21]	Value #B
-unit	grafana/dashboards/slurm-detail.json	panels[22]	Value #A
-unit	grafana/dashboards/slurm-detail.json	panels[22]	Value #B
-unit	grafana/dashboards/slurm-detail.json	panels[24]	Value #A
-unit	grafana/dashboards/slurm-detail.json	panels[24]	Value #B
-unit	grafana/dashboards/slurm-detail.json	panels[24]	Value #C
-unit	grafana/dashboards/slurm-detail.json	panels[24]	Value #D
-source	grafana/dashboards/slurm-detail.json	panels[13]	slurm_account_cpu_limit
-source	grafana/dashboards/slurm-detail.json	panels[13]	slurm_account_mem_limit
-source	grafana/dashboards/slurm-detail.json	panels[13]	slurm_account_job_limit
-rate	grafana/dashboards/slurm-detail.json	panels[19]	rate(slurm_backfill_cycle_counter)
-source	grafana/dashboards/slurm-detail.json	panels[24]	slurm_lic_total
-source	grafana/dashboards/slurm-detail.json	panels[24]	slurm_lic_used
-source	grafana/dashboards/slurm-detail.json	panels[24]	slurm_lic_free
-source	grafana/dashboards/slurm-detail.json	panels[24]	slurm_lic_reserved
 rate	grafana/dashboards/storage.json	panels[5]	rate(aws_fsx_data_read_bytes_sum)
 rate	grafana/dashboards/storage.json	panels[5]	rate(aws_fsx_data_write_bytes_sum)
 rate	grafana/dashboards/storage.json	panels[6]	rate(aws_fsx_data_read_operations_sum)

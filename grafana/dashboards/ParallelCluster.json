@@ -13,22 +13,84 @@
   "panels": [
     {
       "type": "stat",
-      "title": "Total Nodes",
+      "title": "Slurm data",
+      "description": "Current: a Slurm source supplies data, so a count of 0 below is a real 0. Missing: none does, and the Slurm panels read \"No data\". On a ParallelCluster head node that runs the Slurm exporter, the source is the exporter: its last scrape must hold the nodes' CPU totals. Elsewhere it is the Slurm snapshot, when it is less than 150 s old and holds node data, or slurmctld's native metrics, when one of their endpoints answered the last scrape.",
       "gridPos": {
-        "h": 4,
-        "w": 4,
+        "h": 3,
+        "w": 24,
         "x": 0,
         "y": 0
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "(sum(slurm_node_count_per_state)) or vector(0)",
+          "expr": "cluster:slurm_source:up{job=\"\"} or on() vector(0)",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "text": "Current",
+                  "color": "green",
+                  "index": 0
+                },
+                "0": {
+                  "text": "Missing",
+                  "color": "red",
+                  "index": 1
+                }
+              }
+            }
+          ]
+        }
+      },
+      "options": {
+        "textMode": "value",
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Total Nodes",
+      "description": "Nodes in at least one partition, each node once. It is the sum of Nodes Allocated, Nodes Idle, Powered down, Nodes Down/Drain and Reserved/other.",
+      "gridPos": {
+        "h": 4,
+        "w": 3,
+        "x": 0,
+        "y": 3
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(slurm_node_count_per_state)",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -36,8 +98,7 @@
                 "value": null
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
@@ -56,21 +117,23 @@
     {
       "type": "stat",
       "title": "Nodes Allocated",
+      "description": "Nodes with jobs, and nodes that are completing a job or rebooting: sinfo states alloc, mix, comp and boot.",
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 4,
-        "y": 0
+        "w": 3,
+        "x": 3,
+        "y": 3
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_node_count_per_state{state=~\"(alloc|mix).*\"}) or vector(0)",
+          "expr": "sum(slurm_node_count_per_state{state=~\"(alloc|mix|comp|boot).*\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -78,8 +141,7 @@
                 "value": null
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
@@ -98,21 +160,23 @@
     {
       "type": "stat",
       "title": "Nodes Idle",
+      "description": "Nodes without a job: sinfo states idle and plnd (held by the backfill scheduler for a pending job). Powered-down nodes are counted under Powered down, not here.",
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 8,
-        "y": 0
+        "w": 3,
+        "x": 6,
+        "y": 3
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_node_count_per_state{state=~\"idle.*\"}) or vector(0)",
+          "expr": "sum(slurm_node_count_per_state{state=~\"(idle|plnd).*\",state!=\"idle~\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -120,8 +184,50 @@
                 "value": null
               }
             ]
-          },
-          "noValue": "0"
+          }
+        }
+      },
+      "options": {
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Powered down",
+      "description": "Dynamic nodes that Slurm has powered down, so they have no instance: sinfo state idle~. Slurm starts an instance when a job needs the node.",
+      "gridPos": {
+        "h": 4,
+        "w": 3,
+        "x": 9,
+        "y": 3
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(slurm_node_count_per_state{state=\"idle~\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
         }
       },
       "options": {
@@ -140,21 +246,23 @@
     {
       "type": "stat",
       "title": "Nodes Down/Drain",
+      "description": "Nodes that take no new job: sinfo states down, drain, drng (draining), fail, failg, inval and unk, with or without an instance (down~ and drain~ included).",
       "gridPos": {
         "h": 4,
-        "w": 4,
+        "w": 3,
         "x": 12,
-        "y": 0
+        "y": 3
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_node_count_per_state{state=~\"(down|drain|drng).*\"}) or vector(0)",
+          "expr": "sum(slurm_node_count_per_state{state=~\"(down|drain|drng|fail|failg|inval|unk).*\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -166,8 +274,50 @@
                 "value": 1
               }
             ]
-          },
-          "noValue": "0"
+          }
+        }
+      },
+      "options": {
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Reserved/other",
+      "description": "Nodes in any other sinfo state, such as resv (in a reservation), maint (in a maintenance reservation) and block.",
+      "gridPos": {
+        "h": 4,
+        "w": 3,
+        "x": 15,
+        "y": 3
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(slurm_node_count_per_state{state!~\"(alloc|mix|comp|boot|idle|plnd|down|drain|drng|fail|failg|inval|unk).*\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
         }
       },
       "options": {
@@ -186,21 +336,23 @@
     {
       "type": "stat",
       "title": "CPUs Allocated",
+      "description": "CPUs allocated to jobs, each node counted once. From Slurm's native metrics, while the Slurm snapshot is unavailable, a node in several partitions counts once in each. With the Slurm exporter, the free CPUs of a draining node count as allocated.",
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 16,
-        "y": 0
+        "w": 3,
+        "x": 18,
+        "y": 3
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_partition_alloc_cpus) or vector(0)",
+          "expr": "sum(cluster:slurm_cpus:sum{job=\"\",state=\"allocated\"})",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -208,8 +360,7 @@
                 "value": null
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
@@ -228,21 +379,23 @@
     {
       "type": "stat",
       "title": "CPUs Idle",
+      "description": "Idle CPUs of the nodes that have an instance, each node counted once: sinfo's idle CPUs without those of powered-down nodes (idle~).",
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 20,
-        "y": 0
+        "w": 3,
+        "x": 21,
+        "y": 3
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_partition_idle_cpus) or vector(0)",
+          "expr": "sum(cluster:slurm_cpus:sum{job=\"\",state=\"idle\"})",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -250,8 +403,7 @@
                 "value": null
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
@@ -270,41 +422,53 @@
     {
       "type": "timeseries",
       "title": "Node States",
+      "description": "Nodes by sinfo state over time. Allocated: alloc, comp and boot. Mixed: mix, nodes with some of their CPUs allocated. Idle: idle and plnd. Powered down: idle~. Down: down, fail, failg, inval and unk. Drain: drain and drng. Reserved/other: every other state. Allocated and Mixed add up to Nodes Allocated, and Down and Drain to Nodes Down/Drain.",
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 4
+        "y": 7
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_node_count_per_state{state=~\"alloc.*\"})",
+          "expr": "sum(slurm_node_count_per_state{state=~\"(alloc|comp|boot).*\"})",
           "legendFormat": "Allocated"
         },
         {
           "refId": "B",
-          "expr": "sum(slurm_node_count_per_state{state=~\"idle.*\"})",
-          "legendFormat": "Idle"
-        },
-        {
-          "refId": "C",
           "expr": "sum(slurm_node_count_per_state{state=~\"mix.*\"})",
           "legendFormat": "Mixed"
         },
         {
+          "refId": "C",
+          "expr": "sum(slurm_node_count_per_state{state=~\"(idle|plnd).*\",state!=\"idle~\"})",
+          "legendFormat": "Idle"
+        },
+        {
           "refId": "D",
-          "expr": "sum(slurm_node_count_per_state{state=~\"down.*\"})",
-          "legendFormat": "Down"
+          "expr": "sum(slurm_node_count_per_state{state=\"idle~\"})",
+          "legendFormat": "Powered down"
         },
         {
           "refId": "E",
+          "expr": "sum(slurm_node_count_per_state{state=~\"(down|fail|failg|inval|unk).*\"})",
+          "legendFormat": "Down"
+        },
+        {
+          "refId": "F",
           "expr": "sum(slurm_node_count_per_state{state=~\"(drain|drng).*\"})",
           "legendFormat": "Drain"
+        },
+        {
+          "refId": "G",
+          "expr": "sum(slurm_node_count_per_state{state!~\"(alloc|mix|comp|boot|idle|plnd|down|drain|drng|fail|failg|inval|unk).*\"})",
+          "legendFormat": "Reserved/other"
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "custom": {
             "fillOpacity": 20,
             "stacking": {
@@ -317,26 +481,28 @@
     {
       "type": "timeseries",
       "title": "CPU Allocation",
+      "description": "CPUs Allocated and CPUs Idle over time.",
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 4
+        "y": 7
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_partition_alloc_cpus)",
+          "expr": "sum(cluster:slurm_cpus:sum{job=\"\",state=\"allocated\"})",
           "legendFormat": "Allocated"
         },
         {
           "refId": "B",
-          "expr": "sum(slurm_partition_idle_cpus)",
+          "expr": "sum(cluster:slurm_cpus:sum{job=\"\",state=\"idle\"})",
           "legendFormat": "Idle"
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "custom": {
             "fillOpacity": 20,
             "stacking": {
@@ -349,22 +515,23 @@
     {
       "type": "stat",
       "title": "Jobs Running",
-      "description": "Needs Slurm's native metrics (AWS PCS, and ParallelCluster with MetricsType set); reads 0 with the Slurm exporter.",
+      "description": "Running jobs. From Slurm's native metrics (AWS PCS, and ParallelCluster with MetricsType set). With the Slurm exporter, from its count of jobs per user and state.",
       "gridPos": {
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 12
+        "y": 15
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_jobs_running) or vector(0)",
+          "expr": "sum(slurm_jobs_running) or sum(slurm_user_state_total{job=\"slurm_exporter\",state=\"RUNNING\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -373,8 +540,7 @@
               }
             ]
           },
-          "custom": {},
-          "noValue": "0"
+          "custom": {}
         }
       },
       "options": {
@@ -393,22 +559,23 @@
     {
       "type": "stat",
       "title": "Jobs Pending",
-      "description": "Needs Slurm's native metrics (AWS PCS, and ParallelCluster with MetricsType set); reads 0 with the Slurm exporter.",
+      "description": "Pending jobs. From Slurm's native metrics (AWS PCS, and ParallelCluster with MetricsType set). With the Slurm exporter, from its count of jobs per user and state.",
       "gridPos": {
         "h": 4,
         "w": 4,
         "x": 4,
-        "y": 12
+        "y": 15
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_jobs_pending) or vector(0)",
+          "expr": "sum(slurm_jobs_pending) or sum(slurm_user_state_total{job=\"slurm_exporter\",state=\"PENDING\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -425,8 +592,7 @@
               }
             ]
           },
-          "custom": {},
-          "noValue": "0"
+          "custom": {}
         }
       },
       "options": {
@@ -450,17 +616,18 @@
         "h": 4,
         "w": 4,
         "x": 8,
-        "y": 12
+        "y": 15
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_jobs_completed) or vector(0)",
+          "expr": "sum(slurm_jobs_completed) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -469,8 +636,7 @@
               }
             ]
           },
-          "custom": {},
-          "noValue": "0"
+          "custom": {}
         }
       },
       "options": {
@@ -494,17 +660,18 @@
         "h": 4,
         "w": 4,
         "x": 12,
-        "y": 12
+        "y": 15
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_jobs_failed) or vector(0)",
+          "expr": "sum(slurm_jobs_failed) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -517,8 +684,7 @@
               }
             ]
           },
-          "custom": {},
-          "noValue": "0"
+          "custom": {}
         }
       },
       "options": {
@@ -541,7 +707,7 @@
         "h": 4,
         "w": 4,
         "x": 16,
-        "y": 12
+        "y": 15
       },
       "targets": [
         {
@@ -552,6 +718,7 @@
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -584,7 +751,7 @@
         "h": 4,
         "w": 4,
         "x": 20,
-        "y": 12
+        "y": 15
       },
       "targets": [
         {
@@ -632,32 +799,33 @@
     {
       "type": "timeseries",
       "title": "Jobs Over Time",
-      "description": "Needs Slurm's native metrics (AWS PCS, and ParallelCluster with MetricsType set); reads 0 with the Slurm exporter.",
+      "description": "Running, pending and completing jobs over time. From Slurm's native metrics (AWS PCS, and ParallelCluster with MetricsType set). With the Slurm exporter, from its count of jobs per user and state.",
       "gridPos": {
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 18
+        "y": 19
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_jobs_running) or vector(0)",
+          "expr": "sum(slurm_jobs_running) or sum(slurm_user_state_total{job=\"slurm_exporter\",state=\"RUNNING\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
           "legendFormat": "Running"
         },
         {
           "refId": "B",
-          "expr": "sum(slurm_jobs_pending) or vector(0)",
+          "expr": "sum(slurm_jobs_pending) or sum(slurm_user_state_total{job=\"slurm_exporter\",state=\"PENDING\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
           "legendFormat": "Pending"
         },
         {
           "refId": "C",
-          "expr": "sum(slurm_jobs_completing) or vector(0)",
+          "expr": "sum(slurm_jobs_completing) or sum(slurm_user_state_total{job=\"slurm_exporter\",state=\"COMPLETING\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
           "legendFormat": "Completing"
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "custom": {
             "fillOpacity": 10
           }
@@ -671,7 +839,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 26
+        "y": 27
       },
       "collapsed": false,
       "panels": []
@@ -679,17 +847,17 @@
     {
       "type": "stat",
       "title": "Idle node-hours (last 24h)",
-      "description": "Idle nodes summed over the 5-minute steps of the last 24 hours. Steps without data count as 0, so on a head or login node with less than 24 hours of data the value covers only that time.",
+      "description": "Idle nodes (sinfo states idle and plnd, without powered-down nodes) summed over the 5-minute steps of the last 24 hours. Steps without data count as 0, so on a head or login node with less than 24 hours of data the value covers only that time.",
       "gridPos": {
         "h": 5,
         "w": 6,
         "x": 0,
-        "y": 27
+        "y": 28
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "avg_over_time((sum(slurm_node_count_per_state{state=~\"idle.*\", state!~\".*~.*\"}) or vector(0))[24h:5m]) * 24",
+          "expr": "avg_over_time((sum(slurm_node_count_per_state{state=~\"(idle|plnd).*\", state!~\".*~.*\"}) or vector(0))[24h:5m]) * 24",
           "instant": true
         }
       ],
@@ -711,7 +879,6 @@
               }
             ]
           },
-          "noValue": "0",
           "unit": "short",
           "decimals": 1
         }
@@ -732,17 +899,17 @@
     {
       "type": "stat",
       "title": "Idle CPU-hours (last 24h)",
-      "description": "Idle CPUs summed over the 5-minute steps of the last 24 hours. Steps without data count as 0, so on a head or login node with less than 24 hours of data the value covers only that time.",
+      "description": "Idle CPUs of the nodes that have an instance (CPUs Idle) summed over the 5-minute steps of the last 24 hours. Steps without data count as 0, so on a head or login node with less than 24 hours of data the value covers only that time.",
       "gridPos": {
         "h": 5,
         "w": 6,
         "x": 6,
-        "y": 27
+        "y": 28
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "avg_over_time((sum(slurm_partition_idle_cpus) - (sum(slurm_cpus_per_state{state=~\"idle.*\", state=~\".*~.*\"}) or vector(0)) or vector(0))[24h:5m]) * 24",
+          "expr": "avg_over_time((sum(cluster:slurm_cpus:sum{job=\"\",state=\"idle\"}) or vector(0))[24h:5m]) * 24",
           "instant": true
         }
       ],
@@ -764,7 +931,6 @@
               }
             ]
           },
-          "noValue": "0",
           "unit": "short",
           "decimals": 1
         }
@@ -789,7 +955,7 @@
         "h": 5,
         "w": 6,
         "x": 12,
-        "y": 27
+        "y": 28
       },
       "targets": [
         {
@@ -834,7 +1000,7 @@
         "h": 5,
         "w": 6,
         "x": 18,
-        "y": 27
+        "y": 28
       },
       "targets": [
         {

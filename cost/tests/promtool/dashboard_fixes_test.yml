@@ -1,6 +1,9 @@
 # promtool tests for the dashboard fixes in design.md, "Dashboard fixes":
 # R14 (Cluster Summary idle waste, last 24h) and the F10 variable query.
 # Run: promtool test rules dashboard_fixes_test.yml (no rule files needed).
+# The idle CPUs are cluster:slurm_cpus:sum{state="idle"}, which a rule of
+# prometheus/rules/pcs-compat.yml records: the idle CPUs of the nodes that
+# have an instance, each node once. Its series is an input here.
 rule_files: []
 evaluation_interval: 1m
 tests:
@@ -16,8 +19,10 @@ tests:
         values: '3x288'
       - series: 'slurm_partition_idle_cpus{partition="q"}'
         values: '_x120 2 2 2 _x166'
+      - series: 'cluster:slurm_cpus:sum{state="idle"}'
+        values: '_x120 2 2 2 _x166'
     promql_expr_test:
-      - expr: avg_over_time((sum(slurm_node_count_per_state{state=~"idle.*", state!~".*~.*"}) or vector(0))[24h:5m]) * 24
+      - expr: avg_over_time((sum(slurm_node_count_per_state{state=~"(idle|plnd).*", state!~".*~.*"}) or vector(0))[24h:5m]) * 24
         eval_time: 24h
         exp_samples:
           - labels: '{}'
@@ -28,7 +33,7 @@ tests:
           - labels: '{}'
             value: 24
       # Idle CPUs: 2 for 15 minutes is 0.5 CPU-hours (v2.12: 48).
-      - expr: avg_over_time((sum(slurm_partition_idle_cpus) - (sum(slurm_cpus_per_state{state=~"idle.*", state=~".*~.*"}) or vector(0)) or vector(0))[24h:5m]) * 24
+      - expr: avg_over_time((sum(cluster:slurm_cpus:sum{job="",state="idle"}) or vector(0))[24h:5m]) * 24
         eval_time: 24h
         exp_samples:
           - labels: '{}'
@@ -45,12 +50,10 @@ tests:
     input_series:
       - series: 'slurm_node_count_per_state{state="idle"}'
         values: '_x282 1 1 1 0 0 0 0'
-      - series: 'slurm_partition_idle_cpus{partition="q"}'
+      - series: 'cluster:slurm_cpus:sum{state="idle"}'
         values: '_x282 2 2 2 0 0 0 0'
-      - series: 'slurm_cpus_per_state{state="idle~"}'
-        values: '_x282 0 0 0 0 0 0 0'
     promql_expr_test:
-      - expr: avg_over_time((sum(slurm_node_count_per_state{state=~"idle.*", state!~".*~.*"}) or vector(0))[24h:5m]) * 24
+      - expr: avg_over_time((sum(slurm_node_count_per_state{state=~"(idle|plnd).*", state!~".*~.*"}) or vector(0))[24h:5m]) * 24
         eval_time: 24h
         exp_samples:
           - labels: '{}'
@@ -60,7 +63,7 @@ tests:
         exp_samples:
           - labels: '{}'
             value: 10.285714285714285
-      - expr: avg_over_time((sum(slurm_partition_idle_cpus) - (sum(slurm_cpus_per_state{state=~"idle.*", state=~".*~.*"}) or vector(0)) or vector(0))[24h:5m]) * 24
+      - expr: avg_over_time((sum(cluster:slurm_cpus:sum{job="",state="idle"}) or vector(0))[24h:5m]) * 24
         eval_time: 24h
         exp_samples:
           - labels: '{}'
@@ -71,16 +74,31 @@ tests:
       - series: 'slurm_node_count_per_state{state="alloc"}'
         values: '4x288'
     promql_expr_test:
-      - expr: avg_over_time((sum(slurm_node_count_per_state{state=~"idle.*", state!~".*~.*"}) or vector(0))[24h:5m]) * 24
+      - expr: avg_over_time((sum(slurm_node_count_per_state{state=~"(idle|plnd).*", state!~".*~.*"}) or vector(0))[24h:5m]) * 24
         eval_time: 24h
         exp_samples:
           - labels: '{}'
             value: 0
-      - expr: avg_over_time((sum(slurm_partition_idle_cpus) - (sum(slurm_cpus_per_state{state=~"idle.*", state=~".*~.*"}) or vector(0)) or vector(0))[24h:5m]) * 24
+      - expr: avg_over_time((sum(cluster:slurm_cpus:sum{job="",state="idle"}) or vector(0))[24h:5m]) * 24
         eval_time: 24h
         exp_samples:
           - labels: '{}'
             value: 0
+  # A node that the backfill scheduler holds for a pending job (plnd) has an
+  # instance and no job: it counts as idle. One for 30 minutes (six steps)
+  # is 0.5 node-hours. A powered-down node (idle~) doesn't count.
+  - interval: 5m
+    input_series:
+      - series: 'slurm_node_count_per_state{state="plnd"}'
+        values: '_x200 1 1 1 1 1 1 _x82'
+      - series: 'slurm_node_count_per_state{state="idle~"}'
+        values: '3x288'
+    promql_expr_test:
+      - expr: avg_over_time((sum(slurm_node_count_per_state{state=~"(idle|plnd).*", state!~".*~.*"}) or vector(0))[24h:5m]) * 24
+        eval_time: 24h
+        exp_samples:
+          - labels: '{}'
+            value: 0.5
   # F10 (review finding 61): cpu-st-c5l-1 moved from i-0111 (series until
   # 30m) to i-0eee (series from 25m). The variable query reads only the
   # node's own node_uname_info series, one step every 15 s of the range, and

@@ -17,13 +17,73 @@
   "refresh": "30s",
   "panels": [
     {
+      "type": "stat",
+      "title": "Slurm data",
+      "description": "Current: a Slurm source supplies data, so a count of 0 below is a real 0. Missing: none does, and the Slurm panels read \"No data\". On a ParallelCluster head node that runs the Slurm exporter, the source is the exporter: its last scrape must hold the nodes' CPU totals. Elsewhere it is the Slurm snapshot, when it is less than 150 s old and holds node data, or slurmctld's native metrics, when one of their endpoints answered the last scrape.",
+      "gridPos": {
+        "h": 3,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cluster:slurm_source:up{job=\"\"} or on() vector(0)",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "text": "Current",
+                  "color": "green",
+                  "index": 0
+                },
+                "0": {
+                  "text": "Missing",
+                  "color": "red",
+                  "index": 1
+                }
+              }
+            }
+          ]
+        }
+      },
+      "options": {
+        "textMode": "value",
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
       "type": "row",
       "title": "Partition Health",
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 0
+        "y": 3
       },
       "collapsed": false,
       "panels": []
@@ -31,47 +91,59 @@
     {
       "type": "table",
       "title": "Partitions",
-      "description": "Nodes and CPUs per partition, as sinfo counts them. The CPU Load column is the sum of the nodes' CPU load. From the Slurm exporter on ParallelCluster head nodes without native Slurm metrics; elsewhere from the Slurm snapshot, refreshed once a minute, or from Slurm's native metrics while the snapshot is unavailable, when CPU Load is empty.",
+      "description": "Nodes and CPUs per partition, as sinfo counts them. A node in several partitions counts in each of them. Nodes Busy: sinfo states alloc, mix, comp and boot. Nodes Idle: idle and plnd. Powered down: idle~, dynamic nodes without an instance. Nodes Down/Drain: down, drain, drng, fail, failg, inval and unk. Reserved/other: every other state, such as resv and maint. CPUs Idle counts the CPUs of powered-down nodes as idle, as sinfo does. The CPU Load column is the sum of the nodes' CPU load. From the Slurm exporter on ParallelCluster head nodes without native Slurm metrics; elsewhere from the Slurm snapshot, refreshed once a minute, or from Slurm's native metrics while the snapshot is unavailable, when CPU Load is empty.",
       "gridPos": {
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 1
+        "y": 4
       },
       "datasource": "prometheus",
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by(partition) (slurm_partition_node_count{state!~\"idle.*|down.*|drain.*|drng.*\"}) or sum by(partition) (slurm_partition_node_count) * 0",
+          "expr": "sum by(partition) (slurm_partition_node_count{state=~\"(alloc|mix|comp|boot).*\"}) or sum by(partition) (slurm_partition_node_count) * 0",
           "format": "table",
           "instant": true
         },
         {
           "refId": "B",
-          "expr": "sum by(partition) (slurm_partition_node_count{state=~\"idle.*\"})",
+          "expr": "sum by(partition) (slurm_partition_node_count{state=~\"(idle|plnd).*\",state!=\"idle~\"}) or sum by(partition) (slurm_partition_node_count) * 0",
           "format": "table",
           "instant": true
         },
         {
           "refId": "C",
-          "expr": "sum by(partition) (slurm_partition_node_count{state=~\"down.*|drain.*|drng.*\"})",
+          "expr": "sum by(partition) (slurm_partition_node_count{state=\"idle~\"}) or sum by(partition) (slurm_partition_node_count) * 0",
           "format": "table",
           "instant": true
         },
         {
           "refId": "D",
-          "expr": "sum by(partition) (slurm_partition_alloc_cpus)",
+          "expr": "sum by(partition) (slurm_partition_node_count{state=~\"(down|drain|drng|fail|failg|inval|unk).*\"}) or sum by(partition) (slurm_partition_node_count) * 0",
           "format": "table",
           "instant": true
         },
         {
           "refId": "E",
-          "expr": "slurm_partition_idle_cpus",
+          "expr": "sum by(partition) (slurm_partition_node_count{state!~\"(alloc|mix|comp|boot|idle|plnd|down|drain|drng|fail|failg|inval|unk).*\"}) or sum by(partition) (slurm_partition_node_count) * 0",
           "format": "table",
           "instant": true
         },
         {
           "refId": "F",
+          "expr": "sum by(partition) (slurm_partition_alloc_cpus)",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "refId": "G",
+          "expr": "slurm_partition_idle_cpus",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "refId": "H",
           "expr": "slurm_partition_cpu_load",
           "format": "table",
           "instant": true
@@ -79,6 +151,7 @@
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "custom": {
             "align": "auto",
             "cellOptions": {
@@ -170,10 +243,12 @@
               "partition": "Partition",
               "Value #A": "Nodes Busy",
               "Value #B": "Nodes Idle",
-              "Value #C": "Nodes Down/Drain",
-              "Value #D": "CPUs Alloc",
-              "Value #E": "CPUs Idle",
-              "Value #F": "CPU Load"
+              "Value #C": "Powered down",
+              "Value #D": "Nodes Down/Drain",
+              "Value #E": "Reserved/other",
+              "Value #F": "CPUs Alloc",
+              "Value #G": "CPUs Idle",
+              "Value #H": "CPU Load"
             },
             "indexByName": {
               "partition": 0,
@@ -182,7 +257,9 @@
               "Value #C": 3,
               "Value #D": 4,
               "Value #E": 5,
-              "Value #F": 6
+              "Value #F": 6,
+              "Value #G": 7,
+              "Value #H": 8
             }
           }
         }
@@ -195,7 +272,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 11
+        "y": 14
       },
       "collapsed": false,
       "panels": []
@@ -208,7 +285,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 12
+        "y": 15
       },
       "targets": [
         {
@@ -219,13 +296,14 @@
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "custom": {
             "fillOpacity": 20,
             "stacking": {
               "mode": "normal"
             }
           },
-          "noValue": "No pending jobs, or no Slurm snapshot in the last 150 s"
+          "noValue": "No pending jobs, or no Slurm data: see Slurm data"
         },
         "overrides": [
           {
@@ -258,7 +336,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 12
+        "y": 15
       },
       "targets": [
         {
@@ -270,6 +348,7 @@
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -287,7 +366,7 @@
               }
             ]
           },
-          "noValue": "No pending jobs, or no Slurm snapshot in the last 150 s"
+          "noValue": "No pending jobs, or no Slurm data: see Slurm data"
         },
         "overrides": [
           {
@@ -321,22 +400,23 @@
     {
       "type": "stat",
       "title": "Total Pending Now",
-      "description": "Needs Slurm's native metrics (AWS PCS, and ParallelCluster with MetricsType set); reads 0 with the Slurm exporter.",
+      "description": "Pending jobs. From Slurm's native metrics (AWS PCS, and ParallelCluster with MetricsType set). With the Slurm exporter, from its count of jobs per user and state.",
       "gridPos": {
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 20
+        "y": 23
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_jobs_pending) or vector(0)",
+          "expr": "sum(slurm_jobs_pending) or sum(slurm_user_state_total{job=\"slurm_exporter\",state=\"PENDING\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -352,8 +432,7 @@
                 "value": 50
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
@@ -372,22 +451,23 @@
     {
       "type": "stat",
       "title": "Total Running Now",
-      "description": "Needs Slurm's native metrics (AWS PCS, and ParallelCluster with MetricsType set); reads 0 with the Slurm exporter.",
+      "description": "Running jobs. From Slurm's native metrics (AWS PCS, and ParallelCluster with MetricsType set). With the Slurm exporter, from its count of jobs per user and state.",
       "gridPos": {
         "h": 4,
         "w": 6,
         "x": 6,
-        "y": 20
+        "y": 23
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_jobs_running) or vector(0)",
+          "expr": "sum(slurm_jobs_running) or sum(slurm_user_state_total{job=\"slurm_exporter\",state=\"RUNNING\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -395,8 +475,7 @@
                 "value": null
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
@@ -420,17 +499,18 @@
         "h": 4,
         "w": 6,
         "x": 12,
-        "y": 20
+        "y": 23
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_jobs_failed) or vector(0)",
+          "expr": "sum(slurm_jobs_failed) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -442,8 +522,7 @@
                 "value": 1
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
@@ -462,22 +541,23 @@
     {
       "type": "stat",
       "title": "Suspended",
-      "description": "Needs Slurm's native metrics (AWS PCS, and ParallelCluster with MetricsType set); reads 0 with the Slurm exporter.",
+      "description": "Suspended jobs. From Slurm's native metrics (AWS PCS, and ParallelCluster with MetricsType set). With the Slurm exporter, from its count of jobs per user and state.",
       "gridPos": {
         "h": 4,
         "w": 6,
         "x": 18,
-        "y": 20
+        "y": 23
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_jobs_suspended) or vector(0)",
+          "expr": "sum(slurm_jobs_suspended) or sum(slurm_user_state_total{job=\"slurm_exporter\",state=\"SUSPENDED\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -485,8 +565,7 @@
                 "value": null
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
@@ -509,7 +588,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 24
+        "y": 27
       },
       "collapsed": false,
       "panels": []
@@ -522,7 +601,7 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 25
+        "y": 28
       },
       "datasource": "prometheus",
       "targets": [
@@ -553,6 +632,7 @@
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "custom": {
             "align": "auto",
             "cellOptions": {
@@ -621,7 +701,7 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 25
+        "y": 28
       },
       "datasource": "prometheus",
       "targets": [
@@ -652,6 +732,7 @@
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "custom": {
             "align": "auto",
             "cellOptions": {
@@ -714,34 +795,28 @@
     },
     {
       "type": "row",
-      "title": "Account Quotas",
+      "title": "Account Usage",
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 35
+        "y": 38
       },
       "collapsed": false,
       "panels": []
     },
     {
       "type": "table",
-      "title": "Account Quota Utilization",
-      "description": "The Mem Used (B) column is the memory of the account's running jobs: from the Slurm snapshot, the memory Slurm allocated, or the memory the jobs requested where Slurm doesn't schedule memory (CR_CPU); from the Slurm exporter, the exporter's figure.",
+      "title": "Account Usage",
+      "description": "What each account uses now: the CPUs and the memory of its running jobs, and the number of its running and pending jobs. Slurm's account limits are not shown. The Mem Used (B) column is the memory of the account's running jobs: from the Slurm snapshot, the memory Slurm allocated, or the memory the jobs requested where Slurm doesn't schedule memory (CR_CPU); from the Slurm exporter, the exporter's figure.",
       "gridPos": {
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 36
+        "y": 39
       },
       "datasource": "prometheus",
       "targets": [
-        {
-          "refId": "A",
-          "expr": "slurm_account_cpu_limit",
-          "format": "table",
-          "instant": true
-        },
         {
           "refId": "B",
           "expr": "sum by(account) (slurm_account_job_state_cpu_alloc{state=\"RUNNING\"})",
@@ -749,20 +824,8 @@
           "instant": true
         },
         {
-          "refId": "C",
-          "expr": "slurm_account_mem_limit",
-          "format": "table",
-          "instant": true
-        },
-        {
           "refId": "D",
           "expr": "sum by(account) (slurm_account_job_state_mem_alloc{state=\"RUNNING\"})",
-          "format": "table",
-          "instant": true
-        },
-        {
-          "refId": "E",
-          "expr": "slurm_account_job_limit",
           "format": "table",
           "instant": true
         },
@@ -775,6 +838,7 @@
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "custom": {
             "align": "auto",
             "cellOptions": {
@@ -819,21 +883,15 @@
             },
             "renameByName": {
               "account": "Account",
-              "Value #A": "CPU Limit",
               "Value #B": "CPU Used",
-              "Value #C": "Mem Limit (B)",
               "Value #D": "Mem Used (B)",
-              "Value #E": "Job Limit",
               "Value #F": "Jobs Used"
             },
             "indexByName": {
               "account": 0,
-              "Value #A": 1,
-              "Value #B": 2,
-              "Value #C": 3,
-              "Value #D": 4,
-              "Value #E": 5,
-              "Value #F": 6
+              "Value #B": 1,
+              "Value #D": 2,
+              "Value #F": 3
             }
           }
         }
@@ -846,7 +904,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 46
+        "y": 49
       },
       "collapsed": false,
       "panels": []
@@ -859,17 +917,18 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 47
+        "y": 50
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_daemon_thread_count) or vector(0)",
+          "expr": "sum(slurm_daemon_thread_count) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -885,8 +944,7 @@
                 "value": 200
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
@@ -909,17 +967,18 @@
         "h": 4,
         "w": 6,
         "x": 6,
-        "y": 47
+        "y": 50
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_dbd_agent_queue_size) or vector(0)",
+          "expr": "sum(slurm_dbd_agent_queue_size) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -935,8 +994,7 @@
                 "value": 1000
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
@@ -954,22 +1012,24 @@
     },
     {
       "type": "stat",
-      "title": "Backfill Cycles (since boot)",
+      "title": "Backfill cycles (since sdiag's reset)",
+      "description": "Backfill scheduling cycles since sdiag's counters were last reset. Slurm resets them at midnight UTC by default, and they start at 0 again when slurmctld restarts.",
       "gridPos": {
         "h": 4,
         "w": 6,
         "x": 12,
-        "y": 47
+        "y": 50
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_backfill_cycle_counter) or vector(0)",
+          "expr": "sum(slurm_backfill_cycle_counter) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -977,8 +1037,7 @@
                 "value": null
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
@@ -1001,17 +1060,18 @@
         "h": 4,
         "w": 6,
         "x": 18,
-        "y": 47
+        "y": 50
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_backfill_last_depth) or vector(0)",
+          "expr": "sum(slurm_backfill_last_depth) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -1019,8 +1079,7 @@
                 "value": null
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
@@ -1039,21 +1098,23 @@
     {
       "type": "timeseries",
       "title": "Backfill Cycles per Minute",
+      "description": "Backfill scheduling cycles per minute: the growth of the cycle count over 5 minutes.",
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 51
+        "y": 54
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(slurm_backfill_cycle_counter[5m]) * 60",
+          "expr": "sum(rate(slurm_backfill_cycles_total[5m])) * 60",
           "legendFormat": "Cycles/min"
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "custom": {
             "fillOpacity": 10
           }
@@ -1074,7 +1135,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 51
+        "y": 54
       },
       "targets": [
         {
@@ -1085,6 +1146,7 @@
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "custom": {
             "fillOpacity": 10
           }
@@ -1101,12 +1163,12 @@
     {
       "type": "table",
       "title": "Top RPC Message Types (avg time)",
-      "description": "RPC statistics by message type, as sdiag shows them since its last reset: average time in microseconds and count. From the Slurm exporter on ParallelCluster head nodes without native Slurm metrics, and from the Slurm snapshot, refreshed once a minute, everywhere else.",
+      "description": "RPC statistics by message type, as sdiag shows them since its last reset: average time and count. From the Slurm exporter on ParallelCluster head nodes without native Slurm metrics, and from the Slurm snapshot, refreshed once a minute, everywhere else.",
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 59
+        "y": 62
       },
       "datasource": "prometheus",
       "targets": [
@@ -1125,6 +1187,7 @@
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "custom": {
             "align": "auto",
             "cellOptions": {
@@ -1145,6 +1208,18 @@
                 "value": ""
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Avg Time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "\u00b5s"
+              }
+            ]
           }
         ]
       },
@@ -1152,7 +1227,7 @@
         "showHeader": true,
         "sortBy": [
           {
-            "displayName": "Avg Time (\u03bcs)",
+            "displayName": "Avg Time",
             "desc": true
           }
         ]
@@ -1182,7 +1257,7 @@
             },
             "renameByName": {
               "type": "RPC Type",
-              "Value #A": "Avg Time (\u03bcs)",
+              "Value #A": "Avg Time",
               "Value #B": "Count"
             },
             "indexByName": {
@@ -1197,12 +1272,12 @@
     {
       "type": "table",
       "title": "Top Users by RPC Count",
-      "description": "RPC count and total time in microseconds per user, as sdiag shows them since its last reset. From the Slurm exporter on ParallelCluster head nodes without native Slurm metrics, and from the Slurm snapshot, refreshed once a minute, everywhere else.",
+      "description": "RPC count and total time per user, as sdiag shows them since its last reset. From the Slurm exporter on ParallelCluster head nodes without native Slurm metrics, and from the Slurm snapshot, refreshed once a minute, everywhere else.",
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 59
+        "y": 62
       },
       "datasource": "prometheus",
       "targets": [
@@ -1221,6 +1296,7 @@
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "none",
           "custom": {
             "align": "auto",
             "cellOptions": {
@@ -1239,6 +1315,18 @@
               {
                 "id": "noValue",
                 "value": ""
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Total Time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "\u00b5s"
               }
             ]
           }
@@ -1279,109 +1367,12 @@
             "renameByName": {
               "user": "User",
               "Value #A": "RPCs",
-              "Value #B": "Total Time (\u03bcs)"
+              "Value #B": "Total Time"
             },
             "indexByName": {
               "user": 0,
               "Value #A": 1,
               "Value #B": 2
-            }
-          }
-        }
-      ]
-    },
-    {
-      "type": "row",
-      "title": "License Usage (if configured)",
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 67
-      },
-      "collapsed": false,
-      "panels": []
-    },
-    {
-      "type": "table",
-      "title": "Slurm Licenses",
-      "gridPos": {
-        "h": 8,
-        "w": 24,
-        "x": 0,
-        "y": 68
-      },
-      "datasource": "prometheus",
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "slurm_lic_total",
-          "format": "table",
-          "instant": true
-        },
-        {
-          "refId": "B",
-          "expr": "slurm_lic_used",
-          "format": "table",
-          "instant": true
-        },
-        {
-          "refId": "C",
-          "expr": "slurm_lic_free",
-          "format": "table",
-          "instant": true
-        },
-        {
-          "refId": "D",
-          "expr": "slurm_lic_reserved",
-          "format": "table",
-          "instant": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "align": "auto",
-            "cellOptions": {
-              "type": "auto"
-            }
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "showHeader": true,
-        "sortBy": [
-          {
-            "displayName": "Used",
-            "desc": true
-          }
-        ]
-      },
-      "transformations": [
-        {
-          "id": "merge",
-          "options": {}
-        },
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true
-            },
-            "renameByName": {
-              "name": "License",
-              "Value #A": "Total",
-              "Value #B": "Used",
-              "Value #C": "Free",
-              "Value #D": "Reserved"
-            },
-            "indexByName": {
-              "name": 0,
-              "Value #A": 1,
-              "Value #B": 2,
-              "Value #C": 3,
-              "Value #D": 4
             }
           }
         }
