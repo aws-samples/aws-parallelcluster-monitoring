@@ -119,7 +119,16 @@ scrape_configs:
           - name: tag:parallelcluster:node-type
             values: [Compute]
     relabel_configs:
-      - source_labels: [__meta_ec2_tag_Name]
+      # instance_name is the node type, HeadNode or Compute, from the tag
+      # parallelcluster:node-type. ParallelCluster sets that tag on every
+      # instance of the cluster and reserves the parallelcluster: prefix,
+      # so a cluster's Tags can't change it. The Name tag holds the same
+      # two values by default, but a Name tag in the cluster's Tags
+      # replaces the head node's. The dashboards and the rules select the
+      # head node by instance_name="HeadNode", and the filter of the compute
+      # fleet's job (its metric_relabel_configs) keeps the Slurm and cost
+      # series only from a target with that label.
+      - source_labels: [__meta_ec2_tag_parallelcluster_node_type]
         target_label: instance_name
       - source_labels: [__meta_ec2_tag_Application]
         target_label: instance_grafana
@@ -213,7 +222,16 @@ scrape_configs:
           - name: tag:parallelcluster:node-type
             values: [HeadNode]
     relabel_configs:
-      - source_labels: [__meta_ec2_tag_Name]
+      # instance_name is the node type, HeadNode or Compute, from the tag
+      # parallelcluster:node-type. ParallelCluster sets that tag on every
+      # instance of the cluster and reserves the parallelcluster: prefix,
+      # so a cluster's Tags can't change it. The Name tag holds the same
+      # two values by default, but a Name tag in the cluster's Tags
+      # replaces the head node's. The dashboards and the rules select the
+      # head node by instance_name="HeadNode", and the filter of the compute
+      # fleet's job (its metric_relabel_configs) keeps the Slurm and cost
+      # series only from a target with that label.
+      - source_labels: [__meta_ec2_tag_parallelcluster_node_type]
         target_label: instance_name
       - source_labels: [__meta_ec2_tag_Application]
         target_label: instance_grafana

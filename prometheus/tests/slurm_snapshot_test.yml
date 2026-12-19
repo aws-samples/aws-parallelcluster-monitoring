@@ -16,7 +16,10 @@
 # The nodes, all in partition cpu, cover the cases where v3.2's rules
 # on the native counts differ from sinfo: mix (1 of 2 CPUs allocated), drng
 # (2 of 2), drain (down and drained, 2 CPUs), idle (4 CPUs), drain~ (4 CPUs)
-# and idle~ (4 CPUs). sinfo shows CPUS(A/I/O/T) 3/9/6/18 for them.
+# and idle~ (4 CPUs). sinfo shows CPUS(A/I/O/T) 3/9/6/18 for them. With one
+# partition, the cluster's CPUs (slurm_snapshot_cpus and
+# slurm_snapshot_node_cpus, each node once) are the partition's. Case 8 has
+# a node in two partitions.
 rule_files:
   - ../rules/pcs-compat.yml
 evaluation_interval: 30s
@@ -56,6 +59,30 @@ tests:
         values: '1x26'
       - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain~"}'
         values: '1x26'
+      - series: 'slurm_snapshot_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="allocated"}'
+        values: '3x26'
+      - series: 'slurm_snapshot_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle"}'
+        values: '9x26'
+      - series: 'slurm_snapshot_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="other"}'
+        values: '6x26'
+      - series: 'slurm_snapshot_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="total"}'
+        values: '18x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle~"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="mix"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drng"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain~"}'
+        values: '4x26'
       - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle"}'
         values: '1x26'
       - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle~"}'
@@ -136,6 +163,8 @@ tests:
         values: '1598029824x26'
       - series: 'slurm_snapshot_account_memory_bytes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode"}'
         values: '268435456x26'
+      - series: 'up{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions"}'
+        values: '1x26'
       - series: 'slurm_partition_nodes{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
         values: '6x26'
       - series: 'slurm_partition_nodes_alloc{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
@@ -234,6 +263,20 @@ tests:
         exp_samples:
           - labels: 'slurm_partition_cpu_load{partition="cpu"}'
             value: 2.5
+      # The cluster's CPUs, each node once: sinfo's 3 allocated CPUs, and its 9 idle
+      # CPUs without the 4 of the idle~ node. The native series would give 3 and 12.
+      - expr: 'cluster:slurm_cpus:sum'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'cluster:slurm_cpus:sum{state="allocated"}'
+            value: 3
+          - labels: 'cluster:slurm_cpus:sum{state="idle"}'
+            value: 5
+      - expr: 'cluster:slurm_source:up'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'cluster:slurm_source:up'
+            value: 1
       # Cluster Summary: Nodes Idle, Nodes Down/Drain and CPUs Idle.
       - expr: 'sum(slurm_node_count_per_state{state=~"idle.*"}) or vector(0)'
         eval_time: 2m
@@ -287,6 +330,30 @@ tests:
         values: '1x26'
       - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain~"}'
         values: '1x26'
+      - series: 'slurm_snapshot_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="allocated"}'
+        values: '3x26'
+      - series: 'slurm_snapshot_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle"}'
+        values: '9x26'
+      - series: 'slurm_snapshot_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="other"}'
+        values: '6x26'
+      - series: 'slurm_snapshot_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="total"}'
+        values: '18x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle~"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="mix"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drng"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain~"}'
+        values: '4x26'
       - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle"}'
         values: '1x26'
       - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle~"}'
@@ -367,6 +434,8 @@ tests:
         values: '1598029824x26'
       - series: 'slurm_snapshot_account_memory_bytes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode"}'
         values: '268435456x26'
+      - series: 'up{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions"}'
+        values: '1x26'
       - series: 'slurm_partition_nodes{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
         values: '6x26'
       - series: 'slurm_partition_nodes_alloc{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
@@ -449,6 +518,21 @@ tests:
         exp_samples:
           - labels: 'slurm_partition_idle_cpus{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
             value: 15
+      # The cluster's CPUs from the native series: Slurm's 15 idle CPUs, which hold
+      # the free CPUs of drained and down nodes, without the 3 CPUs of the idle~ node.
+      - expr: 'cluster:slurm_cpus:sum'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'cluster:slurm_cpus:sum{state="allocated"}'
+            value: 3
+          - labels: 'cluster:slurm_cpus:sum{state="idle"}'
+            value: 12
+      # A native endpoint answers.
+      - expr: 'cluster:slurm_source:up'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'cluster:slurm_source:up'
+            value: 1
       - expr: '{__name__=~"slurm_pending_reason_total|slurm_rpc_msg_type_count|slurm_rpc_msg_type_avg_time|slurm_rpc_msg_type_total_time|slurm_rpc_user_count|slurm_rpc_user_total_time|slurm_partition_cpu_load|slurm_user_mem_alloc|slurm_account_job_state_mem_alloc"}'
         eval_time: 2m
         exp_samples: []
@@ -510,6 +594,8 @@ tests:
         values: '1598029824x26'
       - series: 'slurm_snapshot_account_memory_bytes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode"}'
         values: '268435456x26'
+      - series: 'up{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions"}'
+        values: '1x26'
       - series: 'slurm_partition_nodes{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
         values: '6x26'
       - series: 'slurm_partition_nodes_alloc{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
@@ -594,6 +680,21 @@ tests:
         exp_samples:
           - labels: 'slurm_partition_idle_cpus{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
             value: 15
+      # The cluster's CPUs from the native series: Slurm's 15 idle CPUs, which hold
+      # the free CPUs of drained and down nodes, without the 3 CPUs of the idle~ node.
+      - expr: 'cluster:slurm_cpus:sum'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'cluster:slurm_cpus:sum{state="allocated"}'
+            value: 3
+          - labels: 'cluster:slurm_cpus:sum{state="idle"}'
+            value: 12
+      # A native endpoint answers.
+      - expr: 'cluster:slurm_source:up'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'cluster:slurm_source:up'
+            value: 1
       - expr: 'slurm_pending_reason_total'
         eval_time: 2m
         exp_samples:
@@ -741,6 +842,30 @@ tests:
         values: '1x26'
       - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain~"}'
         values: '1x26'
+      - series: 'slurm_snapshot_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="allocated"}'
+        values: '3x26'
+      - series: 'slurm_snapshot_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle"}'
+        values: '9x26'
+      - series: 'slurm_snapshot_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="other"}'
+        values: '6x26'
+      - series: 'slurm_snapshot_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="total"}'
+        values: '18x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle~"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="mix"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drng"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain~"}'
+        values: '4x26'
       - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle"}'
         values: '1x26'
       - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle~"}'
@@ -783,6 +908,8 @@ tests:
         values: '18x26'
       - series: 'slurm_snapshot_partition_cpu_load{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu"}'
         values: '2.5x26'
+      - series: 'up{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions"}'
+        values: '1x26'
       - series: 'slurm_partition_nodes{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
         values: '6x26'
       - series: 'slurm_partition_nodes_alloc{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
@@ -1076,6 +1203,36 @@ tests:
         exp_samples:
           - labels: '{}'
             value: 6
+      # The cluster's CPUs: from the native series until 3m, from the snapshot from
+      # 3m30s to 9m30s, and from the native series again from 10m. Never both.
+      - expr: 'cluster:slurm_cpus:sum'
+        eval_time: 3m
+        exp_samples:
+          - labels: 'cluster:slurm_cpus:sum{state="allocated"}'
+            value: 3
+          - labels: 'cluster:slurm_cpus:sum{state="idle"}'
+            value: 12
+      - expr: 'cluster:slurm_cpus:sum'
+        eval_time: 3m30s
+        exp_samples:
+          - labels: 'cluster:slurm_cpus:sum{state="allocated"}'
+            value: 3
+          - labels: 'cluster:slurm_cpus:sum{state="idle"}'
+            value: 5
+      - expr: 'cluster:slurm_cpus:sum'
+        eval_time: 9m30s
+        exp_samples:
+          - labels: 'cluster:slurm_cpus:sum{state="allocated"}'
+            value: 3
+          - labels: 'cluster:slurm_cpus:sum{state="idle"}'
+            value: 5
+      - expr: 'cluster:slurm_cpus:sum'
+        eval_time: 10m
+        exp_samples:
+          - labels: 'cluster:slurm_cpus:sum{state="allocated"}'
+            value: 3
+          - labels: 'cluster:slurm_cpus:sum{state="idle"}'
+            value: 12
   # Case 6: the dashboard queries on a fresh snapshot, without native series.
   - interval: 30s
     input_series:
@@ -1109,6 +1266,30 @@ tests:
         values: '1x26'
       - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain~"}'
         values: '1x26'
+      - series: 'slurm_snapshot_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="allocated"}'
+        values: '3x26'
+      - series: 'slurm_snapshot_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle"}'
+        values: '9x26'
+      - series: 'slurm_snapshot_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="other"}'
+        values: '6x26'
+      - series: 'slurm_snapshot_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="total"}'
+        values: '18x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle~"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="mix"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drng"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain~"}'
+        values: '4x26'
       - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle"}'
         values: '1x26'
       - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle~"}'
@@ -1251,3 +1432,234 @@ tests:
             value: 1598029824
           - labels: '{}'
             value: 268435456
+  # Case 8: a node in two partitions. Partition cpux holds the two nodes of
+  # partition cpu: a static node with 2 of its 4 CPUs allocated (mix) and a
+  # powered-down dynamic node with 4 CPUs (idle~). sinfo, each node once,
+  # shows 2 allocated and 6 idle CPUs, 4 of them on the powered-down node.
+  # The snapshot is fresh until 7m and stale from 7m30s.
+  #   - From the snapshot, the cluster's CPUs count each node once, where the
+  #     two partitions add up to 4 allocated and 12 idle CPUs.
+  #   - From the native series, a node counts once in each of its
+  #     partitions, so the cluster's CPUs are doubled while the snapshot is
+  #     unavailable.
+  - interval: 30s
+    input_series:
+      - series: 'node_textfile_mtime_seconds{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",file="/textfile/slurm_snapshot.prom"}'
+        values: '0+30x10 300x16'
+      - series: 'slurm_snapshot_command_ok{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",command="scontrol"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle~"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="mix"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drng"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="allocated"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle"}'
+        values: '6x26'
+      - series: 'slurm_snapshot_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="other"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="total"}'
+        values: '8x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="idle~"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="mix"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drng"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",state="drain"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle~"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="mix"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drng"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drain"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle~"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="mix"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drng"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="drain"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="allocated"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="idle"}'
+        values: '6x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="other"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu",state="total"}'
+        values: '8x26'
+      - series: 'slurm_snapshot_partition_cpu_load{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpu"}'
+        values: '0.5x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpux",state="idle"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpux",state="idle~"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpux",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpux",state="mix"}'
+        values: '1x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpux",state="drng"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpux",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_nodes{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpux",state="drain"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpux",state="idle"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpux",state="idle~"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpux",state="alloc"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpux",state="mix"}'
+        values: '4x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpux",state="drng"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpux",state="down"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_node_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpux",state="drain"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpux",state="allocated"}'
+        values: '2x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpux",state="idle"}'
+        values: '6x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpux",state="other"}'
+        values: '0x26'
+      - series: 'slurm_snapshot_partition_cpus{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpux",state="total"}'
+        values: '8x26'
+      - series: 'slurm_snapshot_partition_cpu_load{job="ec2_instances",instance="10.0.0.10:9100",instance_name="HeadNode",partition="cpux"}'
+        values: '0.5x26'
+      - series: 'up{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '2x26'
+      - series: 'slurm_partition_nodes_alloc{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '0x26'
+      - series: 'slurm_partition_nodes_mixed{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes_idle{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes_down{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '0x26'
+      - series: 'slurm_partition_nodes_drained{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '0x26'
+      - series: 'slurm_partition_nodes_draining{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '0x26'
+      - series: 'slurm_partition_nodes_powered_down{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '1x26'
+      - series: 'slurm_partition_cpus{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '8x26'
+      - series: 'slurm_partition_nodes_cpus_alloc{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '2x26'
+      - series: 'slurm_partition_nodes_cpus_idle{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpu"}'
+        values: '6x26'
+      - series: 'slurm_partition_nodes{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpux"}'
+        values: '2x26'
+      - series: 'slurm_partition_nodes_alloc{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpux"}'
+        values: '0x26'
+      - series: 'slurm_partition_nodes_mixed{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpux"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes_idle{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpux"}'
+        values: '1x26'
+      - series: 'slurm_partition_nodes_down{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpux"}'
+        values: '0x26'
+      - series: 'slurm_partition_nodes_drained{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpux"}'
+        values: '0x26'
+      - series: 'slurm_partition_nodes_draining{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpux"}'
+        values: '0x26'
+      - series: 'slurm_partition_nodes_powered_down{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpux"}'
+        values: '1x26'
+      - series: 'slurm_partition_cpus{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpux"}'
+        values: '8x26'
+      - series: 'slurm_partition_nodes_cpus_alloc{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpux"}'
+        values: '2x26'
+      - series: 'slurm_partition_nodes_cpus_idle{job="slurm_openmetrics_partitions",instance="localhost:6820",slurm_endpoint="partitions",partition="cpux"}'
+        values: '6x26'
+    promql_expr_test:
+      # From the snapshot: 2 allocated CPUs, and the 2 idle CPUs of the static node.
+      - expr: 'cluster:slurm_cpus:sum'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'cluster:slurm_cpus:sum{state="allocated"}'
+            value: 2
+          - labels: 'cluster:slurm_cpus:sum{state="idle"}'
+            value: 2
+      - expr: 'slurm_cpus_per_state'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_cpus_per_state{state="idle"}'
+            value: 6
+          - labels: 'slurm_cpus_per_state{state="alloc"}'
+            value: 2
+          - labels: 'slurm_cpus_per_state{state="idle~"}'
+            value: 4
+      # Each partition has its own CPUs, so the partitions add up to more than the cluster.
+      - expr: 'slurm_partition_alloc_cpus'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'slurm_partition_alloc_cpus{partition="cpu",state="alloc"}'
+            value: 2
+          - labels: 'slurm_partition_alloc_cpus{partition="cpux",state="alloc"}'
+            value: 2
+      - expr: 'sum(slurm_partition_alloc_cpus)'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 4
+      - expr: 'sum(slurm_partition_idle_cpus)'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 12
+      - expr: 'sum(slurm_node_count_per_state)'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+      # From the native series, while the snapshot is stale: each node once in each partition.
+      - expr: 'slurm_snapshot:nodes_fresh'
+        eval_time: 10m
+        exp_samples: []
+      - expr: 'cluster:slurm_cpus:sum'
+        eval_time: 10m
+        exp_samples:
+          - labels: 'cluster:slurm_cpus:sum{state="allocated"}'
+            value: 4
+          - labels: 'cluster:slurm_cpus:sum{state="idle"}'
+            value: 4
+      - expr: 'cluster:slurm_source:up'
+        eval_time: 10m
+        exp_samples:
+          - labels: 'cluster:slurm_source:up'
+            value: 1

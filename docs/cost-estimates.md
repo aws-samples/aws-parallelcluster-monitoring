@@ -485,7 +485,7 @@ If the journal shows good runs:
 1. Query `up{job=~"ec2_instances|login_node",instance_name="HeadNode"}` in
    Prometheus. It is 0 or absent when Prometheus has lost the monitoring
    node's target. On ParallelCluster that target comes from EC2 service
-   discovery and the head node's `Name=HeadNode` tag.
+   discovery and the head node's `parallelcluster:node-type=HeadNode` tag.
 2. Query `node_textfile_scrape_error{job=~"ec2_instances|login_node",instance_name="HeadNode"}`.
    It is 1 when any file in the textfile directory failed to parse, and
    `docker logs node-exporter` names the file. When it is
@@ -639,8 +639,8 @@ Only these can change the figures:
   that port while node_exporter is down would be scraped as the monitoring
   node;
 - on ParallelCluster, AWS principals that can tag instances. An instance
-  tagged with the cluster's name, `parallelcluster:node-type=HeadNode` and
-  `Name=HeadNode` would be scraped as a second head node.
+  tagged with the cluster's name and `parallelcluster:node-type=HeadNode`
+  would be scraped as a second head node.
 
 Prometheus reads the cost figures only from the monitoring node's
 node_exporter: every rule and panel selects them with S. The Pushgateway
