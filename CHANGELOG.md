@@ -1,5 +1,563 @@
 # Changelog
 
+## vNEXT — YYYY-MM-DD
+
+Bug fixes for the dashboards: figures that were wrong or empty now show the
+right numbers, with their units. The Storage dashboard showed a steady read
+of 105 MB/s as 26 to 79 MB/s, five times the EFS client connections, and
+four utilization panels without data. Cluster Summary counted a node's CPUs
+once for each of the node's partitions, showed an empty cluster when its
+Slurm source was down, and read 0 jobs on ParallelCluster head nodes with
+the Slurm exporter. Compute Node List added a row for every further job of
+a node. GPU Health counted XID errors of any age as errors of the last hour,
+and GPU Node Details opened on a terminated instance after a node was
+replaced. Compute Node Details, RES Node Details, HeadNode Details and GPU
+Node Details are rebuilt: every panel has a unit, where 67 panels showed raw
+numbers. A `Name` tag in a ParallelCluster cluster's `Tags` no longer hides
+the head node from Cluster Costs and from the rules. The stack also asks
+less of Amazon CloudWatch: the Cluster Logs dashboard no longer refreshes on
+its own, and the Storage dashboard's exporter lists the metrics every 10
+minutes instead of every minute. Upgrade every ParallelCluster head node and
+AWS PCS login node. GPU compute nodes count XID errors once they run this
+release: upgrade them too, or replace them. Other compute nodes need
+nothing.
+
+### Fixed
+
+- **Upgrade.** Run this release's installer on each ParallelCluster head
+  node and AWS PCS login node, and on each GPU compute node that should
+  count XID errors without being replaced:
+
+  ```bash
+  tmp="$(mktemp)" &&
+      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+      sudo bash "${tmp}" vNEXT
+  ```
+
+  On a head or login node on v3.4.4, it recreates the cloudwatch-exporter
+  container and no other. Grafana loads the new dashboards under their old
+  addresses, Prometheus reloads its configuration and its rules, and the
+  Slurm snapshot writes its new series at its next run, within a minute. As
+  on every run, nginx gets a new self-signed certificate. On a GPU compute
+  node, it recreates the nvidia-dcgm container and no other. From v3.4.3 or
+  earlier, the Upgrade notes of the releases in between apply too. `latest`
+  resolves to vNEXT once it is released.
+- **Verify**, after the upgrade, on the head or login node:
+
+  ```bash
+  sudo docker inspect -f '{{range .Mounts}}{{if eq .Destination "/config"}}{{.Source}} {{.RW}}{{end}}{{end}}' cloudwatch-exporter
+  curl -s 'http://127.0.0.1:9090/api/v1/query?query=cluster:slurm_cpus:sum' | grep -o '"state":"[a-z]*"' | sort
+  curl -s 'http://127.0.0.1:9090/api/v1/query?query=cluster:slurm_source:up' | grep -o '"value":\[[^]]*\]'
+  curl -s http://127.0.0.1:9100/metrics | grep -c '^slurm_snapshot_cpus{'
+  ```
+
+  1. The first command prints
+     `/opt/aws-parallelcluster-monitoring/cloudwatch-exporter false`: the
+     exporter reads its configuration from that directory, mounted
+     read-only. v3.4.4 prints an empty line.
+  2. The second prints `"state":"allocated"` and `"state":"idle"`, the two
+     series of the rule behind CPUs Allocated and CPUs Idle. v3.4.4 prints
+     nothing.
+  3. The third prints `"value":[<time>,"1"]`: a Slurm source supplies data.
+     It prints nothing while none does, and on v3.4.4.
+  4. The fourth prints `4` on AWS PCS and on ParallelCluster with native
+     Slurm metrics: the Slurm snapshot's four series of the cluster's CPUs.
+     It prints `0` on a head node with the Slurm exporter, where the
+     exporter supplies these figures, and on v3.4.4.
+
+  On a GPU compute node, after the upgrade there:
+
+  ```bash
+  sudo docker inspect -f '{{join .Config.Cmd " "}}' nvidia-dcgm
+  ```
+
+  It prints `-f /etc/aws-parallelcluster-monitoring/dcgm/counters.csv`.
+  v3.4.4 prints `-f /etc/dcgm-exporter/counters.csv`.
+- **The Storage dashboard showed wrong throughput, IOPS, connection and
+  capacity figures, and four of its panels never had data.**
+  - **What was wrong.**
+    - FSx Throughput, FSx IOPS and EFS Throughput applied `rate()` to
+      CloudWatch's sums of a minute, which are not counters. With a steady
+      read of 104.9 MB/s from an FSx for Lustre file system, the panel
+      showed 26 to 79 MB/s. A steady read of 21 MB/s from an EFS file system
+      showed as 0.
+    - EFS Client Connections showed five times the count: 10 for 2 clients.
+    - CPU Utilization, Disk IOPS Util %, FSx Disk Throughput Utilization %
+      and FSx CPU Utilization % had no data. The exporter asked for these
+      metrics by file system, and CloudWatch publishes them by file server
+      and by storage target.
+    - Free Capacity showed the free space of one storage target: half of
+      the free space of a file system with two.
+    - A stat without data read 0, and a stat with several file systems
+      didn't say which value belonged to which.
+  - **Affected releases.** v2.6 to v3.4.4, on ParallelCluster and AWS PCS,
+    wherever the Region has an FSx for Lustre or EFS file system.
+  - **The fix.**
+    - The throughput and IOPS panels show CloudWatch's sum of a minute
+      divided by 60. The exporter asks for one minute of data, so it no
+      longer repeats a datapoint for 10 minutes: EFS has byte figures only
+      for the minutes with traffic, and one minute of writing now shows as
+      one minute. An EFS file system without traffic reads 0.
+    - EFS Client Connections is the count of one minute.
+    - The exporter asks for the utilization metrics with the dimensions
+      that CloudWatch publishes. Each panel shows the busiest file server
+      or storage target of each file system, in percent.
+    - Free Capacity is the free space of the file system.
+    - Every stat names each value by its file system ID, and reads "No
+      data" without data. Every panel has a description with its
+      CloudWatch metric, its statistic and its delay, and a text panel at
+      the top says which file systems are listed.
+  - **Check.** The figures are about 11 minutes old. For a minute of
+    steady traffic, the read series of FSx Throughput equals the Sum of
+    `DataReadBytes` that the CloudWatch console shows for that minute, with
+    a period of 1 minute, divided by 60. Free Capacity equals the available
+    space that `lfs df` prints for the file system on a client.
+- **Cluster Summary counted a node's CPUs once for each partition of the
+  node.** CPUs Allocated, CPUs Idle, CPU Allocation and Idle CPU-hours (last
+  24h) summed the CPU counts of the partitions. With a node in two
+  partitions, CPUs Allocated read 4 for 2 allocated CPUs.
+  - **Affected releases.** v2.12 to v3.4.4, on clusters where a node
+    belongs to several partitions: on AWS PCS, a compute node group in
+    several queues. Both platforms, with native Slurm metrics and with the
+    Slurm exporter.
+  - **The fix.** These panels read a new rule, `cluster:slurm_cpus:sum`,
+    which counts each node once. On AWS PCS and on ParallelCluster with
+    native metrics it reads two new families of the Slurm snapshot. With
+    the Slurm exporter it reads the exporter's own totals. `sinfo`'s idle
+    CPUs include those of powered-down nodes, and CPUs Idle leaves them
+    out. Only while the Slurm snapshot is unavailable, a node in several
+    partitions still counts once in each. The Partitions table of Slurm
+    Detail and Top partitions keep counting a node in each of its
+    partitions, as `sinfo` does per partition.
+  - **Check.** `sinfo -h -o %C` prints the cluster's allocated, idle, other
+    and total CPUs. CPUs Allocated equals the first figure. CPUs Idle
+    equals the second, less the CPUs of the powered-down nodes. With the
+    Slurm exporter, the free CPUs of a draining node count as allocated.
+- **With its Slurm source down, Cluster Summary and Slurm Detail showed an
+  empty cluster.** Within 2 to 3 minutes the panels read 0 nodes, 0 CPUs
+  and 0 jobs, as for a cluster without nodes, and no panel said whether the
+  Slurm data was current. The two pending-reason panels of Slurm Detail
+  then named the Slurm snapshot as the cause, whatever the source was.
+  - **Affected releases.** v2.1 to v3.4.4 for Cluster Summary, v2.3 to
+    v3.4.4 for Slurm Detail, on both platforms.
+  - **The fix.** A new stat at the top of both dashboards, **Slurm data**,
+    reads Current while a Slurm source supplies data, and Missing
+    otherwise. The Slurm stats fill an empty result with 0 only while a
+    source supplies data, and read "No data" otherwise. The two stats over
+    24 hours keep their value. The empty pending-reason panels read "No
+    pending jobs, or no Slurm data: see Slurm data". The source is the
+    Slurm exporter on a head node that runs it, and there a stopped
+    exporter and a stopped slurmctld both read Missing. Elsewhere it is the
+    Slurm snapshot or slurmctld's native metrics.
+  - **Check.** The third Verify command prints the value 1, and Slurm data
+    reads Current.
+- **Compute Node List showed an almost empty row for every further job of
+  a node, and kept old jobs when `squeue` failed.** A node with three jobs
+  had three rows, two of them with a job and no gauges. When the Slurm
+  snapshot stopped or its `squeue` failed, the table kept the jobs of the
+  last good run. Two columns had no heading.
+  - **Affected releases.** v2.12 to v3.4.4, on both platforms.
+  - **The fix.** The table has one row for each node. The columns Job ID,
+    User and Job Name are replaced by Jobs and Users, the number of jobs on
+    the node and of their users. A new table below, **Jobs on compute
+    nodes**, has one row for each job on each node. Both show jobs only
+    while the snapshot's job list is less than 150 s old. The columns
+    without a heading are hidden: they held labels that only some of the
+    table's queries return.
+  - **Check.** On a node whose jobs are all running, the Jobs column equals
+    the number of lines that `squeue -h -t RUNNING -w <node name>` prints.
+- **Slurm Detail had a panel and three columns that never had data.** The
+  panel Slurm Licenses, and the columns CPU Limit, Mem Limit (B) and Job
+  Limit of Account Quota Utilization, read series that no source exports:
+  not the Slurm exporter, not Slurm's native metrics and not the Slurm
+  snapshot.
+  - **Affected releases.** v2.3 to v3.4.4, on every cluster.
+  - **The fix.** The panel, its row and the three columns are removed. The
+    table and its row are now **Account Usage**, and its description says
+    that Slurm's account limits are not shown. The README no longer lists
+    license usage.
+  - **Check.** Slurm Detail has a row Account Usage, and no row License
+    Usage.
+- **On ParallelCluster head nodes with the Slurm exporter, six job panels
+  read 0.** Cluster Summary's Jobs Running, Jobs Pending and Jobs Over
+  Time, and Slurm Detail's Total Pending Now, Total Running Now and
+  Suspended, read only the names of Slurm's native metrics. With 2 running
+  jobs, Slurm Detail read 0 in Total Running Now and 2 in another panel of
+  the same page.
+  - **Affected releases.** v2.1 to v3.4.4 for Cluster Summary and v2.3 to
+    v3.4.4 for Slurm Detail, on ParallelCluster head nodes that run the
+    Slurm exporter: ParallelCluster 3.14, and later versions without
+    `MetricsType`, which is what the quickstart creates.
+  - **The fix.** With the Slurm exporter, these panels read its count of
+    jobs per user and state. Jobs Completed, Jobs Failed and Failed
+    (recent) still read 0 there, because the exporter has no such count,
+    and their descriptions say so.
+  - **Check.** Jobs Running equals the number of lines that
+    `squeue -h -t RUNNING` prints.
+- **Some node states were in no figure, or in the wrong one.** Cluster
+  Summary's Nodes Allocated, Nodes Idle and Nodes Down/Drain left out
+  reserved, maintenance, completing, rebooting and failing nodes, so the
+  three didn't add up to Total Nodes: with one node in a maintenance
+  reservation they added up to 5 of 6 nodes. The Partitions table of Slurm
+  Detail counted reserved, maintenance and failing nodes as busy.
+  - **Affected releases.** v2.1 to v3.4.4 for Cluster Summary, v2.3 to
+    v3.4.4 for Slurm Detail, on both platforms.
+  - **The fix.** Both dashboards put every `sinfo` state in one of five
+    figures, which add up to Total Nodes: Nodes Allocated (Nodes Busy in
+    Partitions) with `alloc`, `mix`, `comp` and `boot`; Nodes Idle with
+    `idle` and `plnd`; Powered down with `idle~`; Nodes Down/Drain with
+    `down`, `drain`, `drng`, `fail`, `failg`, `inval` and `unk`; and
+    Reserved/other with every other state, such as `resv` and `maint`. Each
+    panel's description names its states.
+  - **Check.**
+    `sinfo -h -N -o '%N %t' | sort -u | awk '{print $2}' | sort | uniq -c`
+    prints the number of nodes in each state, each node once. The five
+    figures of Cluster Summary add up to its Total Nodes.
+- **Two scheduler panels of Slurm Detail said something else than their
+  data.** "Backfill Cycles (since boot)" shows `sdiag`'s counter, which
+  Slurm resets at midnight UTC by default. Backfill Cycles per Minute took
+  the rate of a series whose name is not a counter's, so Grafana showed an
+  info badge on the panel.
+  - **Affected releases.** v2.3 to v3.4.4 for the title, v2.12 to v3.4.4
+    for the badge.
+  - **The fix.** The stat is "Backfill cycles (since sdiag's reset)", and
+    its description says when the counter restarts. Backfill Cycles per
+    Minute reads a new rule, `slurm_backfill_cycles_total`.
+  - **Check.** The stat equals `Total cycles` under "Backfilling stats" in
+    the output of `sdiag`.
+- **GPU Health counted XID errors of any age as errors of the last hour,
+  and couldn't show a GPU's first XID error.** Its XID panels read
+  `DCGM_FI_DEV_XID_ERROR`, the code of a GPU's last XID error, which keeps
+  its value. "GPUs with XID error (last 1h)" still read 1 two hours after
+  one error. The graph showed changes of that code, so not a GPU's first
+  error. "Recent XID events" listed each GPU with the time of viewing, so
+  every viewing looked like a new event.
+  - **Affected releases.** v2.4 to v3.4.4, for GPU nodes on both
+    platforms.
+  - **The fix.** dcgm-exporter now also serves
+    `DCGM_EXP_XID_ERRORS_COUNT`, the number of XID errors in its window of
+    5 minutes, and the three panels read it. The stat counts the GPUs with
+    an error in the last hour. The graph, "XID errors (count in the
+    exporter's 5-minute window)", has one line for each GPU and XID code.
+    The table, "XID errors in the last hour", lists the GPU, the XID code,
+    the highest count in 5 minutes, and when the error was first and last
+    seen.
+  - **GPU nodes must run this release.** A GPU compute node serves the new
+    series after its next installer run: at the Upgrade above, or when the
+    node is replaced. Until then GPU Health reads 0 XID errors for that
+    node, whatever happened there.
+  - **Check.** The command for GPU compute nodes under Verify.
+- **With Amazon RES discovery on, the GPUs of RES desktops counted as the
+  cluster's.** Cluster Summary's Total GPUs and Avg GPU Util, GPU Node
+  List, GPU Health and the node selector of GPU Node Details read the GPU
+  series of every scraped node.
+  - **Affected releases.** v2.10 to v3.4.4, on clusters with RES discovery
+    on and desktops with GPUs.
+  - **The fix.** Cluster Summary's two figures, GPU Node List and GPU Node
+    Details show the GPUs of the cluster's compute nodes. GPU Health has a
+    selector, **Fleet**: Compute by default, and RES for the desktops. RES
+    Node List shows the desktops' GPUs, as before.
+  - **Check.** Total GPUs equals the number of GPUs of the cluster's
+    running GPU compute nodes.
+- **GPU Node Details opened on a terminated instance after a node was
+  replaced.** A replaced node keeps its host name and gets a new instance
+  ID. The dashboard took the instance ID that sorts first. When that was
+  the old one, 26 of its 36 panels read "No data" for a healthy node, for
+  at least 2 hours and with any time range, and the page had no control to
+  change it. RES Node Details chose its instance the same way.
+  - **Affected releases.** v2.4.4 to v3.4.4 for GPU Node Details, v2.10 to
+    v3.4.4 for RES Node Details. v3.0 fixed this in Compute Node Details
+    only.
+  - **The fix.** Both dashboards open on the instance that reported last.
+    A click on a row of GPU Node List or RES Node List opens that row's
+    instance.
+  - **Check.** After a GPU node is replaced, the table Node and GPU model
+    on GPU Node Details shows the ID of the running instance.
+- **67 panels of the four node detail dashboards showed raw numbers
+  without units.** Compute Node Details, HeadNode Details, RES Node Details
+  and GPU Node Details kept panel options of Grafana 6, which the stack's
+  Grafana ignores. Total RAM read `99089948672`, in red. Graphs had axes
+  without units. GPU Node Details read 1 for Hostname and for Kernel. Used
+  swap read NaN on a node without swap.
+  - **Affected releases.** v1.0-rc1 to v3.4.4: the panels have had these
+    options since then. RES Node Details exists since v2.10.
+  - **The fix.** The four dashboards are rebuilt: see Changed. Every panel
+    has a unit, and a check in CI now fails on a panel without one.
+  - **Check.** On Compute Node Details, Total memory reads the node's
+    memory in GiB, and Swap in use reads "No swap" on a node without swap.
+- **Some rates were taken over windows shorter than their source's
+  interval.** The EFA panels of Compute Node Details took rates over 1
+  minute of counters that are written every 30 seconds: a steady 2.0 Gbit/s
+  showed as 1.09 to 2.56 Gbit/s. GPU Node Details' NVLink errors were
+  empty at the default time range. The CPU, disk and network graphs of the
+  node detail dashboards showed the rate between the last two samples of
+  each point, and so missed peaks.
+  - **Affected releases.** v2.7 to v3.4.4 for the EFA panels, v1.0-rc1 to
+    v3.4.4 for the others.
+  - **The fix.** EFA rates and NVLink error rates are taken over 5
+    minutes, so an EFA graph is steady and follows a change within 5
+    minutes. The CPU, disk and network graphs take the rate over Grafana's
+    rate interval, which covers every sample.
+  - **Check.** With a steady transfer over EFA, EFA bandwidth shows a
+    steady line.
+- **A `Name` tag in a ParallelCluster cluster's `Tags` hid the head node
+  from the rules and from Cluster Costs.** Prometheus took the label
+  `instance_name` from the instance's `Name` tag. ParallelCluster sets
+  `Name` to `HeadNode` on the head node, and a `Name` in the cluster's
+  `Tags` replaces it there. The rules and dashboards that select
+  `instance_name="HeadNode"` then found nothing: Cluster Costs read "Not
+  reporting" while its collector worked, HeadNode Details was empty, and
+  the panels that the Slurm snapshot feeds had no data or fell back to
+  approximate figures. Since v3.4.4 Prometheus also
+  dropped the head node's own Slurm and cost series at the scrape. Compute
+  nodes keep their name and were not affected.
+  - **Affected releases.** ParallelCluster clusters whose configuration
+    has a `Name` key in `Tags`: Cluster Costs and HeadNode Details since
+    v3.0, the Slurm snapshot's panels since v3.4. AWS PCS is not affected.
+  - **The fix.** On ParallelCluster, `instance_name` comes from the tag
+    `parallelcluster:node-type`, which ParallelCluster sets on every
+    instance and which a cluster's `Tags` can't replace.
+  - **Check.** On such a cluster, the Status of Cluster Costs no longer
+    reads "Not reporting", and HeadNode Details shows the head node.
+
+### Changed
+
+- **Compute Node Details, RES Node Details, HeadNode Details and GPU Node
+  Details are rebuilt.** They keep their addresses, their titles and the
+  URL variables that links and bookmarks use. They show what the old ones
+  showed, in rows, with new panel titles, a description and a unit on every
+  panel. What reads differently:
+  - **File systems.** A table lists every ext4 and xfs file system with its
+    size, its available space and the share in use. It replaces the
+    Mountpoint selector. The share in use counts the space that is not
+    available to unprivileged users. The old graph counted from the free
+    space, which includes the reserve of root.
+  - **Inodes in use** is the share in use. The old series was the share
+    that is free.
+  - **EFA.** The EFA panels are in a row of their own, which has data only
+    on instances with an Elastic Fabric Adapter. HeadNode Details has no
+    EFA row.
+  - **GPU Node Details.** The stats at the top are one figure for the
+    node: the average utilization, the share of the framebuffer in use,
+    the power of all GPUs together, the hottest GPU, and the average
+    clocks, encoder and decoder utilization. The old stats had one value
+    for each GPU, without a name. The row Each GPU has every GPU's values.
+    Its node selector lists the cluster's compute nodes only.
+- **Powered-down nodes are no longer idle nodes.** Dynamic nodes that
+  Slurm has powered down (`idle~`) have no instance. Cluster Summary shows
+  them in a new stat, **Powered down**, and in a series of their own in
+  Node States. Nodes Idle and CPUs Idle no longer count them, where they
+  counted them since v2.12, as `sinfo` does. So the idle figures of Cluster
+  Summary now describe the nodes that have an instance. Slurm Detail's
+  Partitions has the same column, and its CPUs Idle column still counts the
+  CPUs of powered-down nodes, as `sinfo` does.
+- **Cluster Summary** also has the stats **Slurm data** and
+  **Reserved/other**. Nodes Allocated also counts completing and rebooting
+  nodes, Nodes Idle and Idle node-hours also count `plnd` nodes, and Nodes
+  Down/Drain also counts failing and unknown nodes. Node States has seven
+  series. Avg GPU Util reads "No GPUs" on a cluster without GPU nodes,
+  where it read 0 %.
+- **Slurm Detail.** The Partitions table has the columns Nodes Busy, Nodes
+  Idle, Powered down, Nodes Down/Drain and Reserved/other. The columns "Avg
+  Time (μs)" and "Total Time (μs)" of the RPC table are "Avg Time" and
+  "Total Time", and each cell carries its unit.
+- **GPU Health.** Besides the Fleet selector and the XID panels under
+  Fixed: the five throttling panels show the share of time that the GPUs
+  were throttled, from 0 to 100 %, where they showed microseconds per
+  second without a unit. Their titles end in "(share of time)". The error
+  rates have a unit, and every panel has a description. The XID stat reads
+  "No GPUs" when the fleet has no GPU.
+- **Cluster Logs opens on the last hour and doesn't refresh on its own.**
+  It opened on the last 12 hours and refreshed every 30 seconds. Each logs
+  panel in view runs one CloudWatch Logs Insights query per load, which
+  scans the cluster's whole log group over the time range: a visible tab
+  ran 8 to 14 scans a minute. Its last panel is "All streams of the
+  cluster's log group". The panels and their queries are unchanged.
+- **The CloudWatch exporter sends fewer requests.** It lists the metrics
+  every 10 minutes, with 17 `ListMetrics` requests, where it sent 18 every
+  minute. It asks for three EFS storage classes, where it asked for six,
+  and no longer for `TotalIOBytes`, which no panel reads. It now also asks
+  for the utilization of each file server and storage target of an FSx for
+  Lustre file system: one request a minute for each. In one Region with
+  seven file systems, v3.4.4 sent 75 requests a minute. The README's
+  [What the stack costs in CloudWatch](README.md#what-the-stack-costs-in-cloudwatch)
+  gives the requests for each file system.
+- **Storage.** Besides the figures under Fixed: FSx IOPS has the unit
+  IOPS, and a new text panel at the top, About these figures, moves the
+  other panels down.
+- **Login Node List** (AWS PCS). Its table is "Login node that runs the
+  monitoring stack", and its description says that Prometheus scrapes no
+  other login node. The dashboard keeps its name and its address.
+- **RES Node List and Login Node List** hide the columns without a heading,
+  as Compute Node List does.
+- **`slurm_cpus_per_state`**, with the states `idle`, `alloc` and `idle~`,
+  counts each node once on AWS PCS and on ParallelCluster with native
+  metrics, while the Slurm snapshot is available.
+
+### Added
+
+- **A check of the dashboards' panels in CI,**
+  `.github/ci/check-dashboard-panels.py`, in the job "Dashboards and
+  Markdown links". It fails when a dashboard carries the metadata of a
+  grafana.com import, when a panel has an option that current Grafana
+  ignores, when a stat, gauge, graph or table column of numbers has no
+  unit, when a query reads a metric that nothing in the stack produces, and
+  when `rate()`, `irate()` or `increase()` is applied to a series that is
+  not a counter. The dashboards of v3.4.4 fail it in 236 places, which this
+  release fixes.
+- **Two families of the Slurm snapshot,** on AWS PCS and on ParallelCluster
+  with native metrics: `slurm_snapshot_cpus`, the cluster's CPUs as
+  `sinfo`'s CPUS(A/I/O/T) counts them, and `slurm_snapshot_node_cpus`, the
+  CPUs of the nodes in each `sinfo` state. Both count each node once. They
+  need no further Slurm command and add 4 series, and one for each node
+  state.
+- **Recording rules** in `prometheus/rules/pcs-compat.yml`:
+  `cluster:slurm_cpus:sum` (the cluster's allocated CPUs, and the idle CPUs
+  of the nodes that have an instance), `cluster:slurm_source:up` (1 while a
+  Slurm source supplies data), `slurm_snapshot:jobs_fresh` (present while
+  the snapshot's job list is less than 150 s old) and
+  `slurm_backfill_cycles_total`. They record on both Slurm metrics sources.
+- **A new series from GPU nodes,** `DCGM_EXP_XID_ERRORS_COUNT`.
+  `DCGM_FI_DEV_XID_ERROR` is still served.
+- **New series from the CloudWatch exporter:**
+  `aws_fsx_cpuutilization_average` and
+  `aws_fsx_file_server_disk_throughput_utilization_average`, with the label
+  `file_server`, and `aws_fsx_disk_iops_utilization_average`, with the
+  label `storage_target_id`.
+- **`test-clusters/screenshots.js`,** which takes the README's screenshots
+  from a running cluster and replaces instance IDs, addresses and names in
+  each page before the shot.
+- **Tests.** Rule tests for the Storage and GPU Health queries and for the
+  new rules, with the Slurm exporter's series too, and unit tests for the
+  rebuilt dashboards, the node lists' links, the new snapshot families and
+  the new check.
+
+### Documentation
+
+- README:
+  - the Dashboards table describes the dashboards as they are. It no
+    longer lists CPU/memory aggregates on Cluster Summary, license usage
+    on Slurm Detail, a log-group picker on Cluster Logs, or a table of all
+    login nodes;
+  - a new section,
+    [What the stack costs in CloudWatch](README.md#what-the-stack-costs-in-cloudwatch),
+    gives the Logs Insights scans of Cluster Logs and the requests of the
+    CloudWatch exporter, and how to measure both;
+  - the native Slurm metrics section says which job panels read 0 with the
+    Slurm exporter: Jobs Completed, Jobs Failed and Failed (recent);
+  - the AWS PCS quickstart says that only the login node that runs the
+    stack is monitored;
+  - the seven screenshots show this release. Six of them showed v2.1.
+- `docs/slurm-metrics.md` describes the two snapshot families, the new
+  rules and their source on each path, and the five node-state figures.
+- `docs/cost-estimates.md` says that the stack's own CloudWatch charges are
+  not in the estimate, and names the tag that marks the head node.
+- `test-clusters/README.md` has a new section, Screenshots for the README.
+- `tests/README.md` describes the new check.
+
+### Upgrade notes
+
+- **New clusters:** use `latest`, or pin `vNEXT` in both the Script URL and
+  Args.
+- **Running clusters:** run the upgrade under Fixed on the ParallelCluster
+  head node or the AWS PCS login node. Compute nodes without a GPU need
+  nothing.
+- **GPU compute nodes count XID errors only once they run this release.**
+  Until then GPU Health reads 0 XID errors for them. Run the upgrade on
+  each static GPU node, or replace the node. A node that starts later
+  installs the release that the cluster's configuration names: `latest`
+  brings this one, and a pinned cluster needs its pin moved. A node that
+  boots offline from a custom AMI runs the release of its AMI.
+- **Clusters pinned to an older tag** keep the issues above: earlier tags
+  are not changed. Move the pin to vNEXT, in the Script URL and in Args (on
+  AWS PCS, in the node lifecycle action or the user data), and run the
+  upgrade on the running head or login node.
+- **The upgrade recreates the cloudwatch-exporter container** on a head or
+  login node, because its configuration is now mounted as a directory, and
+  no other container from v3.4.4. On a GPU compute node it recreates the
+  nvidia-dcgm container, because its counters file is now mounted as a
+  directory, and no other. From v3.4.3 or earlier, the Upgrade notes of the
+  releases in between apply too.
+- **For up to a minute after the upgrade,** on AWS PCS and on
+  ParallelCluster with native metrics, CPUs Allocated, CPUs Idle and CPU
+  Allocation read "No data": the rules load at once, and the Slurm snapshot
+  writes its new series at its next run.
+- **Idle CPU-hours (last 24h) starts again at the upgrade.** It reads the
+  new rule, which has no history. For the first 24 hours it covers only
+  the time since the upgrade.
+- **Cluster Summary shows other figures for the same cluster:**
+  - CPUs Allocated and CPUs Idle are lower where nodes belong to several
+    partitions;
+  - Nodes Idle and CPUs Idle no longer count powered-down nodes, which
+    have their own stat;
+  - Nodes Allocated and Nodes Down/Drain count more states, and
+    Reserved/other counts the rest;
+  - on a head node with the Slurm exporter, Jobs Running, Jobs Pending and
+    Jobs Over Time show jobs;
+  - Total GPUs and Avg GPU Util count the compute nodes' GPUs only;
+  - without a Slurm source, the Slurm stats read "No data" and not 0.
+- **Slurm Detail:** the row License Usage with its panel is gone, and so
+  are the columns CPU Limit, Mem Limit (B) and Job Limit. The table Account
+  Quota Utilization is Account Usage. Nodes Busy no longer counts reserved,
+  maintenance and failing nodes, and Nodes Idle no longer counts
+  powered-down nodes.
+- **Compute Node List:** the columns Job ID, User and Job Name are gone
+  from the node table. The new table below it has them.
+- **The four rebuilt dashboards:**
+  - bookmarks and links to the dashboards work as before, with `var-node`,
+    `var-node_instance_id`, `var-instance_id` and `var-gpu_node`;
+  - every panel has a new title and no fixed number, so a link to a single
+    panel (`viewPanel=<n>`) opens the dashboard and no panel;
+  - the Mountpoint selector of Compute Node Details and RES Node Details
+    is gone, and so are five hidden variables of HeadNode Details. A URL
+    that carries one of them still opens the dashboard;
+  - GPU Node Details has the tag `dcgm`, where it had `GPU`;
+  - the share of a file system in use is higher than the old graph showed,
+    by the reserve of root, and Inodes in use is no longer the share that
+    is free.
+- **GPU Health** opens on the cluster's compute nodes. Choose RES in its
+  Fleet selector, or add `var-fleet=RES` to its address, for the GPUs of
+  RES desktops. GPU Node List and the node selector of GPU Node Details no
+  longer list RES desktops: RES Node List does.
+- **Series of the CloudWatch exporter that changed.** If you read them in
+  your own dashboards or alerts:
+  - `aws_fsx_free_data_storage_capacity_average` is gone.
+    `aws_fsx_free_data_storage_capacity_sum` replaces it and holds the
+    free space of the file system. Its history starts at the upgrade;
+  - `aws_efs_total_iobytes_sum` is gone;
+  - `aws_efs_storage_bytes_average` has the storage classes Total, Standard
+    and IA only;
+  - `aws_efs_client_connections_sum` is the count of one minute, a fifth of
+    what it was;
+  - every series with a period of one minute has no sample for a minute
+    without a datapoint in CloudWatch, where it repeated the last
+    datapoint for 10 minutes. So a stat of the Storage dashboard reads "No
+    data" where it read 0 or an old value. EFS publishes its size every 15
+    minutes, so Storage (total) and EFS Storage Bytes can lack a file
+    system between two datapoints.
+- **The Storage dashboard still lists every FSx for Lustre and EFS file
+  system of the Region** that has CloudWatch data, the file systems of
+  other clusters included, and the exporter still asks for all of them.
+- **A change of `cloudwatch-exporter/config.yml` needs a restart of the
+  container:** the exporter reads the file when it starts.
+- **On ParallelCluster, `instance_name` comes from the tag
+  `parallelcluster:node-type`.** Clusters without a `Name` key in their
+  `Tags` see no change. With one, the head node's series get
+  `instance_name="HeadNode"` from the upgrade on: they are new series, and
+  the history under the tag's value stays until it ages out. If you
+  maintain your own `prometheus.yml`, take over the `instance_name` rule of
+  the `ec2_instances` job.
+- **Cluster Logs no longer refreshes on its own,** and opens on the last
+  hour. Use the refresh button, or set an interval in Grafana's refresh
+  menu: each refresh scans the log group again.
+- **Not in this release:** Prometheus still scrapes only the login node
+  that runs the stack, the exporter still reads every file system of the
+  Region, and no alert fires when a Slurm source is down.
+
+### Validation
+
+To be written by the live validation of this release.
+
 ## vNEXT — 2026-12-19
 
 The security follow-up of v3.4.4, with the current versions of the

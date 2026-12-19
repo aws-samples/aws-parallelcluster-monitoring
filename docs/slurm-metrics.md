@@ -20,18 +20,19 @@ dashboards get their data from these sources:
 - **The Slurm snapshot**, on every head and login node. Once a minute,
   `slurm-snapshot` runs `scontrol show nodes`, `squeue` and `sdiag`, and
   writes what native metrics lack: pending jobs per reason, RPC statistics,
-  CPU load per partition, memory per user and per account, and each node's
-  state as `sinfo` shows it. It also writes the job-to-node mapping and the
-  Slurm data of the cost collector. See [The Slurm snapshot](#the-slurm-snapshot).
+  CPU load per partition, memory per user and per account, each node's
+  state as `sinfo` shows it, and the cluster's CPUs with each node counted
+  once. It also writes the job-to-node mapping and the Slurm data of the
+  cost collector. See [The Slurm snapshot](#the-slurm-snapshot).
 
 On ParallelCluster, the installer uses native metrics when slurmctld serves
 them, and the Slurm exporter otherwise. A head node uses one of the two at a
 time: on the native path the exporter isn't installed. AWS PCS always uses
 native metrics.
 
-Native metrics fix the job panels, which read 0 with the exporter. The
-panels they can't feed get their data from the Slurm snapshot, on AWS PCS
-and on ParallelCluster with native metrics. See
+Native metrics add the counts of completed and failed jobs, which read 0
+with the exporter. The panels they can't feed get their data from the Slurm
+snapshot, on AWS PCS and on ParallelCluster with native metrics. See
 [What changes on the native path](#what-changes-on-the-native-path).
 
 - [Requirements](#requirements)
@@ -247,7 +248,7 @@ ParallelCluster.
 |---|---|---|
 | `/var/lib/aws-parallelcluster-monitoring/slurm-snapshot/` | root:root 0700 | The directory of `snapshot.json` and of the run lock, `.lock`. |
 | `/var/lib/aws-parallelcluster-monitoring/slurm-snapshot/snapshot.json` | root:root 0600 | When the run started, the Slurm client it used, each command's result code, message and duration, the document that `scontrol show nodes --json` printed, and the document that `squeue --json` printed, reduced to the jobs that hold resources (RUNNING, CONFIGURING or COMPLETING). The cost collector reads it. `sdiag`'s output isn't stored. |
-| `/var/lib/prometheus/node-exporter/slurm_jobs.prom` | root:root 0644 | The job-to-node mapping, `slurm_job_node{jobid,nodename,node_addr,user,jobname,state} 1`, with the series and labels of v3.3. The Compute Node List's Job ID and Job Name columns read it. Left as it is when `squeue` fails. |
+| `/var/lib/prometheus/node-exporter/slurm_jobs.prom` | root:root 0644 | The job-to-node mapping, `slurm_job_node{jobid,nodename,node_addr,user,jobname,state} 1`, with the series and labels of v3.3. Compute Node List's Jobs and Users columns and its table Jobs on compute nodes read it, while it is less than 150 s old. Left as it is when `squeue` fails. |
 | `/var/lib/prometheus/node-exporter/slurm_snapshot.prom` | root:root 0644 | The `slurm_snapshot_*` series below. |
 
 Each file is written under a temporary name in the same directory, which
@@ -267,6 +268,8 @@ rather than 0.
 | `slurm_snapshot_command_ok` | `command` | each command | always: 1 when the command succeeded, 0 when it failed |
 | `slurm_snapshot_command_duration_seconds` | `command` | each command | always, for the commands that ran: their wall time |
 | `slurm_snapshot_nodes` | `state` | `scontrol` | native: the nodes in at least one partition, each once, by `sinfo` state |
+| `slurm_snapshot_cpus` | `state` (`allocated`, `idle`, `other`, `total`) | `scontrol` | native: the cluster's CPUs as `sinfo`'s CPUS(A/I/O/T) counts them, each node once. All four states are always present |
+| `slurm_snapshot_node_cpus` | `state` | `scontrol` | native: the CPUs of the nodes in each `sinfo` state, each node once |
 | `slurm_snapshot_partition_nodes` | `partition`, `state` | `scontrol` | native: the nodes of each partition by state |
 | `slurm_snapshot_partition_node_cpus` | `partition`, `state` | `scontrol` | native: the CPUs of those nodes |
 | `slurm_snapshot_partition_cpus` | `partition`, `state` (`allocated`, `idle`, `other`, `total`) | `scontrol` | native: `sinfo`'s CPUS(A/I/O/T) per partition |
@@ -287,7 +290,9 @@ schedule memory. K, M, G, T and P are powers of 1024, and a bare number is
 megabytes.
 
 The series stay bounded on large clusters:
-- no series per node or per job: nodes are summed by partition and state;
+- no series per node or per job: nodes are summed by partition and state,
+  and the two cluster-wide CPU families have 4 series and one per node
+  state, whatever the cluster's size;
 - one series per pending reason that has pending jobs. The reason is
   Slurm's fixed set, so node lists never become labels;
 - per user with RPCs, at most 100 label values: the 99 users with the most
@@ -311,8 +316,11 @@ record the names that the dashboards query from the snapshot's series:
 | Slurm Detail **Top RPC Message Types (avg time)** | `slurm_rpc_msg_type_avg_time`, `slurm_rpc_msg_type_count`, `slurm_rpc_msg_type_total_time` |
 | Slurm Detail **Top Users by RPC Count** | `slurm_rpc_user_count`, `slurm_rpc_user_total_time` |
 | The **CPU Load** column of Slurm Detail **Partitions** | `slurm_partition_cpu_load` |
-| The memory columns of Slurm Detail **Top Users** and **Top Accounts** (Mem Alloc (B)) and **Account Quota Utilization** (Mem Used (B)) | `slurm_user_mem_alloc`, `slurm_account_job_state_mem_alloc`, with `state="RUNNING"` |
-| Total Nodes, Nodes Allocated, Nodes Idle, Nodes Down/Drain, Node States, CPUs Allocated, CPUs Idle, CPU Allocation, Idle node-hours and Idle CPU-hours (last 24h), and the node and CPU columns of Partitions and Top partitions | `slurm_node_count_per_state`, `slurm_partition_node_count`, `slurm_cpus_per_state`, `slurm_partition_alloc_cpus`, `slurm_partition_idle_cpus` |
+| The memory columns of Slurm Detail **Top Users** and **Top Accounts** (Mem Alloc (B)) and **Account Usage** (Mem Used (B)) | `slurm_user_mem_alloc`, `slurm_account_job_state_mem_alloc`, with `state="RUNNING"` |
+| Total Nodes, Nodes Allocated, Nodes Idle, Powered down, Nodes Down/Drain, Reserved/other, Node States and Idle node-hours (last 24h), and the node and CPU columns of Partitions and Top partitions | `slurm_node_count_per_state`, `slurm_partition_node_count`, `slurm_partition_alloc_cpus`, `slurm_partition_idle_cpus` |
+| CPUs Allocated, CPUs Idle, CPU Allocation and Idle CPU-hours (last 24h) | `cluster:slurm_cpus:sum`, from `slurm_snapshot_cpus` and `slurm_snapshot_node_cpus` |
+| **Slurm data** on Cluster Summary and Slurm Detail | `cluster:slurm_source:up` |
+| The Jobs and Users columns of Compute Node List, and its table **Jobs on compute nodes** | `slurm_job_node`, while `slurm_snapshot:jobs_fresh` is present |
 
 The rules read the `slurm_snapshot_*` series only from the monitoring node's
 own node_exporter (job `ec2_instances` on ParallelCluster, `login_node` on
@@ -330,6 +338,8 @@ user, on every path.
 
 On ParallelCluster head nodes with the Slurm exporter, the exporter feeds
 these panels, as before, and these rules record nothing from the snapshot.
+The last three rows hold there too, with the exporter's series as the source
+of the first two: see [The cluster-wide rules](#the-cluster-wide-rules).
 
 On both paths, the snapshot writes the job-to-node mapping
 (`slurm_jobs.prom`) and the cost collector's `snapshot.json`.
@@ -346,16 +356,36 @@ otherwise. The `idle~` CPUs are the CPUs of the `idle~` nodes.
 - The seven states of v3.2's rules, `idle`, `idle~`, `alloc`, `mix`, `drng`,
   `down` and `drain`, are always present, with 0 when no node has them.
   Other compact states, such as `down~`, `drain~`, `drain*` or `comp`, have
-  a series when a node has them. The dashboards' regexes already classify
-  them, as they do with the Slurm exporter.
+  a series when a node has them.
 - Total Nodes and the other cluster-wide node counts count each node once,
   also when it belongs to several partitions. Each partition counts it too.
-  The CPU series exist only per partition, so CPUs Allocated, CPUs Idle,
-  CPU Allocation and Idle CPU-hours (last 24h) still count a node in
-  several partitions once in each, as in v3.3 and with the Slurm exporter.
+- CPUs Allocated, CPUs Idle, CPU Allocation and Idle CPU-hours (last 24h)
+  count each node once too. They read `slurm_snapshot_cpus`, the cluster's
+  CPUs with each node counted once, and with the Slurm exporter the
+  exporter's own totals. Up to v3.4.4 they summed the per-partition CPU
+  series, so a node in several partitions counted once in each. Only the
+  fallback on Slurm's per-partition counts still does (see below).
+- CPUs Idle and Idle CPU-hours (last 24h) leave out the CPUs of powered-down
+  nodes (`idle~`), which have no instance: `slurm_snapshot_node_cpus` holds
+  them.
 - Nodes without a partition, such as AWS PCS login nodes, and nodes in the
   FUTURE state are left out, as `sinfo` leaves them out by default.
 - The series have no `job`, `instance` or `slurm_endpoint` label.
+
+Cluster Summary and the Partitions table of Slurm Detail put every compact
+state in one of five buckets, so the buckets add up to Total Nodes, on every
+path:
+
+| Bucket | `sinfo` states, each with its flags such as `*` |
+|---|---|
+| Nodes Allocated (Nodes Busy in Partitions) | `alloc`, `mix`, `comp`, `boot` |
+| Nodes Idle | `idle`, `plnd`, without `idle~` |
+| Powered down | `idle~`: dynamic nodes without an instance |
+| Nodes Down/Drain | `down`, `drain`, `drng`, `fail`, `failg`, `inval`, `unk`, so `down~` and `drain~` too |
+| Reserved/other | every other state, such as `resv`, `maint` and `block` |
+
+Up to v3.4.4, powered-down nodes counted as idle, and reserved, maintenance
+and failing nodes counted in Total Nodes only or as busy.
 
 While the snapshot is unavailable, the rules fall back to v3.2's rules on
 Slurm's per-partition counts, and the approximations under
@@ -364,6 +394,35 @@ Slurm's per-partition counts, and the approximations under
 `scontrol` failed. The panels keep data rather than going empty. At every
 rule evaluation exactly one of the two sources records, so a switch between
 them neither double counts nor leaves a gap.
+
+### The cluster-wide rules
+
+Three rules of `pcs-compat.yml` record on every path, the Slurm exporter's
+included. The dashboards read `cluster:slurm_cpus:sum` and
+`cluster:slurm_source:up` with `{job=""}`.
+
+| Rule | What it holds | Slurm snapshot available | Native metrics, snapshot unavailable | Slurm exporter |
+|---|---|---|---|---|
+| `cluster:slurm_cpus:sum{state="allocated"}` | The CPUs allocated to jobs | `slurm_snapshot_cpus{state="allocated"}` | The sum of `slurm_partition_nodes_cpus_alloc` over the partitions | `slurm_cpus_total` minus `slurm_cpus_idle`, minus the CPUs of down and drained nodes in `slurm_cpus_per_state` |
+| `cluster:slurm_cpus:sum{state="idle"}` | The idle CPUs of the nodes that have an instance | `slurm_snapshot_cpus{state="idle"}` minus `slurm_snapshot_node_cpus{state="idle~"}` | The sum of `slurm_partition_nodes_cpus_idle` over the partitions, minus the estimated CPUs of powered-down nodes | `slurm_cpus_idle` minus `slurm_cpus_per_state{state="idle~"}` |
+| `cluster:slurm_source:up` | 1 while a Slurm source supplies data. It has no series otherwise | The snapshot is less than 150 s old and holds node data | One of the native endpoints answered the last scrape | The exporter's last scrape held `slurm_cpus_total` |
+| `slurm_backfill_cycles_total` | `sdiag`'s count of backfill cycles, under a counter's name | `slurm_bf_cycle_cnt` | `slurm_bf_cycle_cnt` | `slurm_backfill_cycle_counter` |
+
+- **Each node counts once** in `cluster:slurm_cpus:sum`, on the snapshot
+  and with the Slurm exporter. On the fallback, a node in several
+  partitions counts once in each.
+- **With the Slurm exporter, the free CPUs of a draining node (`drng`) count
+  as allocated,** because the exporter gives no figure for them.
+- **`cluster:slurm_source:up` drives the Slurm data stat** of Cluster Summary
+  and Slurm Detail, which reads Current or Missing. The Slurm stats that
+  fill an empty result with 0 do so only while it is present. Without a
+  Slurm source they read "No data", where they read 0 up to v3.4.4. With the
+  Slurm exporter, a stopped exporter and an exporter that can't reach
+  slurmctld both read Missing.
+- **`slurm_snapshot:jobs_fresh`** is a fourth rule: it is present while
+  `slurm_jobs.prom` was written in the last 150 s. Compute Node List shows
+  its job counts and its job table only then, so a failing `squeue` empties
+  them instead of leaving old jobs.
 
 ### How often the stack queries Slurm
 
@@ -479,17 +538,17 @@ at the same moment, with both sources.
 | Slurm exporter | Native path |
 |---|---|
 | `slurm_node_count_per_state`, `slurm_partition_node_count` | Recorded by the rules: from the Slurm snapshot, with each node's `sinfo` state, while it is available; otherwise from Slurm's per-partition counts, with the states `idle`, `idle~`, `alloc`, `mix`, `drng`, `down` and `drain` |
-| `slurm_cpus_per_state` | Recorded by the rules, with the states `idle`, `alloc` and `idle~`: from the Slurm snapshot while it is available, otherwise from Slurm's per-partition counts. `idle` and `alloc` are the free and allocated CPUs of all nodes; the Slurm exporter files each node's CPUs under the node's state |
+| `slurm_cpus_per_state` | Recorded by the rules, with the states `idle`, `alloc` and `idle~`: from the Slurm snapshot's `slurm_snapshot_cpus` and `slurm_snapshot_node_cpus` while it is available, with each node counted once, otherwise from Slurm's per-partition counts. `idle` and `alloc` are the free and allocated CPUs of all nodes; the Slurm exporter files each node's CPUs under the node's state |
 | `slurm_partition_alloc_cpus`, `slurm_partition_idle_cpus` | Recorded by the rules: from the Slurm snapshot while it is available, otherwise from Slurm's per-partition counts |
 | `slurm_pending_reason_total` | Recorded by the rules from the Slurm snapshot |
 | `slurm_rpc_msg_type_avg_time`, `slurm_rpc_msg_type_count`, `slurm_rpc_msg_type_total_time`, `slurm_rpc_user_count`, `slurm_rpc_user_total_time` | Recorded by the rules from the Slurm snapshot, with times in microseconds, as `sdiag` shows them |
 | `slurm_partition_cpu_load` | Recorded by the rules from the Slurm snapshot |
 | `slurm_user_mem_alloc`, `slurm_account_job_state_mem_alloc` | Recorded by the rules from the Slurm snapshot, with `state="RUNNING"`, in bytes (powers of 1024). The Slurm exporter multiplies megabytes by 10^6 |
-| `slurm_backfill_cycle_counter`, `slurm_backfill_last_depth`, `slurm_daemon_thread_count`, `slurm_dbd_agent_queue_size` | Recorded by the rules, from `slurm_bf_cycle_cnt`, `slurm_bf_last_depth`, `slurm_server_thread_cnt` and `slurm_slurmdbd_queue_size` |
+| `slurm_backfill_cycle_counter`, `slurm_backfill_last_depth`, `slurm_daemon_thread_count`, `slurm_dbd_agent_queue_size` | Recorded by the rules, from `slurm_bf_cycle_cnt`, `slurm_bf_last_depth`, `slurm_server_thread_cnt` and `slurm_slurmdbd_queue_size`. Backfill Cycles per Minute reads `slurm_backfill_cycles_total`, which the rules record from `slurm_bf_cycle_cnt` here and from `slurm_backfill_cycle_counter` with the Slurm exporter |
 | `slurm_user_state_total`, `slurm_user_cpu_alloc`, `slurm_account_job_state_total`, `slurm_account_job_state_cpu_alloc` | Recorded by the rules, with the job states `RUNNING` and `PENDING`, and `RUNNING` only for the CPUs |
 | `slurm_partition_total_cpus` | `slurm_partition_cpus` |
 | `slurm_partition_real_mem`, `slurm_partition_free_mem` | `slurm_partition_nodes_mem_tot`, `slurm_partition_nodes_mem_free`, in megabytes. The Slurm exporter reports the same figures multiplied by 10^6 |
-| `slurm_cpus_total`, `slurm_cpus_idle` | `sum(slurm_node_cpus)`, `sum(slurm_node_cpus_idle)` |
+| `slurm_cpus_total`, `slurm_cpus_idle` | `sum(slurm_node_cpus)`, `sum(slurm_node_cpus_idle)`. For the cluster's allocated and idle CPUs, read `cluster:slurm_cpus:sum`, which the rules record on both paths: with the Slurm exporter from these two series and `slurm_cpus_per_state` (see [The cluster-wide rules](#the-cluster-wide-rules)) |
 | `slurm_mem_real`, `slurm_mem_free`, `slurm_mem_alloc` | `sum(slurm_node_memory_bytes)`, `sum(slurm_node_memory_free_bytes)`, `sum(slurm_node_memory_alloc_bytes)`. Slurm 25.11 reports megabytes in these series, despite the `_bytes` suffix |
 | `slurm_backfill_cycle_count` (the total time of the backfill cycles, in µs), `slurm_backfill_last_depth_try_sched` | `slurm_bf_cycle_tot`, `slurm_bf_last_depth_try` |
 | `slurm_partition_job_state_total{partition, state}` | One series per state, such as `slurm_partition_jobs_running{partition}` and `slurm_partition_jobs_pending{partition}` |
@@ -503,10 +562,15 @@ The native endpoints serve 252 metric names in Slurm 25.11.8, all gauges. See
 
 These panels read 0 with the Slurm exporter and show data on the native path:
 
-- Cluster Summary: **Jobs Running**, **Jobs Pending**, **Jobs Completed**,
-  **Jobs Failed** and **Jobs Over Time**;
-- Slurm Detail: **Total Pending Now**, **Total Running Now**,
-  **Failed (recent)** and **Suspended**.
+- Cluster Summary: **Jobs Completed** and **Jobs Failed**;
+- Slurm Detail: **Failed (recent)**.
+
+The exporter has no count of completed or failed jobs. The other job panels
+show data on both paths: Cluster Summary **Jobs Running**, **Jobs Pending**
+and **Jobs Over Time**, and Slurm Detail **Total Pending Now**, **Total
+Running Now** and **Suspended**. With the Slurm exporter they read its count
+of jobs per user and state, `slurm_user_state_total`. Up to v3.4.4 they read
+0 there.
 
 Native metrics have no data for these, and the Slurm snapshot fills them
 on the native path and on AWS PCS (see
@@ -514,20 +578,26 @@ on the native path and on AWS PCS (see
 
 - Slurm Detail **Pending Jobs by Reason** and **Top Pending Reasons (now)**,
   which count each task of a pending job array, as `squeue -r` does. They
-  read "No pending jobs, or no Slurm snapshot in the last 150 s" when
-  nothing is pending, or when no snapshot with `squeue` data reached
-  Prometheus in the last 150 s;
+  read "No pending jobs, or no Slurm data: see Slurm data" when nothing is
+  pending, or when no snapshot with `squeue` data reached Prometheus in the
+  last 150 s. The **Slurm data** stat at the top of the dashboard says
+  whether a Slurm source supplies data;
 - Slurm Detail **Top RPC Message Types (avg time)** and **Top Users by RPC
   Count**, with `sdiag`'s statistics since its last reset;
 - the **CPU Load** column of the Slurm Detail **Partitions** table, the sum
   of the CPU load of the partition's nodes;
 - the memory columns of the Slurm Detail **Top Users** and **Top Accounts**
-  tables (Mem Alloc (B)) and of **Account Quota Utilization** (Mem Used
-  (B)): the memory of the jobs that `squeue` shows as RUNNING.
+  tables (Mem Alloc (B)) and of **Account Usage** (Mem Used (B)): the
+  memory of the jobs that `squeue` shows as RUNNING.
 
-The descriptions of these panels say where their data comes from. The Job ID
-and Job Name columns of Compute Node List come from the Slurm snapshot's
-`slurm_jobs.prom`, on both paths.
+The descriptions of these panels say where their data comes from. The Jobs
+and Users columns of Compute Node List, and its table Jobs on compute nodes,
+come from the Slurm snapshot's `slurm_jobs.prom`, on both paths.
+
+**Account Usage** shows what each account uses now: the CPUs and the memory
+of its running jobs, and the number of its running and pending jobs. It
+doesn't show Slurm's account limits. Up to v3.4.4 the table was Account
+Quota Utilization, with three limit columns that no source ever filled.
 
 Other differences:
 
@@ -543,7 +613,7 @@ Other differences:
   job shows in Jobs Running before its memory shows.
 - **Suspended jobs.** Their CPUs count as allocated in Top users (CPUs
   allocated) on Cluster Summary, and in Top Users, Top Accounts and Account
-  Quota Utilization on Slurm Detail.
+  Usage on Slurm Detail.
 - **Controller Threads** reads 0 on an idle controller. With the Slurm
   exporter it reads 1, because the exporter's own sdiag request counts as a
   thread.
@@ -560,12 +630,13 @@ Other differences:
     so Idle node-hours (last 24h) counts one idle node too few;
   - draining nodes are taken out of `mix` before `alloc`, so Node States can
     split the busy nodes differently from `sinfo`; Nodes Allocated is exact;
-  - the CPUs of powered-down nodes, which Idle CPU-hours (last 24h) leaves
-    out, are estimated from each partition's CPUs per node, which is exact
-    when all nodes of a partition have the same CPU count;
+  - the CPUs of powered-down nodes, which CPUs Idle and Idle CPU-hours
+    (last 24h) leave out, are estimated from each partition's CPUs per node,
+    which is exact when all nodes of a partition have the same CPU count;
   - CPUs Idle also counts the free CPUs of drained, draining and down nodes,
     which `sinfo` counts as other;
-  - a node in several partitions counts once per partition in Total Nodes.
+  - a node in several partitions counts once per partition in Total Nodes,
+    CPUs Allocated, CPUs Idle and CPU Allocation.
 
 ## Security
 
@@ -659,7 +730,7 @@ stop scraping it, remove the job `slurm_openmetrics_jobs_users_accts` from
 `/opt/aws-parallelcluster-monitoring/prometheus/scrape-slurm-native.yml` and
 re-run the installer with `install.sh`, as above. Top users (CPUs allocated)
 on Cluster Summary, and the CPU and job columns of Top Users, Top Accounts
-and Account Quota Utilization on Slurm Detail, are then empty. An upgrade
+and Account Usage on Slurm Detail, are then empty. An upgrade
 restores the job.
 
 The Slurm snapshot runs each of its commands once a minute. In a unit test

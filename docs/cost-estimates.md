@@ -263,7 +263,13 @@ interruption, before Slurm marks the node, one run can still report it.
 - Data transfer, public IPv4 addresses ($0.005 per address-hour), NAT
   gateways and load balancers.
 - FSx and EFS file systems, EBS snapshots, CloudWatch, and Marketplace
-  software charges of an AMI.
+  software charges of an AMI. The Storage dashboard shows what the Region's
+  file systems do, from CloudWatch: their throughput, operations, capacity
+  and utilization. It shows no cost.
+- What the monitoring stack itself adds to the CloudWatch bill: the requests
+  of the Storage dashboard's exporter, and the log scans of the Cluster Logs
+  dashboard. The README says
+  [how many they are and how to measure them](../README.md#what-the-stack-costs-in-cloudwatch).
 - Capacity Block and Dedicated Host instances (their volumes and PCS fees
   are counted).
 - PCS accounting storage, and the PCS accounting fee while the collector has
