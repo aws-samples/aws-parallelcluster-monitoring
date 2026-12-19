@@ -34,6 +34,13 @@
     releases as its script and its test do, and their upgrade note on
     Docker's key names the Enterprise Linux release whose installs went on
     without it.
+  - The README lists the sources of the proxy in the order in which
+    post-install.sh takes them, and says that any failed pull gives the
+    Docker daemon the proxy.
+  - The README and the upgrade note quote what the installer prints when
+    Prometheus's memory limit stops it during an install, and say what to
+    do.
+  - The README says when to run the check of the metadata rule again.
 """
 import glob
 import os
@@ -693,6 +700,29 @@ class DockerKeyNoteTest(unittest.TestCase):
         self.assertEqual(notes.count("**On Enterprise Linux 9, a GPG key of Docker's repository that can't be "
                                      "downloaded fails the install,** after four attempts. Before, the install "
                                      "went on without checking the packages' signatures."), 1)
+
+
+class MetadataRuleDocsTest(unittest.TestCase):
+    """README.md, the login node's role with --imds-root-only: when to run
+    the check again."""
+
+    def test_the_readme_says_when_to_check_again(self):
+        # The rule is added by the installer and by a unit at boot, and
+        # nothing puts it back in between. The unit is a oneshot that no
+        # other unit requires: when it fails, the boot goes on without the
+        # rule, and the unit's state is what shows it.
+        name = "aws-parallelcluster-monitoring-imds.service"
+        unit = read(os.path.join(q.REPO, "systemd", name))
+        for line in ("Type=oneshot", "RemainAfterExit=yes", "WantedBy=multi-user.target"):
+            with self.subTest(setting=line):
+                self.assertIn("\n%s\n" % line, unit)
+        self.assertNotIn("RequiredBy=", unit)
+        self.assertIn("systemctl enable --now %s" % name, read(INSTALL_SH))
+        text = " ".join(section(read(README), "3. IAM instance profile permissions").split())
+        self.assertIn("Run the check again after a change of the AMI's firewall setup, and after an update of the "
+                      "kernel or of iptables.", text)
+        self.assertIn("`systemctl is-failed %s` prints `failed` for a unit that failed at boot, and `active` for "
+                      "one that added the rule." % name, text)
 
 
 class MemoryLimitFailureDocsTest(unittest.TestCase):

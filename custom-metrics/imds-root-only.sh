@@ -33,6 +33,12 @@
 # or its kernel has no IPv6, the script asks IMDS once at its IPv6 address.
 # No answer: there is nothing to close, and it says so. An answer is an
 # error: other users could reach the service at that address.
+# That question means something only when the installer runs the script.
+# At boot the unit runs it before the network is up, when nothing can
+# answer. So on a node without a working ip6tables, an IPv6 endpoint of
+# IMDS that is turned on after the install stays open to every user, and
+# no boot reports it. To check such a node, run this script by hand, as
+# root: it fails when the address answers.
 #
 # Exit status: 0; 1 when a rule could not be put in place or removed; 2 for
 # another argument.
@@ -103,7 +109,7 @@ case "${1:-}" in
         elif ipv6_answers; then
             fail "the rule for ${IMDS_IPV6} can't be put in place (no ip6tables, or it could not add the rule), and the instance metadata service answers at that address: other users can reach it there. Install ip6tables, or turn the IPv6 endpoint of the instance metadata service off for this instance"
         else
-            say "no rule for ${IMDS_IPV6} (no ip6tables, or it could not add the rule): the instance metadata service doesn't answer at that address"
+            say "no rule for ${IMDS_IPV6} (no ip6tables, or it could not add the rule): the instance metadata service doesn't answer at that address now. That check means something only when the installer runs it: at boot, before the network is up, nothing can answer"
         fi
         ;;
     remove)

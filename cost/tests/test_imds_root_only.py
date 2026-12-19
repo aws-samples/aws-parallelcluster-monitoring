@@ -221,8 +221,11 @@ class ImdsRootOnlyTest(unittest.TestCase):
         self.assertEqual(result.stdout, added(IPV4) + added(IPV6))
         self.assertEqual(self.chain("iptables"), [RULE % IPV4])
 
+    # The line says when its check counts: the unit runs the script at boot
+    # before the network is up, where no address answers.
     NO_IPV6_RULE = (NAME + "no rule for fd00:ec2::254 (no ip6tables, or it could not add the rule): the instance "
-                    "metadata service doesn't answer at that address\n")
+                    "metadata service doesn't answer at that address now. That check means something only when the "
+                    "installer runs it: at boot, before the network is up, nothing can answer\n")
     IPV6_OPEN = (NAME + "ERROR: the rule for fd00:ec2::254 can't be put in place (no ip6tables, or it could not add "
                  "the rule), and the instance metadata service answers at that address: other users can reach it "
                  "there. Install ip6tables, or turn the IPv6 endpoint of the instance metadata service off for "
@@ -315,6 +318,15 @@ class ImdsRootOnlyTest(unittest.TestCase):
 
     def test_the_script_is_executable(self):
         self.assertTrue(os.access(SCRIPT, os.X_OK))
+
+    def test_the_header_says_when_the_question_to_the_ipv6_address_counts(self):
+        # The unit starts the script before the network (UnitFileTest), so
+        # at boot the question gets no answer whatever the instance's
+        # settings are: it guards the install, and the header says so.
+        self.assertIn("\nBefore=network-pre.target shutdown.target\n", q.read(UNIT))
+        comment = " ".join(line.lstrip("# ") for line in q.read(SCRIPT).split("\n") if line.startswith("#"))
+        self.assertIn("That question means something only when the installer runs the script.", comment)
+        self.assertIn("At boot the unit runs it before the network is up, when nothing can answer", comment)
 
 
 class UnitFileTest(unittest.TestCase):
