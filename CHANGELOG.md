@@ -659,8 +659,9 @@ forward. These checks passed:
   other five containers kept their IDs and start times, Prometheus
   reloaded, and nginx answered every probe during the run with 200. Grafana
   listed the same dashboards before and after, 13 on ParallelCluster and 12
-  on AWS PCS, each once, with the same uid, title and address, and the old
-  addresses of the four rebuilt dashboards opened them. The Verify commands
+  on AWS PCS, each once, with the same uid, title and address. The old
+  addresses of the rebuilt dashboards opened them: the four of
+  ParallelCluster, and the three that AWS PCS has. The Verify commands
   printed what Fixed describes, on v3.4.4 and after the upgrade. 22 seconds
   after the upgrade the second command still printed nothing and the fourth
   `0`, as the Upgrade notes say for the first minute. A second run of the
@@ -679,8 +680,8 @@ forward. These checks passed:
   installed this release without an error, its six containers ran, and the
   Verify commands printed what Fixed describes for a head node with the
   Slurm exporter. The README's command for RES desktops installed
-  node_exporter on the stand-in, and both of its targets were up in the
-  head node's `res_instances` job.
+  node_exporter on the stand-in, and both of the stand-in's targets were up
+  in the `res_instances` job of the first cluster's head node.
 - **Storage.** For the 37 minutes of the steady read, FSx Throughput read
   104.81 to 104.89 MB/s and FSx IOPS 99.95 to 100.03 read operations a
   second, where fio read 100 MiB/s, which is 104.86 MB/s, in 100 operations
@@ -736,9 +737,10 @@ forward. These checks passed:
   `sinfo`'s idle figure less that node's CPUs: 5 of 9 on ParallelCluster
   with native metrics, 2 of 4 with the Slurm exporter, and 2 of 3 on AWS
   PCS. With a maintenance reservation on a node, Reserved/other read 1 and
-  the five figures added up to Total Nodes, on all three clusters, and the
-  Partitions table of Slurm Detail counted the node under Reserved/other.
-  On AWS PCS a drained node counted under Nodes Down/Drain.
+  the five figures added up to Total Nodes, on all three clusters. On
+  ParallelCluster with native metrics and on AWS PCS, the Partitions table
+  of Slurm Detail counted that node under Reserved/other. On AWS PCS a
+  drained node counted under Nodes Down/Drain.
 - **Compute Node List.** A node with four running jobs of one user had one
   row, with Jobs 4 and Users 1, and Jobs on compute nodes had four rows, as
   many as the lines that the Check's command printed. With the snapshot's
@@ -747,14 +749,17 @@ forward. These checks passed:
   jobs, or the job list is more than 150 s old", on all three clusters. On
   AWS PCS, with the timer started again, both showed the job that still
   ran.
-- **A Slurm source down.** With the Slurm exporter stopped, Slurm data read
-  Missing and the Slurm stats of both dashboards "No data" from 72 seconds
-  after the stop. The two stats over 24 hours kept their value, and the
-  empty pending-reason panel read its new text. With slurmctld stopped and
-  the exporter running, both dashboards read the same within 2 minutes 11
-  seconds of the stop. On AWS PCS, with the controller unreachable from the
-  login node, they read the same from just under 2 minutes after the cut.
-  Each time the figures came back after the source did.
+- **A Slurm source down.** With the Slurm exporter stopped, the rule behind
+  Slurm data and the queries of the Slurm stats had no result from 72
+  seconds after the stop. Cluster Summary and Slurm Detail, rendered 2
+  minutes 10 and 2 minutes 36 seconds after the stop, read Missing in Slurm
+  data and "No data" in the Slurm stats. The two stats over 24 hours kept
+  their value, and the empty pending-reason panel read its new text. With
+  slurmctld stopped and the exporter running, the two dashboards read the
+  same 2 minutes 11 and 2 minutes 36 seconds after the stop. On AWS PCS,
+  with the controller unreachable from the login node, the queries had no
+  result from just under 2 minutes after the cut, and both dashboards then
+  read the same. Each time the figures came back after the source did.
 - **Jobs with the Slurm exporter.** With 2 running, 1 suspended and 2
   pending jobs, Jobs Running read 2 and Jobs Pending 2 on Cluster Summary,
   and Total Running Now 2, Total Pending Now 2 and Suspended 1 on Slurm
@@ -837,14 +842,14 @@ forward. These checks passed:
   Prometheus and Grafana before the upgrade and more than an hour after it,
   and the time of the upgrade for cloudwatch-exporter. v3.4.3's Check
   commands printed what v3.4.3's notes describe, and RES discovery stayed
-  on across the upgrade. The landing page, the redirect from `http://`,
-  Grafana's health and login pages, `/prometheus/` and `/pushgateway/` (200
-  on the node and through SSM port forwarding, 403 through the node's
-  private IP) and `/slurmexporter/` (nginx's 404) answered the same before
-  and after the upgrade, and on the new cluster. On the AWS PCS login node,
-  the credentials files had their owner, group and modes, Grafana listened
-  on its Unix socket only, and the listening addresses and ports were those
-  of v3.4.4.
+  on across the upgrade. After the upgrade and on the new cluster, the
+  landing page answered 200, `http://` redirected to `https://`, Grafana's
+  health and login pages answered 200, `/prometheus/` and `/pushgateway/`
+  answered 200 on the node and through SSM port forwarding and 403 through
+  the node's private IP, and `/slurmexporter/` answered nginx's 404. On the
+  AWS PCS login node, the credentials files had their owner, group and
+  modes, Grafana listened on its Unix socket only, and the listening
+  addresses and ports were those of v3.4.4.
 
 Six checks failed, and what they found is not fixed yet:
 - **The screenshot tool.** `test-clusters/screenshots.js`, run as
