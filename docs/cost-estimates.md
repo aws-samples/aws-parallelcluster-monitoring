@@ -524,8 +524,10 @@ Without one of them, the dashboard reads Degraded and names the stage with
   creates doesn't grant `ec2:DescribeSpotPriceHistory` by itself.
 - **AWS PCS**: the login node's policy in
   [iam/README.md](../iam/README.md#aws-pcs-login-nodes) grants the six
-  actions above, the two AWS PCS ones on the cluster only. Compute node
-  groups need only `pcs:RegisterComputeNodeGroupInstance`.
+  actions above, the two AWS PCS ones for this cluster only:
+  `pcs:GetCluster` on the cluster, and `pcs:ListComputeNodeGroups` on the
+  cluster and its node groups. Compute node groups need only
+  `pcs:RegisterComputeNodeGroupInstance`.
 
 The Pricing API is called in us-east-1, whatever the cluster's region.
 

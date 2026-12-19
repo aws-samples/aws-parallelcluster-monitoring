@@ -180,12 +180,12 @@ Upgrade notes say how, and what holds for an AWS PCS login node group.
       cluster's own log group, `<cluster-name>-` and the 12 digits that
       ParallelCluster adds.
     - A new template, `iam/monitoring-login-node-policy.json`, is the
-      login node's policy on AWS PCS: the AWS PCS actions on the cluster
-      only, the same reads and the same three parameter statements, and
-      what the SSM agent needs for Session Manager, port forwarding and
-      Run Command. A role that has `AmazonSSMManagedInstanceCore` for
-      those three no longer needs it. Step 2 below says what else the
-      managed policy allows.
+      login node's policy on AWS PCS: the AWS PCS actions on this cluster
+      and its node groups only, the same reads and the same three
+      parameter statements, and what the SSM agent needs for Session
+      Manager, port forwarding and Run Command. A role that has
+      `AmazonSSMManagedInstanceCore` for those three no longer needs it.
+      Step 2 below says what else the managed policy allows.
     - `iam/render-policy.sh --platform pcs <cluster-id> <region>` renders
       it. Without the option the script renders the head node's policy, as
       before. See [iam/README.md](iam/README.md).
@@ -810,7 +810,9 @@ Upgrade notes say how, and what holds for an AWS PCS login node group.
   installer takes from package repositories without a version: Docker, the
   NVIDIA Container Toolkit and the operating systems' packages.
 - **The docs' content:** external links, and the commands and version
-  numbers that the docs give, apart from the Prometheus reload command.
+  numbers that the docs give, apart from the Prometheus reload command
+  and, since this release, the release that the install snippets name and
+  the versions in the README's Components table.
 
 ### Upgrade notes
 
@@ -970,30 +972,45 @@ Upgrade notes say how, and what holds for an AWS PCS login node group.
 
 ### Validation
 
-This release was validated live on 2026-12-19 in us-east-1, on three
-clusters with Amazon Linux 2023. The ParallelCluster head nodes were
-c6i.large, with `Imds.Secured: true`:
+This release was validated live on 2026-12-19 in us-east-1, on five
+clusters: three with Amazon Linux 2023 and two with RHEL 9.9. The
+ParallelCluster head nodes were c6i.large, with `Imds.Secured: true`:
 
-- ParallelCluster 3.16.3, native Slurm metrics, CloudWatch logs on, a
-  static c6i.large compute node and a static g4dn.xlarge GPU node with a
-  Tesla T4: created with v3.4.4 and upgraded in place;
-- AWS PCS, Slurm 26.05, standard configuration, the AWS PCS sample AMI, a
-  login node and a static c6i.large compute node: created with v3.4.4 and
-  upgraded in place. Both node groups then got the README's node lifecycle
-  files with `update-compute-node-group`, and AWS PCS replaced both nodes,
-  which installed this release;
-- ParallelCluster 3.16.3, native Slurm metrics, CloudWatch logs on, a
-  static c6i.large compute node and a static g4dn.xlarge GPU node: created
-  with this release from the README's quickstart.
+- ParallelCluster 3.16.3, Amazon Linux 2023, native Slurm metrics,
+  CloudWatch logs on, a static c6i.large compute node and a static
+  g4dn.xlarge GPU node with a Tesla T4: created with v3.4.4 and upgraded
+  in place;
+- AWS PCS, Slurm 26.05, standard configuration, the AWS PCS sample AMI for
+  Amazon Linux 2023, a login node and a static c6i.large compute node:
+  created with v3.4.4 and upgraded in place. Both node groups then got the
+  README's node lifecycle files with `update-compute-node-group`, and AWS
+  PCS replaced both nodes, which installed this release;
+- ParallelCluster 3.16.3, Amazon Linux 2023, native Slurm metrics,
+  CloudWatch logs on, a static c6i.large compute node and a static
+  g4dn.xlarge GPU node: created with this release from the README's
+  quickstart;
+- ParallelCluster 3.16.3, RHEL 9.9, native Slurm metrics, no compute node:
+  created with v3.4.4 and upgraded in place;
+- ParallelCluster 3.16.3, RHEL 9.9, native Slurm metrics, no compute node:
+  created with this release.
+
+The two RHEL 9.9 head nodes served the checks of the item "RHEL 9, and
+Docker's repository" below. Every other check ran on the three clusters
+with Amazon Linux 2023.
 
 The commands of this section, and those that this release adds or changes
-in the README and the docs, ran as printed: by the cluster's default user
-on the nodes, by root for the user data blocks, and from a workstation for
-the AWS CLI and `pcluster` commands, with the branch under test in place of
-vNEXT, the placeholders replaced, and the compute nodes' policy under
-another name. The test fixtures were a test exporter on port 9400 of the
-compute nodes without a GPU, where nothing of the stack listens, and marker
-series pushed to the Pushgateway while it was on. These checks passed:
+in the README and the docs, ran as printed, but for two, whose subjects
+the list at the end names: the launch script of an Amazon RES project in
+the README, and the load balancer's command in `docs/public-access.md`.
+They ran by the cluster's default user on the nodes, by root for the user
+data blocks, and from a workstation for the AWS CLI and `pcluster`
+commands, with the branch under test in place of vNEXT, the placeholders
+replaced, and the compute nodes' policy under another name. The test
+fixtures were a test exporter on port 9400 of the compute nodes without a
+GPU, where nothing of the stack listens, marker series pushed to the
+Pushgateway while it was on, and on one RHEL node the state that an
+earlier install left when the import of Docker's key failed. These checks
+passed:
 
 - **The upgrade from v3.4.4.** On the ParallelCluster head node and on the
   AWS PCS login node, the upgrade command ended without an error and
@@ -1049,11 +1066,34 @@ series pushed to the Pushgateway while it was on. These checks passed:
   node that had not. `pcluster update-cluster`, with a
   `QueueUpdateStrategy`, moved one queue to this release: its node was
   replaced and installed it, and the other queue's node kept v3.4.4.
-- **Downloads.** The six nodes that installed Docker with this release
-  logged `Verified SHA-256 of docker-compose-linux-x86_64` and ran the
-  Compose plugin v5.8.1. The upgraded head and login nodes kept their
-  plugin, v5.8.0. Every container of every node that installed this release
-  ran an image named by its version and its digest.
+- **Downloads.** On Amazon Linux 2023, the six nodes that installed
+  Docker with this release logged
+  `Verified SHA-256 of docker-compose-linux-x86_64` and ran the Compose
+  plugin v5.8.1, and the upgraded head and login nodes kept their plugin,
+  v5.8.0. Every container of every node that installed this release ran an
+  image named by its version and its digest.
+- **RHEL 9, and Docker's repository.** The RHEL 9.9 head node created
+  with this release installed it without an error. Its install log showed
+  one import of the key of Docker's repository, before `dnf` installed
+  Docker's packages, and the RPM database held the key. On both RHEL
+  nodes the first command of the check under Security printed `0`, and
+  the second changed nothing in the repository file. On the node created
+  with v3.4.4, the line that the earlier installer ran when the import
+  failed then set `gpgcheck=0` in the file's four sections, and Docker's
+  key was taken out of the RPM database, as on a node where the import
+  had failed. The upgrade command ended without an error there, skipped
+  the step that installs Docker, and left the file as it was: the first
+  command printed `4`. In that state `dnf` reinstalled a package of the
+  repository without a key in the RPM database. The second command gave
+  the file the content that it had after the install, and the first
+  printed `0`. At the next reinstall of that package, `dnf` imported the
+  key from the address that the file names, and the RPM database held it
+  again. On that node the upgrade recreated every container once, the
+  landing page didn't answer for at most 0.9 seconds and Grafana's health
+  endpoint for at most 14.3 seconds, and the installer logged that it
+  kept nginx's key and certificate, which then belonged to root. The
+  Verify commands printed what Security describes on both nodes, and
+  before the upgrade what it says of v3.4.4.
 - **The trace and the secrets.** On the nodes that installed this release,
   `cfn-init.log` and its CloudWatch Logs stream, `cloud-init-output.log`
   and the AWS PCS lifecycle action's log held no line of the installer's
@@ -1162,30 +1202,32 @@ new unit test, which the test now does without: no node runs it. And the
 README's line on Grafana's one download now names both hosts that the
 capture saw.
 
-Not validated live: Amazon Linux 2, Ubuntu, RHEL and Rocky Linux, where the
-installer harness runs the installer in CI, with the import of Docker's key
-on RHEL 9 and Rocky Linux 9 in its full matrix, so also the check and
-repair commands for `gpgcheck`; arm64; ParallelCluster 3.14 and 3.15; a
-real Amazon RES environment, the limit of its `res_instances` job and RES
-discovery across the upgrade, which the unit tests and the harness cover;
-GPUs other than a Tesla T4, and GPU nodes on AWS PCS; a key of the instance
-role that expires at its own time; a sign-in through Amazon Cognito, whose
-settings were made up for the test; a customer managed key on the Cognito
-parameter; the load balancer, its certificate, its DNS record and its
-sign-in in `docs/public-access.md`; State Manager, Patch Manager and
-Inventory on a login node with a policy of your own; the AWS GovCloud (US)
-and China Regions, for which the unit tests render both policies; a boot
-from a custom AMI, the AMI build and the offline boot mode; a cluster
-configuration, a launch template or a node group created with the README's
-examples of `--compute-failure=continue`, `--prometheus-retention-size` and
-`--pushgateway=on`, whose options ran through the user data blocks and the
-upgrade command; a failed install, a Compose download that doesn't match
-its checksum, and a new key and certificate for nginx after 30 days or a
-change of the node's names, which the unit tests and the harness cover; the
-AWS PCS settings command on a cluster with other `CommunicationParameters`
-values, which a unit test covers; `test-clusters/pcs-create.sh`, and
-`pc-create.sh` beyond its dry run; and upgrades from releases other than
-v3.4.4.
+Not validated live: Amazon Linux 2, Ubuntu, RHEL 10 and Rocky Linux, where
+the installer harness runs the installer in CI, with the import of Docker's
+key on Rocky Linux 9 in its full matrix; on RHEL 9, a compute node and
+every check other than those of its item above; arm64; ParallelCluster 3.14
+and 3.15, and with them the Slurm exporter path, which the unit tests and
+the harness's `slurm-metrics` scenario cover; a real Amazon RES environment
+with the launch script of its project, the limit of its `res_instances` job
+and RES discovery across the upgrade, which the unit tests and the harness
+cover; GPUs other than a Tesla T4, and GPU nodes on AWS PCS; a key of the
+instance role that expires at its own time; a sign-in through Amazon
+Cognito, whose settings were made up for the test; a customer managed key
+on the Cognito parameter; the load balancer, its certificate, its DNS
+record and its sign-in in `docs/public-access.md`; State Manager, Patch
+Manager and Inventory on a login node with a policy of your own; the AWS
+GovCloud (US) and China Regions, for which the unit tests render both
+policies; a boot from a custom AMI, the AMI build and the offline boot
+mode; a cluster configuration, a launch template or a node group created
+with the README's examples of `--compute-failure=continue`,
+`--prometheus-retention-size` and `--pushgateway=on`, whose options ran
+through the user data blocks and the upgrade command; a failed install, a
+Compose download that doesn't match its checksum, and a new key and
+certificate for nginx after 30 days or a change of the node's names, which
+the unit tests and the harness cover; the AWS PCS settings command on a
+cluster with other `CommunicationParameters` values, which a unit test
+covers; `test-clusters/pcs-create.sh`, and `pc-create.sh` beyond its dry
+run; and upgrades from releases other than v3.4.4.
 
 ## v3.4.4 — 2026-12-18
 

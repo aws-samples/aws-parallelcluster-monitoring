@@ -505,11 +505,12 @@ aws iam attach-role-policy --role-name <login-node-role> \
 ```
 
 The policy allows what the login node calls, for this cluster only: the
-three AWS PCS actions on the cluster, `pcs:RegisterComputeNodeGroupInstance`
-included; the EC2, CloudWatch and price reads of the dashboards and the
-cost collector; reading the cluster's two Grafana parameters and creating
-the admin password once, without the right to overwrite either; and what
-the SSM agent needs for Session Manager.
+three AWS PCS actions on the cluster and its node groups,
+`pcs:RegisterComputeNodeGroupInstance` included; the EC2, CloudWatch and
+price reads of the dashboards and the cost collector; reading the
+cluster's two Grafana parameters and creating the admin password once,
+without the right to overwrite either; and what the SSM agent needs for
+Session Manager.
 [iam/README.md](iam/README.md#aws-pcs-login-nodes) lists every statement.
 The policy holds for both configurations: standard configuration needs no
 other permission. If you host `post-install.sh` in Amazon S3 for a node
