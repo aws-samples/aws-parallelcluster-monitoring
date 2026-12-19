@@ -51,7 +51,15 @@
 # nor the Grafana admin password may be in any output, the admin password
 # reaches the AWS CLI in a root-only file and never on a command line, and
 # what post-install.sh prints holds no line of the installer's shell trace,
-# which is in the install log only.
+# which is in the install log only, and there up to the installer's last
+# command.
+#
+# At the end of every scenario: post-install.sh gives the bash that runs the
+# installer BASH_XTRACEFD=3, for that trace, and that bash keeps the
+# variable from the processes that the installer starts. So no captured
+# output or install log holds a shell's "invalid value for trace file
+# descriptor", and no docker call found the variable in its environment
+# (the docker stub records the ones that do).
 #
 # Scenarios. "Pre-baked runtime" (state/fake-runtime): the docker stub
 # answers as Docker and the Compose plugin do on an AMI that has them, so the
@@ -313,6 +321,24 @@ no_trace() { ! grep -q -E '^\++ ' "$@" 2>/dev/null; }
 # last_output_line <install log>: the last line that the installer printed,
 # which is the log's last line that isn't one of its trace.
 last_output_line() { grep -v -E '^\++ ' "$1" 2>/dev/null | tail -n 1; }
+# trace_checks: at the end of every scenario. post-install.sh starts the
+# bash that runs the installer with BASH_XTRACEFD=3 in its environment, so
+# that the trace goes to the install log, and that bash takes the variable
+# out of its environment (export -n) before it reads install.sh. A bash that
+# finds the variable in its environment and has no descriptor 3 prints
+# "BASH_XTRACEFD: 3: invalid value for trace file descriptor" on its
+# standard error. rpm closes the descriptor before it runs a package's
+# scriptlet, and /bin/sh is bash on Amazon Linux, RHEL and Rocky Linux: with
+# the variable in the installer's environment, each scriptlet of the OS
+# bootstrap prints that line into the installer's output, and so into the
+# tail that a failed install prints. The runs with a pre-baked runtime
+# install no package, so there the docker stub tells: it records each call
+# that finds the variable in its environment (state/xtracefd-calls).
+trace_checks() {
+    check_not "[common] no captured output or install log has a shell's 'invalid value for trace file descriptor'" \
+        grep -r -q -F --include='*.out' --include='*.err' --include='*.log' -- 'invalid value for trace file descriptor' /w
+    check "[common] no docker call found BASH_XTRACEFD in its environment" test ! -s "${S}/xtracefd-calls"
+}
 # installer <label>: re-runs install.sh in place, as the README shows
 # (sudo [RES_ENVIRONMENT_NAME=...] bash .../installer/install.sh). Output in
 # /w/<label>.out, rc holds the exit status.
@@ -596,6 +622,10 @@ role_checks() {
     check "[common] what post-install.sh printed has no line of the installer's trace" \
         no_trace "/w/${last_label}.out" "/w/${last_label}.err"
     check "[common] the install log has the installer's trace" grep -q -E '^\+ ' "${LOG}"
+    # It goes there to the end: the installer's shell keeps tracing to the
+    # log after it took BASH_XTRACEFD out of its environment (trace_checks).
+    check "[common] the install log has the trace of the installer's last command ('+ log Done.')" \
+        has_text '+ log Done.' "${LOG}"
     check "[common] post-install.sh printed the installer's output ('[monitoring-install] Done.' last)" \
         ends_done "/w/${last_label}.out"
     if [[ "${ROLE}" == pcsla-* ]]; then
@@ -1877,6 +1907,7 @@ case "${SCENARIO}" in
     offline-gpu-no-toolkit) scenario_offline_gpu_no_toolkit ;;
     offline-continue)       scenario_offline_continue ;;
 esac
+trace_checks
 
 echo "# ${fails} check(s) failed"
 [[ "${fails}" == 0 ]]

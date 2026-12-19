@@ -99,6 +99,20 @@ exit "${FAKE_RC:-0}"
 '''
 
 
+# An installer that starts other processes. A child tells whether
+# BASH_XTRACEFD is in its environment: one keeps descriptor 3, and one loses
+# it, as the shell that rpm starts for a package's scriptlet.
+CHILDREN = r'''#!/bin/bash
+echo "its own environment: $(env | grep -c '^BASH_XTRACEFD=')"
+child='echo "$0: BASH_XTRACEFD ${BASH_XTRACEFD-is not in its environment}"'
+bash -c "${child}" kept-descriptor-3
+bash -c "${child}" lost-descriptor-3 3>&-
+( echo "in a subshell" )
+x="$(echo "in a command substitution")"
+echo "${x}"
+'''
+
+
 def tag_url(ref, slug=SLUG):
     return "https://github.com/%s/archive/refs/tags/%s.tar.gz" % (slug, ref)
 
@@ -172,6 +186,11 @@ class PostInstallCase(unittest.TestCase):
         self.assertEqual(os.listdir(self.box.tmp), [])
         self.assertFalse(os.path.exists(self.home))
         self.assertFalse(os.path.exists(self.log))
+
+    def handoff_trace(self):
+        """The first two lines of the trace: what the bash that runs the
+        installer does before the installer's first command."""
+        return ["+ export -n BASH_XTRACEFD", "+ . %s" % os.path.join(self.home, "installer", "install.sh")]
 
     def assert_installed(self, result, handed="offline=0 role= size=", pushgateway=""):
         """The install succeeded, and the installer got these values."""
@@ -475,8 +494,12 @@ class HandoffTest(PostInstallCase):
         self.assertEqual(result.stderr, "")
         self.assertEqual([line for line in log if line and not line.startswith("+")], output)
         trace = [line for line in log if line.startswith("+")]
-        self.assertIn("+ echo 'line 3'", trace)
-        self.assertEqual(trace[-1], "+ exit 0")
+        # The bash that runs the installer takes BASH_XTRACEFD out of its
+        # environment, then reads install.sh, whose commands are one level
+        # down in the trace.
+        self.assertEqual(trace[:2], self.handoff_trace())
+        self.assertIn("++ echo 'line 3'", trace)
+        self.assertEqual(trace[-1], "++ exit 0")
         self.assertGreater(len(trace), 10)
 
     def test_the_installers_error_output_is_not_traced_either(self):
@@ -489,7 +512,40 @@ class HandoffTest(PostInstallCase):
         self.assertEqual(result.stderr, "")
         log = q.read(self.log).split("\n")
         self.assertEqual([line for line in log if line and not line.startswith("+")], ["to stderr", "to stdout"])
-        self.assertEqual([line for line in log if line.startswith("+")], ["+ echo 'to stderr'", "+ echo 'to stdout'"])
+        self.assertEqual([line for line in log if line.startswith("+")],
+                         self.handoff_trace() + ["++ echo 'to stderr'", "++ echo 'to stdout'"])
+
+    def test_nothing_that_the_installer_starts_finds_the_trace_variable(self):
+        # BASH_XTRACEFD stays with the installer's shell. A bash that finds
+        # it in its environment and has no descriptor 3 prints an error on
+        # its standard error. rpm closes the descriptor before it runs a
+        # package's scriptlet, and /bin/sh is bash on Amazon Linux, RHEL and
+        # Rocky Linux, so with the variable in the installer's environment
+        # each scriptlet of the OS bootstrap printed that line into the
+        # installer's output. This installer has no line about the variable,
+        # as the installer of every release up to v3.4.4: post-install.sh of
+        # the main branch also starts those, on a node whose argument names
+        # an earlier release.
+        self.tarball({"installer/install.sh": CHILDREN, "from": "the tarball\n"})
+        result = self.run_script("localtest")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        output = ["its own environment: 0",
+                  "kept-descriptor-3: BASH_XTRACEFD is not in its environment",
+                  "lost-descriptor-3: BASH_XTRACEFD is not in its environment",
+                  "in a subshell", "in a command substitution"]
+        self.assertEqual(result.stdout.split("\n")[-len(output) - 1:], output + [""])
+        log = q.read(self.log).split("\n")
+        self.assertEqual([line for line in log if line and not line.startswith("+")], output)
+        for text in (result.stdout, "\n".join(log)):
+            self.assertNotIn("invalid value for trace file descriptor", text)
+        # The installer's shell, its subshells and its command substitutions
+        # still trace to the log.
+        trace = [line for line in log if line.startswith("+")]
+        self.assertEqual(trace[:2], self.handoff_trace())
+        for line in ("++ echo 'in a subshell'", "+++ echo 'in a command substitution'",
+                     "++ echo 'in a command substitution'"):
+            self.assertIn(line, trace)
 
     def test_the_exit_status_is_the_installers(self):
         for status in (1, 3, 42):
@@ -568,7 +624,7 @@ class FailureTest(PostInstallCase):
         self.assertEqual(lines[4:-1], ["line %d" % i for i in range(21, 101)])
         log = q.read(self.log).split("\n")[:-1]
         self.assertGreater(len(log), 200)
-        self.assertIn("+ echo 'line 100'", log)
+        self.assertIn("++ echo 'line 100'", log)
         self.assertEqual([line for line in lines if line.startswith("+")], [])
         self.assert_fatal(result, 3, None)
 

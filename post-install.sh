@@ -434,6 +434,17 @@ fi
 # Hand off to the platform-aware installer.
 # The installer runs under bash -x, and its shell trace goes only to the
 # install log: BASH_XTRACEFD names descriptor 3, which is open on the log.
+# That bash takes the variable out of its environment (export -n) before it
+# reads install.sh, so the variable stays with the installer's shell and
+# reaches no process that the installer starts. A bash that finds it in its
+# environment and has no descriptor 3 prints "BASH_XTRACEFD: 3: invalid
+# value for trace file descriptor": rpm closes the descriptor before it
+# runs a package's scriptlet, and /bin/sh is bash on Amazon Linux, RHEL and
+# Rocky Linux, so each scriptlet of the OS bootstrap would print that line
+# into the installer's output. This script does it, and not install.sh,
+# because it also starts the installers of earlier releases: a node whose
+# script address names the main branch and whose argument names a release
+# runs this script with that release's tree.
 # The log is root-only. tee keeps an existing file's mode, so create the
 # file first; this also tightens a world-readable log left by an older
 # version. Up to v3.4.4 the trace also went to standard output, and from
@@ -449,9 +460,11 @@ INSTALLER_RAN=1
 export MONITORING_NODE_TYPE_FILE="${WORK_DIR}/node-type"
 export MONITORING_COMPONENT_FILE="${WORK_DIR}/component"
 set +e
-# shellcheck disable=SC2094  # both sides append to the log, and neither reads it
-BASH_XTRACEFD=3 bash -x "${MONITORING_HOME}/installer/install.sh" 3>>"${LOG_FILE}" 2>&1 \
-    | tee -a "${LOG_FILE}" "${WORK_DIR}/output"
+# SC2094: both sides append to the log, and neither reads it. SC2016: "$0"
+# is for the bash that runs the installer, which gets install.sh as $0.
+# shellcheck disable=SC2016,SC2094
+BASH_XTRACEFD=3 bash -x -c 'export -n BASH_XTRACEFD; . "$0"' "${MONITORING_HOME}/installer/install.sh" \
+    3>>"${LOG_FILE}" 2>&1 | tee -a "${LOG_FILE}" "${WORK_DIR}/output"
 rc=${PIPESTATUS[0]}
 set -e
 exit "${rc}"
