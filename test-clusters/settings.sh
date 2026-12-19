@@ -60,6 +60,10 @@ POST_INSTALL_URL="https://raw.githubusercontent.com/${REPO}/${REF}/post-install.
 # The IAM policy that the ParallelCluster queues and the AWS PCS compute nodes
 # get for SSM access: iam/monitoring-compute-node-policy.json.
 COMPUTE_POLICY_NAME="${PREFIX}-compute-nodes"
+# The IAM policies of the ParallelCluster head node and of the AWS PCS login
+# node: what iam/render-policy.sh prints for each test cluster.
+HEAD_POLICY_NAME="${PREFIX}-pc-monitoring"
+LOGIN_POLICY_NAME="${PREFIX}-pcs-login"
 
 require() { # require VARIABLE DESCRIPTION
     if [[ -z "${!1}" ]]; then
@@ -87,12 +91,18 @@ tag_map() { # tag_map VALUE
     tag_list "$1" | jq -c 'map({key: .Key, value: .Value}) | from_entries'
 }
 
-# Print the ARN of the compute nodes' IAM policy, or nothing when the account
-# has no policy of that name. JSON output: with text output, the AWS CLI
-# applies the query to each page of the list by itself.
-find_compute_policy() {
+# Print the ARN of the account's IAM policy of that name, or nothing when it
+# has none. JSON output: with text output, the AWS CLI applies the query to
+# each page of the list by itself.
+find_policy() { # find_policy NAME
     aws iam list-policies --scope Local --output json \
-        --query "Policies[?PolicyName=='${COMPUTE_POLICY_NAME}'].Arn" | jq -r '.[0] // empty'
+        --query "Policies[?PolicyName=='$1'].Arn" | jq -r '.[0] // empty'
+}
+
+# Print the ARN of the compute nodes' IAM policy, or nothing when the account
+# has no policy of that name.
+find_compute_policy() {
+    find_policy "${COMPUTE_POLICY_NAME}"
 }
 
 # Print the ARN of the compute nodes' IAM policy. Creates the policy first,
@@ -107,4 +117,45 @@ compute_policy_arn() {
         echo "Created the IAM policy ${COMPUTE_POLICY_NAME}" >&2
     fi
     echo "${arn}"
+}
+
+# Print the ARN of the IAM policy NAME, whose document is what
+# iam/render-policy.sh prints for RENDER-ARGUMENTS and the Region. Creates the
+# policy if it doesn't exist. Otherwise the document becomes the policy's
+# default version, in place of what an earlier run or an earlier release
+# rendered. A managed policy holds at most five versions, so the other
+# versions are deleted first.
+rendered_policy_arn() { # rendered_policy_arn NAME TAG-VALUE RENDER-ARGUMENT...
+    local name="$1" tag="$2" arn document version
+    shift 2
+    document="$("${TC_DIR}/../iam/render-policy.sh" "$@" "${REGION}")" || return 1
+    arn="$(find_policy "${name}")" || return 1
+    if [[ -z "${arn}" ]]; then
+        arn="$(aws iam create-policy --policy-name "${name}" --policy-document "${document}" \
+            --tags "$(tag_list "${tag}")" --query Policy.Arn --output text)" || return 1
+        echo "Created the IAM policy ${name}" >&2
+    else
+        for version in $(aws iam list-policy-versions --policy-arn "${arn}" \
+            --query 'Versions[?!IsDefaultVersion].VersionId' --output text); do
+            aws iam delete-policy-version --policy-arn "${arn}" --version-id "${version}" || return 1
+        done
+        aws iam create-policy-version --policy-arn "${arn}" --policy-document "${document}" \
+            --set-as-default >/dev/null || return 1
+        echo "Updated the IAM policy ${name}" >&2
+    fi
+    echo "${arn}"
+}
+
+# Print the ARN of the ParallelCluster head node's IAM policy: the
+# least-privilege policy of iam/monitoring-head-node-policy.json, rendered
+# for the test cluster.
+head_policy_arn() {
+    rendered_policy_arn "${HEAD_POLICY_NAME}" pc "${PC_CLUSTER}"
+}
+
+# Print the ARN of the AWS PCS login node's IAM policy: the policy of
+# iam/monitoring-login-node-policy.json, rendered for the cluster with that
+# ID.
+login_policy_arn() { # login_policy_arn CLUSTER-ID
+    rendered_policy_arn "${LOGIN_POLICY_NAME}" pcs --platform pcs "$1"
 }

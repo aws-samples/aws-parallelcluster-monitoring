@@ -1,0 +1,15 @@
+# The Pushgateway's route. With post-install.sh --pushgateway=on,
+# installer/common.sh (set_pushgateway) copies this file to nginx/conf.d/,
+# where nginx.conf includes *.location inside its HTTPS server. In every
+# other run it deletes the copy, and /pushgateway/ answers 404.
+#
+# The Pushgateway has no authentication, and it accepts writes. Serve it
+# only to local clients: the head/login node itself and SSM port forwarding
+# (the SSM agent connects from 127.0.0.1). Everyone else gets 403.
+location /pushgateway/ {
+ allow 127.0.0.1;
+ allow ::1;
+ deny all;
+ proxy_pass http://127.0.0.1:9091/;
+ proxy_set_header Host $http_host;
+}

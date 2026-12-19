@@ -8,18 +8,24 @@
 #
 #   prometheus   promtool check config on prometheus.yml and
 #                prometheus-pcs.yml, each rendered as install.sh renders it,
-#                with and without the RES snippet, and on prometheus.yml
-#                with the native Slurm scrape jobs; promtool check rules on
+#                with and without the RES snippet, on prometheus.yml with
+#                the native Slurm scrape jobs, and on both with the
+#                Pushgateway's scrape job; promtool check rules on
 #                prometheus/rules/; promtool test rules on every rule unit
 #                test file; promtool check rules on the dashboards' queries
-#   compose      docker compose config on the rendered compose files, and
-#                the head node's listen addresses, Grafana's Unix socket,
-#                Prometheus's configuration mount, credential-group grants,
-#                how the containers that call AWS get credentials, and the
-#                image pins
-#   nginx        nginx -T on nginx/conf.d, and check-nginx-proxy.py on its
+#   compose      docker compose config on the rendered compose files, with
+#                and without the Pushgateway's profile, and the head node's
+#                listen addresses, Grafana's Unix socket, its outbound
+#                connections, apps and session cookie, Prometheus's
+#                configuration mount, credential-group grants, how the
+#                containers that call AWS get credentials, log rotation,
+#                the image pins, and which services share the host's PID
+#                namespace
+#   nginx        nginx -T on nginx/conf.d, without and with the
+#                Pushgateway's route, and check-nginx-proxy.py on its
 #                output: every proxy_pass target is the listen address or
-#                the Unix socket of a service in the rendered compose/head.yml
+#                the Unix socket of a service in the matching rendering of
+#                compose/head.yml
 #   cloudwatch   cloudwatch-exporter --check-config on the rendered config
 #
 # Usage: .github/ci/check-configs.sh CHECK...   (from the repository root)
@@ -116,9 +122,29 @@ check_prometheus() {
                 || fail "${platform}${res}: no size line with the # __PROMETHEUS_RETENTION_SIZE__ anchor, so install.sh would set no size cap"
             sed -i -E "s/${RETENTION_LINE_RE}/\1${PROMETHEUS_RETENTION_SIZE}\2/" "${f}"
             no_placeholders "${f}"
+            # The Pushgateway is off by default, and nothing of the stack
+            # then listens on its port, where any local account could.
+            if grep -q -E "job_name: *'?pushgateway|127\.0\.0\.1:9091" <<<"$(grep -v '^ *#' "${f}")"; then
+                fail "${platform}${res}: the default rendering scrapes the Pushgateway, which is off by default"
+            fi
             echo "== promtool check config: ${platform}${res:+ with the RES snippet}"
             "${promtool[@]}" check config "/tmp/ci/${f##*/}"
         done
+    done
+
+    # With post-install.sh --pushgateway=on, install.sh puts the job of
+    # prometheus/scrape-pushgateway.yml in the pushgateway block
+    # (set_pushgateway, through set_scrape_block).
+    for platform in pc pcs; do
+        f="${TMP}/${platform}-pushgateway.yml"
+        cp "${TMP}/${platform}-res.yml" "${f}"
+        ( . installer/common.sh && set_scrape_block "${f}" pushgateway prometheus/scrape-pushgateway.yml ) \
+            || fail "${platform}-pushgateway: set_scrape_block found no pushgateway block in the rendered prometheus.yml"
+        grep -q "job_name: 'pushgateway'" "${f}" \
+            || fail "${platform}-pushgateway: the rendered file has no pushgateway scrape job"
+        no_placeholders "${f}"
+        echo "== promtool check config: ${platform} with the Pushgateway's scrape job and the RES snippet"
+        "${promtool[@]}" check config "/tmp/ci/${f##*/}"
     done
 
     # ParallelCluster with slurmctld's native metrics: install.sh replaces
@@ -157,20 +183,23 @@ check_prometheus() {
     grep -q -F "SUCCESS: ${n} rules found" <<<"${out}" || fail "expected ${n} dashboard queries in promtool's output"
 }
 
-# Render compose/NAME.yml as install.sh does, to ${TMP}/NAME.yml, and write
-# what docker compose config makes of it to ${TMP}/NAME.json.
+# render_compose NAME [OUT [PROFILES]]: render compose/NAME.yml as install.sh
+# does, to ${TMP}/NAME.yml, and write what docker compose config makes of it
+# to ${TMP}/OUT.json (default: NAME.json), with COMPOSE_PROFILES set to
+# PROFILES (default: none), as install.sh exports it.
 render_compose() {
+    local out="${2:-$1}" profiles="${3:-}"
     local -a compose
     read -r -a compose <<<"${COMPOSE:-docker compose}"
     sed -e "s|__MONITORING_HOME__|${MONITORING_HOME}|g" -e "s|__CREDS_GID__|${CREDS_GID}|g" \
         "compose/$1.yml" > "${TMP}/$1.yml"
     no_placeholders "${TMP}/$1.yml"
-    echo "== docker compose config: compose/$1.yml"
+    echo "== docker compose config: compose/$1.yml${profiles:+ with COMPOSE_PROFILES=${profiles}}"
     # install.sh exports DCGM_EXPORTER_IMAGE, empty unless the user sets
     # it. head.yml's env_file exists only on the node, so environment
     # files aren't read.
-    DCGM_EXPORTER_IMAGE="" "${compose[@]}" -f "${TMP}/$1.yml" -p ci config \
-        --no-env-resolution --format json > "${TMP}/$1.json"
+    COMPOSE_PROFILES="${profiles}" DCGM_EXPORTER_IMAGE="" "${compose[@]}" -f "${TMP}/$1.yml" -p ci config \
+        --no-env-resolution --format json > "${TMP}/${out}.json"
 }
 
 check_compose() {
@@ -181,6 +210,8 @@ check_compose() {
     for f in head compute compute.gpu; do
         render_compose "${f}"
     done
+    # The head node with the Pushgateway on (post-install.sh --pushgateway=on).
+    render_compose head head-pushgateway pushgateway
     expect() { # expect FILE DESCRIPTION JQ-FILTER: the filter must print true
         if [[ "$(jq -r "$3" "${TMP}/$1.json")" == true ]]; then
             echo "ok   $1: $2"
@@ -191,7 +222,15 @@ check_compose() {
     echo "== head node: listen addresses, the credentials group and AWS credentials"
     expect head "prometheus listens on 127.0.0.1:9090" \
         '.services.prometheus.command | index("--web.listen-address=127.0.0.1:9090") != null'
-    expect head "pushgateway listens on 127.0.0.1:9091" \
+    expect head "prometheus answers no cross-origin request (an empty --web.cors.origin)" \
+        '.services.prometheus.command | index("--web.cors.origin=") != null'
+    # Off by default: without its profile, Compose has no such service.
+    expect head "the Pushgateway is not a service unless its profile is active" \
+        '.services | has("pushgateway") | not'
+    expect head-pushgateway "the Pushgateway is a service with the profile pushgateway, and no other service has a profile" \
+        '[.services | to_entries[] | select(.value.profiles != null) | {key, profiles: .value.profiles}]
+         == [{"key":"pushgateway","profiles":["pushgateway"]}]'
+    expect head-pushgateway "pushgateway listens on 127.0.0.1:9091" \
         '.services.pushgateway.command | index("--web.listen-address=127.0.0.1:9091") != null'
     # No user: the image's, uid 472, owns the socket's directory.
     expect head "grafana serves HTTP only on its Unix socket and publishes no port" \
@@ -204,6 +243,25 @@ check_compose() {
     # shellcheck disable=SC2016  # the $ are the entrypoint's, for jq to compare
     expect head "grafana removes a stale socket, then starts as its image does" \
         '.services.grafana.entrypoint == ["/bin/sh","-c","rm -f \"$${GF_SERVER_SOCKET:?}\" && exec /run.sh \"$$@\"","grafana-entrypoint"]'
+    # Unless these settings say otherwise, Grafana reports its usage to
+    # stats.grafana.org, asks grafana.com for newer versions every 10
+    # minutes, and downloads five app plugins at whatever version is
+    # current. nginx serves Grafana over HTTPS only, so its session cookie
+    # is Secure.
+    expect head "grafana sends no usage report" \
+        '.services.grafana.environment.GF_ANALYTICS_REPORTING_ENABLED == "false"'
+    expect head "grafana checks for no newer Grafana version" \
+        '.services.grafana.environment.GF_ANALYTICS_CHECK_FOR_UPDATES == "false"'
+    expect head "grafana checks for no newer plugin version" \
+        '.services.grafana.environment.GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES == "false"'
+    expect head "grafana doesn't update the plugins that its image bundles" \
+        '.services.grafana.environment.GF_PLUGINS_PREINSTALL_AUTO_UPDATE == "false"'
+    expect head "grafana preinstalls one app, Metrics Drilldown, at a fixed version" \
+        '.services.grafana.environment.GF_PLUGINS_PREINSTALL | test("^grafana-metricsdrilldown-app@[0-9]+\\.[0-9]+\\.[0-9]+$")'
+    expect head "grafana loads none of the four other apps" \
+        '.services.grafana.environment.GF_PLUGINS_DISABLE_PLUGINS == "grafana-advisor-app,grafana-exploretraces-app,grafana-lokiexplore-app,grafana-pyroscope-app"'
+    expect head "grafana's session cookie is Secure" \
+        '.services.grafana.environment.GF_SECURITY_COOKIE_SECURE == "true"'
     # A directory, not prometheus.yml alone: the installer's reload must see
     # the files that tar and sed -i replace.
     expect head "prometheus reads the install tree's prometheus directory, read-only" \
@@ -211,8 +269,22 @@ check_compose() {
          == [{"source":"/opt/aws-parallelcluster-monitoring/prometheus","target":"/etc/prometheus","read_only":true}]'
     expect head "cloudwatch-exporter is published on 127.0.0.1:9106 only, off the host network" \
         '(.services["cloudwatch-exporter"].ports | map({host_ip, target, published})) == [{"host_ip":"127.0.0.1","target":9106,"published":"9106"}] and .services["cloudwatch-exporter"].network_mode == null'
-    expect head "only cloudwatch-exporter, grafana and prometheus get the credentials group" \
-        "[.services | to_entries[] | select((.value.group_add // []) | index(\"${CREDS_GID}\") != null) | .key] | sort == [\"cloudwatch-exporter\",\"grafana\",\"prometheus\"]"
+    # A directory, not config.yml alone: the container must see the file that
+    # the installer's tar and sed -i replace. The exporter reads the file
+    # when it starts, so a release that changes config.yml alone must also
+    # restart the container: the installer doesn't.
+    expect head "cloudwatch-exporter reads the install tree's cloudwatch-exporter directory, read-only" \
+        '[.services["cloudwatch-exporter"].volumes[] | select(.target | startswith("/config")) | {source, target, read_only}]
+         == [{"source":"/opt/aws-parallelcluster-monitoring/cloudwatch-exporter","target":"/config","read_only":true}]'
+    # /run/grafana-secrets is root:472, 0750: the image's user, uid 472 with
+    # the primary group 0, reads it through this group.
+    expect head "grafana, and no other service, gets the group of its secrets directory (472)" \
+        "[.services | to_entries[] | select((.value.group_add // []) | index(\"472\") != null) | .key] == [\"grafana\"]
+         and (.services.grafana.group_add | sort) == ([\"472\",\"${CREDS_GID}\"] | sort)"
+    for f in head head-pushgateway; do
+        expect "${f}" "only cloudwatch-exporter, grafana and prometheus get the credentials group" \
+            "[.services | to_entries[] | select((.value.group_add // []) | index(\"${CREDS_GID}\") != null) | .key] | sort == [\"cloudwatch-exporter\",\"grafana\",\"prometheus\"]"
+    done
     # credential_process re-reads the credentials when they expire, so a new
     # key needs no restart (refresh-ec2-credentials.sh restarts nothing).
     expect head "cloudwatch-exporter, grafana and prometheus read AWS credentials only through credential_process" \
@@ -223,48 +295,91 @@ check_compose() {
                  and ((.volumes // []) | any(.type == "bind" and .source == "/etc/aws-parallelcluster-monitoring/aws"
                                              and .target == "/etc/aws-parallelcluster-monitoring/aws" and .read_only == true))]
               | all)'
-    expect head "no service reads the static credentials file or takes keys from its environment" \
-        '[.services[] | (.environment // {}) | to_entries[]
-          | select(.value == "/run/prometheus-ec2-creds/credentials"
-                   or (.key | test("^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)$")))] == []'
+    for f in head head-pushgateway; do
+        expect "${f}" "no service reads the static credentials file or takes keys from its environment" \
+            '[.services[] | (.environment // {}) | to_entries[]
+              | select(.value == "/run/prometheus-ec2-creds/credentials"
+                       or (.key | test("^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)$")))] == []'
+    done
     expect compute.gpu "the default dcgm-exporter image is pinned by digest" \
         '.services["dcgm-exporter"].image | test("@sha256:[0-9a-f]{64}$")'
     # Compose pulls an image only when the node doesn't have it. A tag that
     # moves, as nginx:1.30-alpine did, leaves a node at the image of its
-    # first install through every upgrade. So nginx names its patch release
-    # and its digest, and every image an exact version or a digest: an
-    # upgrade then ends with the images that the release names.
+    # first install through every upgrade, and a tag can be pushed again
+    # with other content. So every image names an exact version and its
+    # digest: an upgrade then ends with the images that the release names.
     expect head "nginx is pinned by patch release and by digest" \
         '.services.nginx.image | test("^nginx:[0-9]+\\.[0-9]+\\.[0-9]+-alpine@sha256:[0-9a-f]{64}$")'
-    for f in head compute compute.gpu; do
-        expect "${f}" "every image names an exact version or a digest" \
-            '[.services[].image
-              | test(":v?[0-9]+\\.[0-9]+\\.[0-9]+([-.][0-9A-Za-z.-]+)?(@sha256:[0-9a-f]{64})?$") or test("@sha256:[0-9a-f]{64}$")]
+    # Docker's default log driver never rotates, and the logs are on the
+    # node's root volume.
+    for f in head head-pushgateway compute compute.gpu; do
+        expect "${f}" "every container's log is rotated: json-file, at most three files of 10 MB" \
+            '[.services[].logging == {"driver":"json-file","options":{"max-size":"10m","max-file":"3"}}]
              | length > 0 and all'
     done
+    for f in head head-pushgateway compute compute.gpu; do
+        expect "${f}" "every image names an exact version and its digest" \
+            '[.services[].image
+              | test(":v?[0-9]+\\.[0-9]+\\.[0-9]+([-.][0-9A-Za-z.-]+)?@sha256:[0-9a-f]{64}$")]
+             | length > 0 and all'
+    done
+    # A container in the host's PID namespace sees every process of the
+    # node. node_exporter's own instructions run it there; the other
+    # services are there too, and nothing records why. These lists are the
+    # services that have pid: host today. A new service gets the host's PID
+    # namespace only with a change here, and a service that leaves it is
+    # taken off its list.
+    pid_host() { # pid_host FILE SERVICE...: exactly these services have pid: host
+        local f="$1"
+        shift
+        expect "${f}" "the services in the host's PID namespace are $*, and no other" \
+            "[.services | to_entries[] | select(.value.pid == \"host\") | .key] | sort
+             == (\"$*\" | split(\" \") | sort)"
+    }
+    pid_host head cloudwatch-exporter grafana nginx prometheus prometheus-node-exporter
+    pid_host head-pushgateway cloudwatch-exporter grafana nginx prometheus prometheus-node-exporter pushgateway
+    pid_host compute prometheus-node-exporter
+    pid_host compute.gpu dcgm-exporter prometheus-node-exporter
 }
 
 check_nginx() {
-    local image
+    local image state conf
     image="$(image_of nginx)"
-    mkdir -p "${TMP}/conf.d" "${TMP}/ssl"
-    cp nginx/conf.d/*.conf "${TMP}/conf.d/"
+    mkdir -p "${TMP}/ssl"
     # install.sh generates the certificate at install.
     openssl req -new -x509 -nodes -newkey rsa:2048 -days 1 -subj /CN=localhost \
         -keyout "${TMP}/ssl/nginx.key" -out "${TMP}/ssl/nginx.crt" 2>/dev/null
-    # nginx reads its configuration as root, and the files are copies.
-    chmod -R a+rX "${TMP}"
-    # nginx -T tests the configuration as nginx -t does, then prints every
-    # file that nginx loads. Without NGINX_ENTRYPOINT_QUIET_LOGS the image's
-    # entrypoint prints its own lines first.
-    echo "== nginx -T on ${image}"
-    docker run --rm --network none -e NGINX_ENTRYPOINT_QUIET_LOGS=1 \
-        -v "${TMP}/conf.d:/etc/nginx/conf.d:ro" -v "${TMP}/ssl:/etc/ssl:ro" \
-        "${image}" nginx -T > "${TMP}/nginx.dump"
     # The compose check renders head.yml when it runs first.
     [[ -f "${TMP}/head.json" ]] || render_compose head
-    echo "== nginx proxy_pass targets: services of compose/head.yml"
-    python3 .github/ci/check-nginx-proxy.py "${TMP}/nginx.dump" "${TMP}/head.json"
+    [[ -f "${TMP}/head-pushgateway.json" ]] || render_compose head head-pushgateway pushgateway
+    # Twice: nginx/conf.d as it is, against the default rendering of
+    # compose/head.yml, which has no Pushgateway; and with
+    # nginx/pushgateway.location in it, as install.sh puts it there for
+    # post-install.sh --pushgateway=on, against the rendering with the
+    # Pushgateway's profile. A route to the Pushgateway's port in the first
+    # fails: no service listens there.
+    for state in head head-pushgateway; do
+        conf="${TMP}/conf.d-${state}"
+        mkdir -p "${conf}"
+        cp nginx/conf.d/*.conf "${conf}/"
+        if [[ "${state}" == head-pushgateway ]]; then
+            cp nginx/pushgateway.location "${conf}/"
+        fi
+        # nginx reads its configuration as root, and the files are copies.
+        chmod -R a+rX "${TMP}"
+        # nginx -T tests the configuration as nginx -t does, then prints
+        # every file that nginx loads. Without NGINX_ENTRYPOINT_QUIET_LOGS
+        # the image's entrypoint prints its own lines first.
+        echo "== nginx -T on ${image}: nginx/conf.d$([[ "${state}" == head ]] || echo ' with pushgateway.location')"
+        docker run --rm --network none -e NGINX_ENTRYPOINT_QUIET_LOGS=1 \
+            -v "${conf}:/etc/nginx/conf.d:ro" -v "${TMP}/ssl:/etc/ssl:ro" \
+            "${image}" nginx -T > "${TMP}/nginx-${state}.dump"
+        echo "== nginx proxy_pass targets: services of compose/head.yml$([[ "${state}" == head ]] || echo ' with the Pushgateway on')"
+        python3 .github/ci/check-nginx-proxy.py "${TMP}/nginx-${state}.dump" "${TMP}/${state}.json"
+    done
+    # nginx.conf includes the location file inside its HTTPS server.
+    grep -q -F 'proxy_pass http://127.0.0.1:9091/;' "${TMP}/nginx-head-pushgateway.dump" \
+        || fail "nginx: with pushgateway.location in conf.d, nginx loads no route to the Pushgateway"
 }
 
 check_cloudwatch() {

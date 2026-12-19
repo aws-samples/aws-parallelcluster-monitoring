@@ -263,7 +263,13 @@ interruption, before Slurm marks the node, one run can still report it.
 - Data transfer, public IPv4 addresses ($0.005 per address-hour), NAT
   gateways and load balancers.
 - FSx and EFS file systems, EBS snapshots, CloudWatch, and Marketplace
-  software charges of an AMI.
+  software charges of an AMI. The Storage dashboard shows what the Region's
+  file systems do, from CloudWatch: their throughput, operations, capacity
+  and utilization. It shows no cost.
+- What the monitoring stack itself adds to the CloudWatch bill: the requests
+  of the Storage dashboard's exporter, and the log scans of the Cluster Logs
+  dashboard. The README says
+  [how many they are and how to measure them](../README.md#what-the-stack-costs-in-cloudwatch).
 - Capacity Block and Dedicated Host instances (their volumes and PCS fees
   are counted).
 - PCS accounting storage, and the PCS accounting fee while the collector has
@@ -485,7 +491,7 @@ If the journal shows good runs:
 1. Query `up{job=~"ec2_instances|login_node",instance_name="HeadNode"}` in
    Prometheus. It is 0 or absent when Prometheus has lost the monitoring
    node's target. On ParallelCluster that target comes from EC2 service
-   discovery and the head node's `Name=HeadNode` tag.
+   discovery and the head node's `parallelcluster:node-type=HeadNode` tag.
 2. Query `node_textfile_scrape_error{job=~"ec2_instances|login_node",instance_name="HeadNode"}`.
    It is 1 when any file in the textfile directory failed to parse, and
    `docker logs node-exporter` names the file. When it is
@@ -518,14 +524,15 @@ monitoring node:
 Without one of them, the dashboard reads Degraded and names the stage with
 `AccessDenied`. It never shows zeros instead.
 
-- **ParallelCluster**: the least-privilege policy in
+- **ParallelCluster**: the head node's policy in
   [iam/README.md](../iam/README.md) grants the EC2 actions in the cluster's
-  region and `pricing:GetProducts`. With the managed-policy quick start in
-  the [README](../README.md), add `AmazonEC2ReadOnlyAccess`: none of the
-  other managed policies, and not the head-node role that ParallelCluster
-  creates, grants `ec2:DescribeSpotPriceHistory`.
-- **AWS PCS**: the login node's instance profile needs the six actions above,
-  as listed in the README's PCS permissions. Compute node groups need only
+  region and `pricing:GetProducts`. The head-node role that ParallelCluster
+  creates doesn't grant `ec2:DescribeSpotPriceHistory` by itself.
+- **AWS PCS**: the login node's policy in
+  [iam/README.md](../iam/README.md#aws-pcs-login-nodes) grants the six
+  actions above, the two AWS PCS ones for this cluster only:
+  `pcs:GetCluster` on the cluster, and `pcs:ListComputeNodeGroups` on the
+  cluster and its node groups. Compute node groups need only
   `pcs:RegisterComputeNodeGroupInstance`.
 
 The Pricing API is called in us-east-1, whatever the cluster's region.
@@ -638,13 +645,15 @@ Only these can change the figures:
   that port while node_exporter is down would be scraped as the monitoring
   node;
 - on ParallelCluster, AWS principals that can tag instances. An instance
-  tagged with the cluster's name, `parallelcluster:node-type=HeadNode` and
-  `Name=HeadNode` would be scraped as a second head node.
+  tagged with the cluster's name and `parallelcluster:node-type=HeadNode`
+  would be scraped as a second head node.
 
 Prometheus reads the cost figures only from the monitoring node's
 node_exporter: every rule and panel selects them with S. The Pushgateway
-accepts unauthenticated pushes from every local user, so Prometheus drops
-pushed series at scrape, with two rules: those named `cluster_cost_*`,
+is off by default, and Prometheus then has no scrape job for it. When it
+is on (`--pushgateway=on`), it accepts unauthenticated pushes from every
+local user, so Prometheus drops pushed series at scrape, with two rules:
+those named `cluster_cost_*`,
 `cluster:cluster_cost_*`, `slurm_snapshot_*` or `node_textfile_*`, and those
 named `slurm_*`, `cluster:*`, `aws_efs_*`, `aws_fsx_*`,
 `aws_parallelcluster_monitoring_*` or `up`. Exporters run by Slurm jobs on
@@ -652,9 +661,13 @@ compute nodes and RES desktops can't change a figure either: no rule or
 panel reads a cost series from them, and Prometheus drops the series named
 `cluster_cost_*`, `cluster:*`, `slurm_*`, `aws_efs_*` or `aws_fsx_*` that
 these targets send, with the `metric_relabel_configs` of the
-`ec2_instances` and `res_instances` jobs. If you maintain your own
-`prometheus.yml`, keep the drop rules of the `pushgateway` job and the
-`metric_relabel_configs` of the discovery jobs.
+`ec2_instances` and `res_instances` jobs. Those two jobs also refuse a
+scrape of more than 50,000 samples or 10 MB, so one target can't flood
+Prometheus in a single scrape. If you maintain your own
+`prometheus.yml`, keep the drop rules of the `pushgateway` job
+(`prometheus/scrape-pushgateway.yml`, which the installer adds when the
+Pushgateway is on), and the `metric_relabel_configs` and the limits of the
+discovery jobs.
 
 ## PCS login node groups
 
@@ -700,7 +713,8 @@ Upgrading from an earlier release, in place or with a new cluster:
   cache in `/var/lib/prometheus/cost-cache` and the old Pushgateway group
   `job="cost"` are deleted.
 - The installer reloads Prometheus (SIGHUP) on head and login nodes on
-  every run, to load `rules/cost.yml` and the Pushgateway drop rule.
+  every run, to load `rules/cost.yml` and, when the Pushgateway is on, its
+  drop rules.
   Prometheus keeps running through a reload, so it leaves no scrape gap.
   An upgrade that changes Prometheus's container recreates it once, which
   leaves a gap of a few seconds, or of several minutes on a large

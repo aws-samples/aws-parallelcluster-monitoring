@@ -2,26 +2,34 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 #
-# Checks on every push to main and on every pull request: lint, the
-# configuration files, the dashboards and the Markdown links, the unit tests,
-# and the installer, run in OS containers that have no network. They need no
-# AWS account and no secrets. Each step runs one command from the repository
-# root, so a check can be repeated locally with the same command; the checks
-# in .github/ci/check-configs.sh and the installer runs need Docker.
-# tests/README.md says what each check covers. The installer runs that
-# install from package repositories are in installer-full.yml.
+# Checks on every push to main, on every pull request and every week: lint,
+# the configuration files, the dashboards (their links, and their panels'
+# units, schema, metric sources and rates) and the Markdown links, the unit
+# tests, and the installer, run in OS containers that have no network. They
+# need no AWS account and no secrets. Each step runs one command from the
+# repository root, so a check can be repeated locally with the same command;
+# the checks in .github/ci/check-configs.sh and the installer runs need
+# Docker. tests/README.md says what each check covers. The installer runs
+# that install from package repositories are in installer-full.yml.
 #
 # The tools are pinned here by version and SHA-256, the Python images by
 # digest, and the operating system images of the installer runs by digest in
 # tests/installer/images. The Prometheus, nginx and cloudwatch-exporter
 # images are the ones compose/head.yml deploys, so the configurations are
 # checked by the versions that run them.
+#
+# The weekly run is on main. When it fails without a change in this
+# repository, something that the checks download has changed: an image that
+# its registry withdrew or no longer serves under the pinned digest, or a
+# tool's release file. pins.yml and installer-full.yml run every week too.
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '41 4 * * 1'
 
 permissions:
   contents: read
@@ -36,13 +44,14 @@ defaults:
     shell: bash
 
 env:
-  SHELLCHECK_VERSION: v0.11.0
-  SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+  SHELLCHECK_VERSION: v0.12.0
+  SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
   ACTIONLINT_VERSION: 1.7.12
   ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-  # The version installer/common.sh installs (COMPOSE_PLUGIN_VERSION).
-  COMPOSE_VERSION: v5.8.0
-  COMPOSE_SHA256: b8840f5008c447f41fce0a57ae3adeab42c89b1eb6e6012524bcabbfb4ffbaf6
+  # The version installer/common.sh installs (COMPOSE_PLUGIN_VERSION), and
+  # its SHA-256 for x86_64 (COMPOSE_PLUGIN_SHA256_X86_64).
+  COMPOSE_VERSION: v5.8.1
+  COMPOSE_SHA256: cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359
 
 jobs:
   lint:
@@ -80,6 +89,12 @@ jobs:
         run: |
           actionlint --version
           actionlint
+      # The screenshot tool runs only against a cluster. This parses it,
+      # with the Node.js of the runner image.
+      - name: node --check (test-clusters/screenshots.js)
+        run: |
+          node --version
+          node --check test-clusters/screenshots.js
 
   configs:
     name: Prometheus, Compose, nginx and cloudwatch-exporter configs
@@ -129,6 +144,8 @@ jobs:
         run: python3 .github/ci/check-dashboards.py
       - name: Markdown links
         run: python3 .github/ci/check-markdown-links.py
+      - name: Dashboard panels (units, schema, metric sources, rate on counters)
+        run: python3 .github/ci/check-dashboard-panels.py
 
   cost-unit-tests:
     name: Cost collector unit tests (Python ${{ matrix.python }})
@@ -137,14 +154,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The oldest Python the collector supports (Amazon Linux 2's) and the
-        # newest release. The official python:<version>-slim images, pinned
-        # by digest.
+        # The oldest Python the collector supports (Amazon Linux 2's), 3.14,
+        # and the newest release. The official python:<version>-slim images,
+        # pinned by digest.
         include:
           - python: '3.7'
             digest: sha256:b53f496ca43e5af6994f8e316cf03af31050bf7944e0e4a308ad86c001cf028b
           - python: '3.14'
-            digest: sha256:22eafb370920ad8b429e0aec3fff433e0669968519f5d60469d83729c138b28b
+            digest: sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e
+          - python: '3.15'
+            digest: sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

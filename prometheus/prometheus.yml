@@ -40,24 +40,14 @@ scrape_configs:
         labels: {instance: 'localhost:9092'}
   # END slurm_metrics
 
-  - job_name: 'pushgateway'
-    honor_labels: true
-    static_configs:
-      - targets: ['127.0.0.1:9091']
-        labels: {instance: 'localhost:9091'}
-    # Cost figures and the Slurm snapshot's series come only from root-only
-    # textfiles. Every local user can push here, and honor_labels lets a
-    # push copy the textfile series' labels, so drop look-alikes.
-    metric_relabel_configs:
-      - source_labels: [__name__]
-        regex: 'cluster_cost_.+|cluster:cluster_cost_.+|slurm_snapshot_.+|node_textfile_.+'
-        action: drop
-      # The names behind the Slurm and storage panels, the recording rules
-      # and the alerts come only from the stack's own sources (see the
-      # ec2_instances job), so drop them here too.
-      - source_labels: [__name__]
-        regex: 'slurm_.+|cluster:.+|aws_efs_.+|aws_fsx_.+|aws_parallelcluster_monitoring_.+|up'
-        action: drop
+  # The Pushgateway's scrape job. The Pushgateway is off by default, and
+  # nothing of the stack then listens on 127.0.0.1:9091, where any local
+  # account could, so no job scrapes that port. With post-install.sh
+  # --pushgateway=on, installer/install.sh puts the job of
+  # prometheus/scrape-pushgateway.yml between the BEGIN and END lines, and
+  # every run without it empties the block.
+  # BEGIN pushgateway
+  # END pushgateway
 
   - job_name: 'cloudwatch_exporter'
     scrape_interval: 60s
@@ -73,6 +63,8 @@ scrape_configs:
         labels: {instance: 'localhost:9090'}
 
   # Compute fleet: node_exporter on 9100, DCGM exporter on 9400 for GPU nodes.
+  # The head node's own node_exporter has its own scrape config, the next
+  # one, with the same job label.
   #
   # Filter on the `parallelcluster:node-type=Compute` tag (present on
   # every compute instance since PC 3.0). This replaces the legacy
@@ -91,6 +83,20 @@ scrape_configs:
   # metric_relabel_configs below.
   - job_name: 'ec2_instances'
     scrape_interval: 5s
+    # A bound on what one scrape can bring, because the targets of this job
+    # run software that the stack doesn't control (see
+    # metric_relabel_configs below). Both limits hold for each scrape of
+    # each target; the sample limit counts what is left after
+    # metric_relabel_configs. A scrape over either limit fails as a whole:
+    # Prometheus stores nothing from it, and the target shows as down (up
+    # is 0), with the error "sample limit exceeded" or "body size limit
+    # exceeded". node_exporter serves about 18 samples per vCPU plus 1,450,
+    # so about 4,900 on a node with 192 vCPUs and about 20,000 on the
+    # largest instance type, and dcgm-exporter fewer than 1,000 on 8 GPUs.
+    # This is not a bound over time: each scrape can still bring up to
+    # 50,000 new series.
+    sample_limit: 50000
+    body_size_limit: 10MB
     ec2_sd_configs:
       - port: 9100
         region: __AWS_REGION__
@@ -101,7 +107,7 @@ scrape_configs:
           - name: tag:parallelcluster:cluster-name
             values: ['__PC_CLUSTER_NAME__']
           - name: tag:parallelcluster:node-type
-            values: [Compute, HeadNode]
+            values: [Compute]
       - port: 9400
         region: __AWS_REGION__
         refresh_interval: 10s
@@ -113,7 +119,16 @@ scrape_configs:
           - name: tag:parallelcluster:node-type
             values: [Compute]
     relabel_configs:
-      - source_labels: [__meta_ec2_tag_Name]
+      # instance_name is the node type, HeadNode or Compute, from the tag
+      # parallelcluster:node-type. ParallelCluster sets that tag on every
+      # instance of the cluster and reserves the parallelcluster: prefix,
+      # so a cluster's Tags can't change it. The Name tag holds the same
+      # two values by default, but a Name tag in the cluster's Tags
+      # replaces the head node's. The dashboards and the rules select the
+      # head node by instance_name="HeadNode", and the filter of the compute
+      # fleet's job (its metric_relabel_configs) keeps the Slurm and cost
+      # series only from a target with that label.
+      - source_labels: [__meta_ec2_tag_parallelcluster_node_type]
         target_label: instance_name
       - source_labels: [__meta_ec2_tag_Application]
         target_label: instance_grafana
@@ -149,9 +164,13 @@ scrape_configs:
     #     CloudWatch storage series (aws_efs_*, aws_fsx_*). The Slurm and
     #     storage panels and the recording rules read these names without
     #     naming their source.
-    #   - The head node's own node_exporter serves the Slurm snapshot and the
-    #     cost series from its root-only textfile directory. It is a target
-    #     of this job, with instance_name="HeadNode", and keeps every name.
+    #   - The second rule keeps every name from a target with
+    #     instance_name="HeadNode". Up to v3.4.4 the head node's own
+    #     node_exporter, which serves the Slurm snapshot and the cost
+    #     series from its root-only textfile directory, was a target of this
+    #     job. It now has its own scrape config, ec2_instances_head_node,
+    #     without these rules, so here the rule matches nothing: every
+    #     target of this job is a compute node, with instance_name="Compute".
     # The rules set the temporary label __tmp_drop on a series to drop,
     # clear it where the series may stay, and the last rule drops what still
     # has it, so the label stays on no stored series. prometheus.yml,
@@ -176,3 +195,62 @@ scrape_configs:
       - source_labels: [__tmp_drop]
         regex: '.+'
         action: drop
+
+  # The head node's own node_exporter, apart from the compute fleet. It
+  # serves the Slurm snapshot's series, one slurm_job_node series per running
+  # job and node among them, and the cost series, from textfiles that only
+  # root can write. On a busy cluster that is more than the sample limit of
+  # the compute fleet's job allows, and Prometheus applies such a limit per
+  # scrape config. So this target has its own: without a limit, and without
+  # metric_relabel_configs, because the head node keeps every name. The last
+  # relabel rule sets the job label to ec2_instances, the job that the head
+  # node was a target of up to v3.4.4, and the other rules are those of that
+  # job. So every series keeps its labels, and no rule, alert or panel
+  # changes. On the Prometheus targets page it is the scrape pool
+  # ec2_instances_head_node.
+  - job_name: 'ec2_instances_head_node'
+    scrape_interval: 5s
+    ec2_sd_configs:
+      - port: 9100
+        region: __AWS_REGION__
+        refresh_interval: 10s
+        filters:
+          - name: instance-state-name
+            values: [running]
+          - name: tag:parallelcluster:cluster-name
+            values: ['__PC_CLUSTER_NAME__']
+          - name: tag:parallelcluster:node-type
+            values: [HeadNode]
+    relabel_configs:
+      # instance_name is the node type, HeadNode or Compute, from the tag
+      # parallelcluster:node-type. ParallelCluster sets that tag on every
+      # instance of the cluster and reserves the parallelcluster: prefix,
+      # so a cluster's Tags can't change it. The Name tag holds the same
+      # two values by default, but a Name tag in the cluster's Tags
+      # replaces the head node's. The dashboards and the rules select the
+      # head node by instance_name="HeadNode", and the filter of the compute
+      # fleet's job (its metric_relabel_configs) keeps the Slurm and cost
+      # series only from a target with that label.
+      - source_labels: [__meta_ec2_tag_parallelcluster_node_type]
+        target_label: instance_name
+      - source_labels: [__meta_ec2_tag_Application]
+        target_label: instance_grafana
+      - source_labels: [__meta_ec2_instance_id]
+        target_label: instance_id
+      - source_labels: [__meta_ec2_availability_zone]
+        target_label: instance_az
+      - source_labels: [__meta_ec2_instance_state]
+        target_label: instance_state
+      - source_labels: [__meta_ec2_instance_type]
+        target_label: instance_type
+      - source_labels: [__meta_ec2_vpc_id]
+        target_label: instance_vpc
+      # ParallelCluster sets these on every queue compute node.
+      # 'pc_queue' (not 'queue') to avoid collision with node_exporter
+      # series like node_disk_io_now where 'queue' is already a label.
+      - source_labels: [__meta_ec2_tag_parallelcluster_queue_name]
+        target_label: pc_queue
+      - source_labels: [__meta_ec2_tag_parallelcluster_node_type]
+        target_label: pc_node_type
+      - target_label: job
+        replacement: ec2_instances

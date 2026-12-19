@@ -44,22 +44,26 @@ ENV_FILE="${SECRET_DIR}/cognito.env"
 SECRET_FILE="${SECRET_DIR}/cognito-client-secret"
 # The SSM port forwarding URL in the README (local port 8443).
 DEFAULT_ROOT_URL="https://localhost:8443/grafana/"
-# Grafana runs as UID 472 inside its container.
-GRAFANA_UID=472
+# Root owns the directory and its files, and Grafana's group, gid 472, may
+# read them: Grafana runs as uid 472 in its container, and compose/head.yml
+# adds that group to it (group_add). So Grafana reads its secrets and can't
+# replace them. Up to v3.4.4 the directory and the files belonged to uid
+# 472. refresh-grafana-password.sh sets the same owner and mode.
+GRAFANA_GID=472
 
 mkdir -p "${SECRET_DIR}"
+chown "0:${GRAFANA_GID}" "${SECRET_DIR}"
 chmod 0750 "${SECRET_DIR}"
-chown "${GRAFANA_UID}:${GRAFANA_UID}" "${SECRET_DIR}"
 
-# Write stdin to $1 atomically, mode 0640, owned by Grafana's user. mktemp
-# creates a new file, so a link left in the directory can't redirect the
-# write.
+# Write stdin to $1 atomically, mode 0640, owned by root, with Grafana's
+# group. mktemp creates a new file, so a link left in the directory can't
+# redirect the write.
 install_file() {
     local tmp
     tmp="$(mktemp "$1.XXXXXX")"
     cat > "${tmp}"
+    chown "0:${GRAFANA_GID}" "${tmp}"
     chmod 0640 "${tmp}"
-    chown "${GRAFANA_UID}:${GRAFANA_UID}" "${tmp}"
     mv -f "${tmp}" "$1"
 }
 
@@ -146,6 +150,11 @@ current_secret=""
 [[ -f "${SECRET_FILE}" ]] && current_secret="$(cat "${SECRET_FILE}")"
 if [[ ! -f "${SECRET_FILE}" || "${current_secret}" != "${client_secret}" ]]; then
     printf '%s' "${client_secret}" | install_file "${SECRET_FILE}"
+else
+    # The file may be one that an earlier release gave to uid 472. Neither
+    # command changes its modification time.
+    chown "0:${GRAFANA_GID}" "${SECRET_FILE}"
+    chmod 0640 "${SECRET_FILE}"
 fi
 unset client_secret current_secret
 # Cognito's /logout needs logout_uri, which must be a sign-out URL of the

@@ -37,8 +37,9 @@ rule_files:
   - /etc/prometheus/rules/*.yml
 
 scrape_configs:
-  # The targets on this node (pushgateway, cloudwatch_exporter,
-  # prometheus_server, login_node) are written 127.0.0.1:<port>, the address
+  # The targets on this node (cloudwatch_exporter, prometheus_server,
+  # login_node, and pushgateway when it is on) are written
+  # 127.0.0.1:<port>, the address
   # where their services listen, not localhost: where /etc/hosts also maps
   # localhost to ::1, Prometheus would dial [::1] first, where the stack's
   # loopback services don't listen and any local account can. Each keeps
@@ -88,24 +89,14 @@ scrape_configs:
       - targets: ['__SLURMCTLD_IP__:6817']
         labels: {slurm_endpoint: 'jobs-users-accts'}
 
-  - job_name: 'pushgateway'
-    honor_labels: true
-    static_configs:
-      - targets: ['127.0.0.1:9091']
-        labels: {instance: 'localhost:9091'}
-    # Cost figures and the Slurm snapshot's series come only from root-only
-    # textfiles. Every local user can push here, and honor_labels lets a
-    # push copy the textfile series' labels, so drop look-alikes.
-    metric_relabel_configs:
-      - source_labels: [__name__]
-        regex: 'cluster_cost_.+|cluster:cluster_cost_.+|slurm_snapshot_.+|node_textfile_.+'
-        action: drop
-      # The names behind the Slurm and storage panels, the recording rules
-      # and the alerts come only from the stack's own sources (see the
-      # ec2_instances job), so drop them here too.
-      - source_labels: [__name__]
-        regex: 'slurm_.+|cluster:.+|aws_efs_.+|aws_fsx_.+|aws_parallelcluster_monitoring_.+|up'
-        action: drop
+  # The Pushgateway's scrape job. The Pushgateway is off by default, and
+  # nothing of the stack then listens on 127.0.0.1:9091, where any local
+  # account could, so no job scrapes that port. With post-install.sh
+  # --pushgateway=on, installer/install.sh puts the job of
+  # prometheus/scrape-pushgateway.yml between the BEGIN and END lines, and
+  # every run without it empties the block.
+  # BEGIN pushgateway
+  # END pushgateway
 
   - job_name: 'cloudwatch_exporter'
     scrape_interval: 60s
@@ -140,6 +131,20 @@ scrape_configs:
   # type will be scraped; non-GPU types are ignored at connect time.
   - job_name: 'ec2_instances'
     scrape_interval: 5s
+    # A bound on what one scrape can bring, because the targets of this job
+    # run software that the stack doesn't control (see
+    # metric_relabel_configs below). Both limits hold for each scrape of
+    # each target; the sample limit counts what is left after
+    # metric_relabel_configs. A scrape over either limit fails as a whole:
+    # Prometheus stores nothing from it, and the target shows as down (up
+    # is 0), with the error "sample limit exceeded" or "body size limit
+    # exceeded". node_exporter serves about 18 samples per vCPU plus 1,450,
+    # so about 4,900 on a node with 192 vCPUs and about 20,000 on the
+    # largest instance type, and dcgm-exporter fewer than 1,000 on 8 GPUs.
+    # This is not a bound over time: each scrape can still bring up to
+    # 50,000 new series.
+    sample_limit: 50000
+    body_size_limit: 10MB
     ec2_sd_configs:
       - port: 9100
         region: __AWS_REGION__
@@ -233,12 +238,10 @@ scrape_configs:
     #     storage panels and the recording rules read these names without
     #     naming their source.
     #   - The second rule keeps every name from a target with
-    #     instance_name="HeadNode". The ParallelCluster configuration needs
-    #     it for the head node's own node_exporter, which is a target of its
-    #     ec2_instances job and serves the Slurm snapshot and the cost
-    #     series. Here it matches nothing: every target of this job has
-    #     instance_name="Compute", and the login_node job scrapes the login
-    #     node's own node_exporter.
+    #     instance_name="HeadNode". It matches nothing: every target of this
+    #     job has instance_name="Compute", and the login_node job scrapes
+    #     the login node's own node_exporter, which serves the Slurm
+    #     snapshot and the cost series.
     # The rules set the temporary label __tmp_drop on a series to drop,
     # clear it where the series may stay, and the last rule drops what still
     # has it, so the label stays on no stored series. prometheus.yml,

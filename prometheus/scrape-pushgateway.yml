@@ -1,0 +1,36 @@
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# The scrape job of the Pushgateway, which is off by default. With
+# post-install.sh --pushgateway=on, installer/install.sh copies the job
+# below, indented by two spaces, between the "# BEGIN pushgateway" and
+# "# END pushgateway" lines of prometheus/prometheus.yml, on ParallelCluster
+# and on AWS PCS, and starts the Pushgateway's container
+# (set_pushgateway in installer/common.sh). In every other run the block is
+# empty and no container runs: nothing of the stack then listens on
+# 127.0.0.1:9091, so no job may scrape that port.
+#
+# The target is written 127.0.0.1:9091, the address where the Pushgateway
+# listens, with the instance label that the name localhost:9091 gave it
+# (see prometheus/prometheus.yml). honor_labels keeps the job and instance
+# labels of a push, as the Pushgateway's documentation asks: this is the
+# only scrape job that may have it.
+- job_name: 'pushgateway'
+  honor_labels: true
+  static_configs:
+    - targets: ['127.0.0.1:9091']
+      labels: {instance: 'localhost:9091'}
+  # Cost figures and the Slurm snapshot's series come only from root-only
+  # textfiles. Every local user can push here, and honor_labels lets a
+  # push copy the textfile series' labels, so drop look-alikes.
+  metric_relabel_configs:
+    - source_labels: [__name__]
+      regex: 'cluster_cost_.+|cluster:cluster_cost_.+|slurm_snapshot_.+|node_textfile_.+'
+      action: drop
+    # The names behind the Slurm and storage panels, the recording rules
+    # and the alerts come only from the stack's own sources (see the
+    # ec2_instances job), so drop them here too.
+    - source_labels: [__name__]
+      regex: 'slurm_.+|cluster:.+|aws_efs_.+|aws_fsx_.+|aws_parallelcluster_monitoring_.+|up'
+      action: drop

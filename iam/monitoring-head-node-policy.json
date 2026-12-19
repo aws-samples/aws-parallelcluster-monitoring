@@ -38,25 +38,32 @@
       ]
     },
     {
-      "Sid": "SSMGrafanaPasswordForThisClusterOnly",
+      "Sid": "SSMReadTheGrafanaParametersOfThisCluster",
       "Effect": "Allow",
       "Action": [
-        "ssm:GetParameter",
-        "ssm:PutParameter",
-        "ssm:AddTagsToResource"
+        "ssm:GetParameter"
       ],
       "Resource": "arn:${Partition}:ssm:${Region}:${AccountId}:parameter/parallelcluster/${ClusterName}/grafana/*"
     },
     {
-      "Sid": "KMSForSSMSecureString",
+      "Sid": "SSMCreateTheGrafanaAdminPasswordOnce",
       "Effect": "Allow",
       "Action": [
-        "kms:Decrypt"
+        "ssm:PutParameter",
+        "ssm:AddTagsToResource"
       ],
-      "Resource": "*",
+      "Resource": "arn:${Partition}:ssm:${Region}:${AccountId}:parameter/parallelcluster/${ClusterName}/grafana/admin-password"
+    },
+    {
+      "Sid": "SSMNeverOverwriteTheGrafanaParameters",
+      "Effect": "Deny",
+      "Action": [
+        "ssm:PutParameter"
+      ],
+      "Resource": "arn:${Partition}:ssm:${Region}:${AccountId}:parameter/parallelcluster/${ClusterName}/grafana/*",
       "Condition": {
         "StringEquals": {
-          "kms:ViaService": "ssm.${Region}.amazonaws.com"
+          "ssm:Overwrite": "true"
         }
       }
     },
@@ -84,7 +91,8 @@
         "logs:GetLogEvents"
       ],
       "Resource": [
-        "arn:${Partition}:logs:${Region}:${AccountId}:log-group:/aws/parallelcluster/${ClusterName}*"
+        "arn:${Partition}:logs:${Region}:${AccountId}:log-group:/aws/parallelcluster/${ClusterName}-????????????",
+        "arn:${Partition}:logs:${Region}:${AccountId}:log-group:/aws/parallelcluster/${ClusterName}-????????????:*"
       ]
     },
     {

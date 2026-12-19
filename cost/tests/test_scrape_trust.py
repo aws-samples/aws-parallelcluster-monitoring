@@ -9,9 +9,14 @@ must reach Prometheus only from the monitoring node's own sources:
     (ec2_instances and res_instances) drop those names, and keep only DCGM_*
     from port 9400, where any process can listen while dcgm-exporter
     doesn't. The five rules are applied here as Prometheus applies them.
+  - ScrapeLimitTest: those jobs also bound what one scrape can bring, and
+    the ParallelCluster head node's own node_exporter, which serves one
+    series per running job and node, is scraped by a config of its own,
+    without a limit, under the same job label.
   - ReservedNamesTest: every metric name that a dashboard or a rule file
     reads is one that the filter reserves, a per-node name (node_*, DCGM_*)
-    or one of three names listed here, and the pushgateway job drops the
+    or one of three names listed here, and the pushgateway job, which is
+    part of the configuration only when the Pushgateway is on, drops the
     reserved names too.
   - SameNodeTargetsTest: the targets on the monitoring node are written
     127.0.0.1:<port>. Where /etc/hosts maps localhost to ::1 as well,
@@ -19,8 +24,9 @@ must reach Prometheus only from the monitoring node's own sources:
     don't listen. Each target keeps the instance label that the name gave
     it, so no series changes.
   - RuleSourceTest: every selector of prometheus/rules/pcs-compat.yml names
-    its source, and MonitoringInstallFailed reads only a compute node's
-    node_exporter.
+    its source (the Slurm snapshot, Slurm's native series, the Slurm
+    exporter, Prometheus's up for the native jobs, or a rule output), and
+    MonitoringInstallFailed reads only a compute node's node_exporter.
 
 The configs and the expressions are ours, so standard-library scans are
 enough.
@@ -57,6 +63,12 @@ FILTER = [
      "target_label": "__tmp_drop", "replacement": ""},
     {"source_labels": ["__tmp_drop"], "regex": ".+", "action": "drop"},
 ]
+# The scrape config of the ParallelCluster head node's own node_exporter.
+HEAD_NODE_CONFIG, HEAD_NODE_JOB = "prometheus.yml", "ec2_instances_head_node"
+# What one scrape of a target of the discovery jobs may bring.
+LIMITS = {"sample_limit": "50000", "body_size_limit": "10MB"}
+LIMIT_RE = re.compile(r"^\s*(sample_limit|body_size_limit|label_limit|label_name_length_limit|"
+                      r"label_value_length_limit|target_limit|keep_dropped_targets):\s*(\S+)\s*$", re.M)
 # The second drop rule of the pushgateway job. The first is q.DROP_REGEX.
 PUSH_DROP_REGEX = "slurm_.+|cluster:.+|aws_efs_.+|aws_fsx_.+|aws_parallelcluster_monitoring_.+|up"
 
@@ -72,7 +84,7 @@ DCGM = ("DCGM_FI_DEV_GPU_UTIL_RATIO", "DCGM_EXP_XID_ERRORS_COUNT")
 NAMES = RESERVED + OWN + DCGM
 # (target, its labels, the names that Prometheus keeps from it).
 TARGETS = (
-    ("the head node, port 9100",
+    ("a target named HeadNode, port 9100 (the second rule)",
      {"job": "ec2_instances", "instance_name": "HeadNode", "instance": "10.0.0.10:9100"}, RESERVED + OWN + DCGM),
     ("a compute node, port 9100",
      {"job": "ec2_instances", "instance_name": "Compute", "instance": "10.0.0.11:9100"}, OWN + DCGM),
@@ -80,7 +92,7 @@ TARGETS = (
      {"job": "ec2_instances", "instance_name": "Compute", "instance": "10.0.0.11:9400"}, DCGM),
     ("an instance named like the head node, port 9400",
      {"job": "ec2_instances", "instance_name": "HeadNode", "instance": "10.0.0.12:9400"}, DCGM),
-    ("an instance without a Name tag, port 9100",
+    ("a target without the instance_name label, port 9100",
      {"job": "ec2_instances", "instance": "10.0.0.13:9100"}, OWN + DCGM),
     ("a RES desktop, port 9100",
      {"job": "res_instances", "instance_name": "RES", "instance": "10.0.0.14:9100"}, OWN + DCGM),
@@ -90,20 +102,24 @@ TARGETS = (
 
 PER_NODE_RE = re.compile(r"node_.+|DCGM_.+")
 # Read by a dashboard or a rule, and neither reserved nor per node:
-# Prometheus's own up, the install failure that a compute node's
-# node_exporter serves, whose alert names its source, and dcgm_nv, a hidden
-# query of the GPU dashboard that no exporter serves.
-OTHER_NAMES = {"up", "aws_parallelcluster_monitoring_install_failed", "dcgm_nv"}
+# Prometheus's own up, and the install failure that a compute node's
+# node_exporter serves, whose alert names its source.
+OTHER_NAMES = {"up", "aws_parallelcluster_monitoring_install_failed"}
 
 # Every file with static targets, and how many are on the monitoring node.
-STATIC_TARGET_FILES = (("prometheus.yml", 4), ("prometheus-pcs.yml", 4), ("prometheus-res.yml", 0),
-                       ("scrape-slurm-native.yml", 5), ("scrape-slurm-exporter.yml", 1))
+STATIC_TARGET_FILES = (("prometheus.yml", 3), ("prometheus-pcs.yml", 3), ("prometheus-res.yml", 0),
+                       ("scrape-slurm-native.yml", 5), ("scrape-slurm-exporter.yml", 1),
+                       (q.PUSHGATEWAY_FRAGMENT, 1))
 TARGETS_RE = re.compile(r"^(\s*)- targets: \[([^\]]*)\]\s*$")
 # An IPv4 address, or the placeholder that the installer replaces with the
 # address of the AWS PCS controller.
 ADDRESS_RE = re.compile(r"(\d{1,3}(?:\.\d{1,3}){3}|__SLURMCTLD_IP__):(\d+)")
 
 NATIVE_SOURCE = 'job=~"slurm_openmetrics.*"'
+EXPORTER_SOURCE = 'job="slurm_exporter"'
+# How many selectors of pcs-compat.yml read Slurm's native series, the Slurm
+# exporter's series, and Prometheus's up.
+NATIVE_EXPORTER_UP = (67, 7, 1)
 INSTALL_FAILED = ('aws_parallelcluster_monitoring_install_failed'
                   '{job="ec2_instances", instance_name="Compute", instance=~".+:9100"} == 1')
 
@@ -303,15 +319,21 @@ def static_target_problems(name, text):
 
 def rule_source_problems(exprs):
     """Selectors of pcs-compat.yml that don't name their source: {job=""}
-    for a rule output, q.S for the snapshot's series, NATIVE_SOURCE for
-    Slurm's native series. Returns (problems, {kind: count})."""
-    problems, counts = [], {"rule output": 0, "snapshot": 0, "native": 0}
+    for a rule output, q.S for the snapshot's series, EXPORTER_SOURCE for
+    the Slurm exporter's series, NATIVE_SOURCE for Slurm's native series and
+    for Prometheus's up, which each target has. Returns (problems, {kind:
+    count})."""
+    problems, counts = [], {"rule output": 0, "snapshot": 0, "native": 0, "exporter": 0, "up": 0}
     for expr in exprs:
         for name, block in metric_selectors(expr):
             if ":" in name:
                 kind, ok = "rule output", block == q.RULE_SELECTOR
             elif name.startswith(("slurm_snapshot_", "node_textfile_")):
                 kind, ok = "snapshot", block is not None and q.S in block
+            elif name == "up":
+                kind, ok = "up", block is not None and NATIVE_SOURCE in block
+            elif block is not None and EXPORTER_SOURCE in block:
+                kind, ok = "exporter", True
             else:
                 kind, ok = "native", block is not None and NATIVE_SOURCE in block
             counts[kind] += 1
@@ -346,18 +368,24 @@ class DiscoveryFilterTest(unittest.TestCase):
                             out = relabel(rules, dict(target, __name__=name, **served))
                             self.assertEqual([k for k in out or {} if k.startswith("__tmp")], [])
 
-    def test_only_the_parallelcluster_job_can_name_a_target_headnode(self):
+    def test_only_the_parallelcluster_jobs_can_name_a_target_headnode(self):
         # The second rule keeps every name from instance_name="HeadNode".
-        # On ParallelCluster the head node is a target of the job, named by
-        # its Name tag. On AWS PCS and for RES the label is a constant.
+        # On ParallelCluster the label is the node type that ParallelCluster's
+        # parallelcluster:node-type tag gives the instance: in the compute
+        # fleet's job, whose targets are tagged as compute nodes, and in the
+        # head node's own scrape config, which has no filter. The Name tag
+        # is not read: a Name tag in the cluster's Tags replaces the head
+        # node's. On AWS PCS and for RES the label is a constant.
         pattern = re.compile(r"^      - (?:source_labels: \[([^\]]*)\]\n        )?target_label: instance_name\n"
                              r"(?:        replacement: (\S+)\n)?", re.M)
-        for (config, job), expected in zip(DISCOVERY_JOBS, (("__meta_ec2_tag_Name", ""), ("", "Compute"),
-                                                            ("", "RES"))):
+        cases = DISCOVERY_JOBS + ((HEAD_NODE_CONFIG, HEAD_NODE_JOB),)
+        node_type = ("__meta_ec2_tag_parallelcluster_node_type", "")
+        for (config, job), expected in zip(cases, (node_type, ("", "Compute"), ("", "RES"), node_type)):
             with self.subTest(config=config, job=job):
                 text = q.jobs(q.read(os.path.join(q.PROMETHEUS, config)))[job]
                 self.assertEqual(text.count("target_label: instance_name\n"), 1)
                 self.assertEqual([(m.group(1) or "", m.group(2) or "") for m in pattern.finditer(text)], [expected])
+                self.assertNotIn("__meta_ec2_tag_Name]\n        target_label: instance_name", text)
 
     def test_each_rule_is_needed(self):
         # Without any one of the five rules, some target keeps another set
@@ -368,6 +396,83 @@ class DiscoveryFilterTest(unittest.TestCase):
             with self.subTest(without_rule=i + 1):
                 rules = FILTER[:i] + FILTER[i + 1:]
                 self.assertNotEqual([kept_names(rules, target) for _, target, _ in TARGETS], expected)
+
+
+def node_type_filters(job):
+    """(port, the values of the parallelcluster:node-type filter) for each
+    discovery of a scrape job (its text from q.jobs)."""
+    return [(int(port), [value.strip() for value in values.split(",")]) for port, values in re.findall(
+        r"^      - port: (\d+)\n(?:        .*\n)*?          - name: tag:parallelcluster:node-type\n"
+        r"            values: \[([^\]]*)\]\n", job, re.M)]
+
+
+class ScrapeLimitTest(unittest.TestCase):
+    """Up to v3.4.4 no scrape job had a limit: one scrape of a process on a
+    compute node could bring any number of series."""
+
+    def test_the_discovery_jobs_bound_one_scrape(self):
+        for config, job in DISCOVERY_JOBS:
+            with self.subTest(config=config, job=job):
+                text = q.jobs(q.read(os.path.join(q.PROMETHEUS, config)))[job]
+                self.assertEqual(dict(LIMIT_RE.findall(text)), LIMITS)
+                # At the job's own level, not inside a discovery or a rule.
+                for name, value in LIMITS.items():
+                    self.assertIn("\n    %s: %s\n" % (name, value), text)
+
+    def test_no_other_job_has_a_limit(self):
+        # The monitoring node's own targets: the Slurm jobs, the head or
+        # login node's node_exporter, cloudwatch-exporter and Prometheus. A
+        # limit there would blank the cost and Slurm panels of a busy
+        # cluster.
+        discovery = dict((config, job) for config, job in DISCOVERY_JOBS)
+        for name in sorted(os.path.basename(path) for path in glob.glob(os.path.join(q.PROMETHEUS, "*.yml"))):
+            text = q.read(os.path.join(q.PROMETHEUS, name))
+            blocks = q.jobs(text)
+            with self.subTest(config=name):
+                self.assertGreater(len(blocks), 0)
+                limited = sorted(job for job, block in blocks.items() if LIMIT_RE.search(block))
+                self.assertEqual(limited, [discovery[name]] if name in discovery else [])
+                # And none outside a job, such as in the global section.
+                self.assertEqual(len(LIMIT_RE.findall(q.without_comments(text))),
+                                 sum(len(LIMIT_RE.findall(block)) for block in blocks.values()))
+
+    def test_the_head_node_has_its_own_scrape_config(self):
+        blocks = q.jobs(q.read(os.path.join(q.PROMETHEUS, HEAD_NODE_CONFIG)))
+        head, fleet = blocks[HEAD_NODE_JOB], blocks["ec2_instances"]
+        # Only the head node, on node_exporter's port.
+        self.assertEqual(node_type_filters(head), [(9100, ["HeadNode"])])
+        # And the compute fleet's job no longer discovers it.
+        self.assertEqual(node_type_filters(fleet), [(9100, ["Compute"]), (9400, ["Compute"])])
+        # It keeps every name, without a limit.
+        self.assertNotIn("metric_relabel_configs", head)
+        self.assertIsNone(LIMIT_RE.search(head))
+        # Of this cluster, while it runs, at the compute fleet's interval.
+        for line in ("    scrape_interval: 5s\n", "            values: ['__PC_CLUSTER_NAME__']\n",
+                     "            values: [running]\n"):
+            self.assertEqual(head.count(line), 1, line)
+            self.assertIn(line, fleet)
+
+    def test_its_series_keep_the_job_label_of_the_compute_fleet(self):
+        # The cost rules and panels select job=~"ec2_instances|login_node"
+        # (q.S), and the head node's dashboards its other labels: the same
+        # relabel rules as the compute fleet's job, then the job label.
+        blocks = q.jobs(q.read(os.path.join(q.PROMETHEUS, HEAD_NODE_CONFIG)))
+        relabel = re.compile(r"^    relabel_configs:\n((?:      .*\n|        .*\n)+)", re.M)
+        head = relabel.search(blocks[HEAD_NODE_JOB]).group(1)
+        fleet = relabel.search(blocks["ec2_instances"]).group(1)
+        job_rule = "      - target_label: job\n        replacement: ec2_instances\n"
+        self.assertEqual(head, fleet + job_rule)
+        self.assertIn('job=~"ec2_instances|login_node"', q.S)
+
+    def test_only_the_parallelcluster_config_has_it(self):
+        for name in ("prometheus-pcs.yml", "prometheus-res.yml", "scrape-slurm-native.yml",
+                     "scrape-slurm-exporter.yml"):
+            with self.subTest(config=name):
+                text = q.read(os.path.join(q.PROMETHEUS, name))
+                self.assertNotIn(HEAD_NODE_JOB, q.jobs(text))
+                self.assertNotIn("target_label: job\n", q.without_comments(text))
+        # On AWS PCS the login node's node_exporter has a static job.
+        self.assertIn("login_node", q.jobs(q.read(os.path.join(q.PROMETHEUS, "prometheus-pcs.yml"))))
 
 
 class ReservedNamesTest(unittest.TestCase):
@@ -413,23 +518,23 @@ class ReservedNamesTest(unittest.TestCase):
         names = names_read()
         dropped = sorted(n for n in names if reserved(n)) + [
             "up", "aws_parallelcluster_monitoring_install_failed", "node_textfile_mtime_seconds"]
-        for config in q.CONFIGS:
-            text = q.read(os.path.join(q.PROMETHEUS, config))
-            rules = relabel_rules(q.jobs(text)["pushgateway"])
-            with self.subTest(config=config):
-                # The first rule is the one that test_queries.py checks.
-                self.assertEqual(q.drop_rule_problems(config, text), [])
-                self.assertEqual(rules, [
-                    {"source_labels": ["__name__"], "regex": q.DROP_REGEX, "action": "drop"},
-                    {"source_labels": ["__name__"], "regex": PUSH_DROP_REGEX, "action": "drop"}])
-                # honor_labels lets a push copy any target's labels.
-                for labels in ({"job": "userjob"},
-                               {"job": "ec2_instances", "instance_name": "HeadNode", "instance": "10.0.0.10:9100"},
-                               {"job": "slurm_openmetrics", "instance": "localhost:6820"}):
-                    self.assertEqual([n for n in dropped if relabel(rules, dict(labels, __name__=n)) is not None],
-                                     [])
-                    for name in ("node_cpu_seconds_total", "DCGM_FI_DEV_GPU_UTIL", "my_metric"):
-                        self.assertIsNotNone(relabel(rules, dict(labels, __name__=name)), name)
+        # The job as the installer puts it into both configurations when
+        # the Pushgateway is on.
+        text = q.pushgateway_fragment()
+        rules = relabel_rules(q.jobs(text)["pushgateway"])
+        # The first rule is the one that test_queries.py checks.
+        self.assertEqual(q.drop_rule_problems(q.PUSHGATEWAY_FRAGMENT, text), [])
+        self.assertEqual(rules, [
+            {"source_labels": ["__name__"], "regex": q.DROP_REGEX, "action": "drop"},
+            {"source_labels": ["__name__"], "regex": PUSH_DROP_REGEX, "action": "drop"}])
+        # honor_labels lets a push copy any target's labels.
+        for labels in ({"job": "userjob"},
+                       {"job": "ec2_instances", "instance_name": "HeadNode", "instance": "10.0.0.10:9100"},
+                       {"job": "slurm_openmetrics", "instance": "localhost:6820"}):
+            with self.subTest(labels=labels):
+                self.assertEqual([n for n in dropped if relabel(rules, dict(labels, __name__=n)) is not None], [])
+                for name in ("node_cpu_seconds_total", "DCGM_FI_DEV_GPU_UTIL", "my_metric"):
+                    self.assertIsNotNone(relabel(rules, dict(labels, __name__=name)), name)
 
 
 class SameNodeTargetsTest(unittest.TestCase):
@@ -442,7 +547,8 @@ class SameNodeTargetsTest(unittest.TestCase):
                 self.assertEqual(problems, [])
                 self.assertEqual(same_node, expected)
                 total += same_node
-        self.assertEqual(total, 14)
+        # The Pushgateway's target is in one file, for both configurations.
+        self.assertEqual(total, 13)
 
     def test_no_other_file_has_static_targets(self):
         found = sorted(os.path.basename(path) for path in glob.glob(os.path.join(q.PROMETHEUS, "*.yml"))
@@ -474,19 +580,46 @@ class RuleSourceTest(unittest.TestCase):
     def test_every_selector_names_its_source(self):
         problems, counts = rule_source_problems(q.rule_expressions(self.text))
         self.assertEqual(problems, [])
-        self.assertEqual(counts["native"], 57)
+        self.assertEqual((counts["native"], counts["exporter"], counts["up"]), NATIVE_EXPORTER_UP)
         self.assertGreater(counts["snapshot"], 0)
         self.assertGreater(counts["rule output"], 0)
 
+    def occurrences(self, text):
+        """Where text occurs in the rule file, outside its comments."""
+        return [m.start() for m in re.finditer(re.escape(text), self.text)
+                if not self.text[:m.start()].rsplit("\n", 1)[-1].lstrip().startswith("#")]
+
     def test_the_scan_catches_each_native_selector_without_a_source(self):
+        # Slurm's native series, and Prometheus's up of the native jobs.
         block = "{%s}" % NATIVE_SOURCE
-        starts = [m.start() for m in re.finditer(re.escape(block), self.text)
-                  if not self.text[:m.start()].rsplit("\n", 1)[-1].lstrip().startswith("#")]
-        self.assertEqual(len(starts), 57)
+        starts = self.occurrences(block)
+        self.assertEqual(len(starts), NATIVE_EXPORTER_UP[0] + NATIVE_EXPORTER_UP[2])
         for start in starts:
             copy = self.text[:start] + self.text[start + len(block):]
             problems, _ = rule_source_problems(q.rule_expressions(copy))
             self.assertEqual(len(problems), 1, start)
+
+    def test_the_scan_catches_each_exporter_selector_without_a_source(self):
+        # Without its job, a selector of the Slurm exporter's series would
+        # read a series of that name from any target.
+        starts = self.occurrences(EXPORTER_SOURCE)
+        self.assertEqual(len(starts), NATIVE_EXPORTER_UP[1])
+        for start in starts:
+            copy = (self.text[:start] + self.text[start + len(EXPORTER_SOURCE):]).replace("{,", "{")
+            problems, counts = rule_source_problems(q.rule_expressions(copy))
+            self.assertEqual(len(problems), 1, start)
+            self.assertEqual(counts["exporter"], NATIVE_EXPORTER_UP[1] - 1, start)
+
+    def test_the_scan_catches_up_of_another_job(self):
+        # Every target has an up series: the rules read only that of the
+        # jobs that scrape slurmctld.
+        selector = "up{%s}" % NATIVE_SOURCE
+        self.assertEqual(len(self.occurrences(selector)), NATIVE_EXPORTER_UP[2])
+        for other in ("up", 'up{job="ec2_instances"}', 'up{job=~".+"}', 'up{instance_name="HeadNode"}'):
+            with self.subTest(selector=other):
+                copy = self.text.replace(selector, other)
+                problems, _ = rule_source_problems(q.rule_expressions(copy))
+                self.assertEqual(len(problems), NATIVE_EXPORTER_UP[2])
 
     def test_install_failed_alert_reads_only_a_compute_nodes_node_exporter(self):
         text = q.read(HEALTH)

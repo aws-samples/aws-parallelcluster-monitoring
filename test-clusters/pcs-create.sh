@@ -6,10 +6,12 @@
 # node. It creates:
 #   - a security group for the cluster and its nodes;
 #   - IAM roles and instance profiles for the login node and the compute
-#     nodes, with the permissions the README lists. For SSM access, the
-#     login node gets AmazonSSMManagedInstanceCore and the compute nodes
-#     the policy of iam/monitoring-compute-node-policy.json, which this
-#     script creates as ${PREFIX}-compute-nodes if it doesn't exist;
+#     nodes. The login node's role gets one policy, ${PREFIX}-pcs-login:
+#     what iam/render-policy.sh --platform pcs prints for the cluster, SSM
+#     access included. The compute nodes' role gets the right to register
+#     with AWS PCS and, for SSM access, the policy of
+#     iam/monitoring-compute-node-policy.json, which this script creates as
+#     ${PREFIX}-compute-nodes if it doesn't exist;
 #   - three launch templates and three node groups of one node each: login
 #     (t3.medium, in no queue), cpu (t3.medium) and gpu (g4dn.xlarge);
 #   - the queues cpu and gpu.
@@ -56,7 +58,6 @@ if [[ -z "${GPU_AMI_ID}" ]]; then
 fi
 echo "AMIs: ${AMI_ID} (login and CPU nodes), ${GPU_AMI_ID} (GPU node)"
 VPC_ID="$(aws ec2 describe-subnets --subnet-ids "${SUBNET_ID}" --query 'Subnets[0].VpcId' --output text)"
-ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
 mkdir -p "${STATE}"
 
 # ─── Security group ──────────────────────────────────────────────────────
@@ -81,14 +82,19 @@ save PCS_SG "${PCS_SG}"
 # PCS requires the path /aws-pcs/ (or a name starting with AWSPCS).
 TRUST='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
 REGISTER='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"pcs:RegisterComputeNodeGroupInstance","Resource":"*"}]}'
-make_role() { # make_role NAME POLICY-ARN: a role and an instance profile of that name, with that policy for SSM access
+# make_role NAME [POLICY-ARN]: a role and an instance profile of that name.
+# With POLICY-ARN, the role gets that policy, for SSM access, and the right
+# to register with AWS PCS. Without it, the role gets no permission here.
+make_role() {
     if ! aws iam get-role --role-name "$1" >/dev/null 2>&1; then
         aws iam create-role --path /aws-pcs/ --role-name "$1" --assume-role-policy-document "${TRUST}" \
             --tags "$(tag_list pcs)" >/dev/null
     fi
-    # SSM Session Manager, for connect.sh.
-    aws iam attach-role-policy --role-name "$1" --policy-arn "$2"
-    aws iam put-role-policy --role-name "$1" --policy-name pcs-register --policy-document "${REGISTER}"
+    if [[ -n "${2:-}" ]]; then
+        # SSM Session Manager, for connect.sh.
+        aws iam attach-role-policy --role-name "$1" --policy-arn "$2"
+        aws iam put-role-policy --role-name "$1" --policy-name pcs-register --policy-document "${REGISTER}"
+    fi
     if ! aws iam get-instance-profile --instance-profile-name "$1" >/dev/null 2>&1; then
         aws iam create-instance-profile --path /aws-pcs/ --instance-profile-name "$1" --tags "$(tag_list pcs)" >/dev/null
         aws iam add-role-to-instance-profile --instance-profile-name "$1" --role-name "$1"
@@ -96,7 +102,9 @@ make_role() { # make_role NAME POLICY-ARN: a role and an instance profile of tha
 }
 ROLE_LOGIN="${PCS_CLUSTER}-login"
 ROLE_COMPUTE="${PCS_CLUSTER}-compute"
-make_role "${ROLE_LOGIN}" arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+# The login node's role gets its one policy below, once the cluster has an
+# ID: the policy names the cluster.
+make_role "${ROLE_LOGIN}"
 save PCS_ROLE_LOGIN "${ROLE_LOGIN}"
 # A job can use its compute node's role, and AmazonSSMManagedInstanceCore
 # would let it read the Grafana admin password and the Cognito settings. The
@@ -135,16 +143,20 @@ if [[ "${status}" != ACTIVE ]]; then
 fi
 echo "Cluster ${CLUSTER_ID} is ACTIVE"
 
-# The login node's permissions from the README's AWS PCS quickstart, step 3.
-LOGIN_POLICY="$(jq -n -c --arg ssm "arn:aws:ssm:${REGION}:${ACCOUNT_ID}:parameter/pcs/${CLUSTER_ID}/grafana/*" \
-    --arg via "ssm.${REGION}.amazonaws.com" '{Version: "2012-10-17", Statement: [
-        {Effect: "Allow", Action: ["pcs:GetCluster", "pcs:ListComputeNodeGroups"], Resource: "*"},
-        {Effect: "Allow", Action: ["ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeSpotPriceHistory"], Resource: "*"},
-        {Effect: "Allow", Action: ["ssm:GetParameter", "ssm:PutParameter", "ssm:AddTagsToResource"], Resource: $ssm},
-        {Effect: "Allow", Action: "kms:Decrypt", Resource: "*", Condition: {StringEquals: {"kms:ViaService": $via}}},
-        {Effect: "Allow", Action: "pricing:GetProducts", Resource: "*"},
-        {Effect: "Allow", Action: ["cloudwatch:ListMetrics", "cloudwatch:GetMetricStatistics"], Resource: "*"}]}')"
-aws iam put-role-policy --role-name "${ROLE_LOGIN}" --policy-name monitoring --policy-document "${LOGIN_POLICY}"
+# The login node's policy from the README's AWS PCS quickstart, step 3: what
+# iam/render-policy.sh --platform pcs prints for this cluster. It is all the
+# role gets. Every account on a login node can use the node's role, and
+# AmazonSSMManagedInstanceCore would let each of them read every parameter
+# of the account (iam/README.md, "AWS PCS login nodes").
+LOGIN_POLICY_ARN="$(login_policy_arn "${CLUSTER_ID}")"
+aws iam attach-role-policy --role-name "${ROLE_LOGIN}" --policy-arn "${LOGIN_POLICY_ARN}"
+# A login role that an earlier release's script created has the managed
+# policy and two inline policies, which the rendered policy replaces.
+aws iam detach-role-policy --role-name "${ROLE_LOGIN}" \
+    --policy-arn arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore 2>/dev/null || true
+for inline in monitoring pcs-register; do
+    aws iam delete-role-policy --role-name "${ROLE_LOGIN}" --policy-name "${inline}" 2>/dev/null || true
+done
 
 # ─── Launch templates ────────────────────────────────────────────────────
 # PCS needs MIME multipart user data. Every node mounts /home and runs the

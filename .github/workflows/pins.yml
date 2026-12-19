@@ -1,0 +1,58 @@
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# The pinned versions that Dependabot can't read: the container images of
+# compose/*.yml, and the versions in installer/common.sh and in ci.yml.
+# .github/ci/check-pins.py compares them with their registries and with
+# their upstream projects. It needs no AWS account, no secret and no token.
+#
+#   images    Every image still resolves to its pinned digest, for
+#             linux/amd64 and linux/arm64. Weekly, on demand, and on every
+#             pull request that changes a pin, a workflow or the check.
+#   upstream  Every pin against the newest stable version upstream. Weekly
+#             and on demand only: a new upstream release must not fail a
+#             pull request that has nothing to do with it.
+#
+# A weekly run that fails shows a pin that is behind its upstream, or an
+# image that its registry no longer serves as pinned. .github/dependabot.yml
+# watches the pins that Dependabot can read. tests/README.md says how to run
+# the check locally.
+name: Pinned versions
+
+on:
+  schedule:
+    - cron: '53 4 * * 1'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'compose/**'
+      - 'installer/common.sh'
+      - '.github/workflows/*.yml'
+      - '.github/ci/check-pins.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pins-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  pins:
+    name: Pinned versions against upstream
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The pinned images, in their registries
+        run: python3 .github/ci/check-pins.py images
+      - name: The pins against the newest upstream versions
+        if: github.event_name != 'pull_request'
+        run: python3 .github/ci/check-pins.py upstream

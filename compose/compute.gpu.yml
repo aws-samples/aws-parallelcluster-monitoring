@@ -4,6 +4,9 @@
 #
 # Compute node monitoring stack for NVIDIA GPU instances.
 # Requires nvidia-container-toolkit (installed by installer/install.sh).
+# The images are pinned by exact version and by digest, and each
+# container's log is rotated (at most three files of 10 MB), as in
+# compose/head.yml.
 #
 services:
   prometheus-node-exporter:
@@ -11,10 +14,15 @@ services:
     network_mode: host
     pid: host
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
     volumes:
       - '/:/host:ro,rslave'
       - '/var/lib/prometheus/node-exporter:/textfile:ro'
-    image: quay.io/prometheus/node-exporter:v1.13.1
+    image: quay.io/prometheus/node-exporter:v1.13.1@sha256:011e2d12c5bff759b90804bda642664775d7b4b127bf5148539bb82d3f590bb7
     command:
       - '--path.rootfs=/host'
       - '--collector.infiniband'
@@ -29,6 +37,11 @@ services:
     network_mode: host
     pid: host
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
     # Pin the NVIDIA runtime explicitly. installer/install.sh registers the
     # runtime via 'nvidia-ctk runtime configure' but does NOT make it the
     # default, and on this stack (Docker 25 / Compose v5 / AL2023) the
@@ -41,22 +54,35 @@ services:
     # See #55.
     runtime: nvidia
     # Image is overridable via DCGM_EXPORTER_IMAGE. The default is
-    # dcgm-exporter 4.9.0, which ships DCGM 4.7.0 and covers B300 (#50).
+    # dcgm-exporter 4.10.0, which ships DCGM 4.8.0 and covers B300 (#50).
     # NVCR publishes it as a Docker manifest list with no attestation
     # manifests, so Docker 29.x can pull it (#47). It is pinned by digest, so
     # a re-pushed tag can't change it. dcgm/counters.csv uses the DCGM 4.7
-    # field names, so an override must be dcgm-exporter 4.9.0 or later.
-    image: ${DCGM_EXPORTER_IMAGE:-nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0@sha256:2490e1dfb5baaee6765ef2841813af7d978bb459a566c22c326a8fc27c64eea9}
+    # field names, which DCGM 4.8 accepts too, so an override must be
+    # dcgm-exporter 4.9.0 or later.
+    image: ${DCGM_EXPORTER_IMAGE:-nvcr.io/nvidia/k8s/dcgm-exporter:4.8.0-4.10.0@sha256:6cb85cec88759cd5c71565db2dc9b77588ab3a43981bdc87ac5258589bdee1ed}
     # Custom counters file enables XID errors, throttle reasons,
     # ECC counters, retired pages, full NVLink error set, and the
     # DCP profiling metrics (SM_ACTIVE / SM_OCCUPANCY / TENSOR / FP64 /
     # FP32 / FP16 / DRAM_ACTIVE) used by gpu-health.json and the
     # Compute Pipeline row on gpu.json.
+    # The container mounts the dcgm directory, not counters.csv alone: a
+    # mount of the file would keep the file that the container started
+    # with after the installer replaces it. The directory has a path of
+    # its own in the container, because a mount on /etc/dcgm-exporter
+    # would hide the files that the image keeps there. When a release
+    # changes this command or this mount, Compose recreates nvidia-dcgm at
+    # the installer's next run on the node, and dcgm-exporter then reads
+    # the new counters file. dcgm-exporter reads the file only when it
+    # starts. A release that changes counters.csv alone takes effect at
+    # the installer's next run only because the installer restarts Docker
+    # on a GPU node at every run (installer/install.sh): without that
+    # restart, such a release must restart this container.
     command:
       - "-f"
-      - "/etc/dcgm-exporter/counters.csv"
+      - "/etc/aws-parallelcluster-monitoring/dcgm/counters.csv"
     volumes:
-      - "__MONITORING_HOME__/dcgm/counters.csv:/etc/dcgm-exporter/counters.csv:ro"
+      - "__MONITORING_HOME__/dcgm:/etc/aws-parallelcluster-monitoring/dcgm:ro"
     deploy:
       resources:
         reservations:

@@ -111,9 +111,14 @@ case "${PLATFORM_NODE_TYPE}" in
         # Extract context from chef dna.json and CloudFormation.
 
         chown "${PLATFORM_USER}:${PLATFORM_USER}" -R "${MONITORING_HOME}"
+        # But not nginx's TLS key and certificate, which are root's and
+        # stay across runs (install_nginx_tls): give them back at once.
+        if [[ -d "${MONITORING_HOME}/nginx/ssl" ]]; then
+            chown -R root:root "${MONITORING_HOME}/nginx/ssl"
+        fi
         chmod +x "${MONITORING_HOME}/custom-metrics/"*
 
-        cp -rp "${MONITORING_HOME}/custom-metrics/"* /usr/local/bin/
+        cp -Rp "${MONITORING_HOME}/custom-metrics/"* /usr/local/bin/
 
         # The cost collector runs from a systemd timer (install_cost_collector,
         # below). Remove the cron entry and script of older releases. This must
@@ -130,6 +135,10 @@ case "${PLATFORM_NODE_TYPE}" in
         # before prometheus.yml changes, so an invalid value stops the install
         # with the file as the last good run left it.
         prometheus_retention="$(prometheus_retention_size)"
+        # Whether the Pushgateway runs (pushgateway_choice): off unless
+        # --pushgateway=on, or an earlier run, turned it on. Read here for
+        # the same reason.
+        pushgateway="$(pushgateway_choice)"
         # Pick the right Prometheus config for the platform.
         if [[ "${PLATFORM}" == "pcs" ]]; then
             cp "${MONITORING_HOME}/prometheus/prometheus-pcs.yml" \
@@ -157,6 +166,12 @@ case "${PLATFORM_NODE_TYPE}" in
                 SLURM_METRICS_SOURCE=exporter
             }
         fi
+        # The Pushgateway's scrape job and nginx route, and the Compose
+        # profile of its container: all three with the Pushgateway on, none
+        # of them otherwise (set_pushgateway). On AWS PCS the file is a new
+        # copy of the template; on ParallelCluster an in-place re-run finds
+        # the block as the last run left it.
+        set_pushgateway "${pushgateway}"
         # Amazon RES (Research and Engineering Studio) VDI discovery — opt-in.
         # With a RES environment name, add the res_instances scrape job, so
         # RES desktops populate the RES Node List / Details dashboards. The
@@ -219,45 +234,12 @@ case "${PLATFORM_NODE_TYPE}" in
             configure_logs_dashboard "${logs_dash}" /etc/chef/dna.json
         fi
 
-        # Self-signed TLS cert for nginx.
-        # Includes multiple SANs so the cert is valid for:
-        #   - localhost (SSM port-forward)
-        #   - private IP (direct VPC access)
-        #   - private hostname (Slurm node name)
-        # Validity: 10 years. Users who want a trusted cert should put an
-        # ALB with ACM in front — see docs/public-access.md.
-        nginx_dir="${MONITORING_HOME}/nginx"
-        nginx_ssl_dir="${nginx_dir}/ssl"
-        mkdir -p "${nginx_ssl_dir}"
-
-        private_ip=$(hostname -I 2>/dev/null | awk '{print $1}') || private_ip=""
-        private_hostname=$(hostname -f 2>/dev/null) || private_hostname=""
-
-        {
-            echo ""
-            echo "DNS.1=localhost"
-            [[ -n "${private_hostname}" ]] && echo "DNS.2=${private_hostname}"
-            echo "IP.1=127.0.0.1"
-            [[ -n "${private_ip}" ]] && echo "IP.2=${private_ip}"
-        } >> "${nginx_dir}/openssl.cnf"
-
-        log "TLS cert SANs: localhost, ${private_hostname:-n/a}, 127.0.0.1, ${private_ip:-n/a}"
-        # The key is created with mode 0600 on every OpenSSL. OpenSSL 1.0.2
-        # (Amazon Linux 2) creates it with the process umask, so 0644 under
-        # the usual 022, and writing over an existing key keeps that file's
-        # mode. So the old key is removed, and the new one is created under
-        # umask 077, in a subshell that leaves this script's umask alone.
-        # The certificate keeps its mode, 0644.
-        rm -f "${nginx_ssl_dir}/nginx.key"
-        (
-            umask 077
-            openssl req -new -x509 -nodes -newkey rsa:4096 -days 3650 \
-                -keyout "${nginx_ssl_dir}/nginx.key" \
-                -out "${nginx_ssl_dir}/nginx.crt" \
-                -config "${nginx_dir}/openssl.cnf" >/dev/null 2>&1
-        )
-        chmod 0644 "${nginx_ssl_dir}/nginx.crt"
-        chown -R "${PLATFORM_USER}:${PLATFORM_USER}" "${nginx_ssl_dir}"
+        # Self-signed TLS key and certificate for nginx, for localhost (SSM
+        # port forwarding), the node's host name and its private address.
+        # The pair of an earlier run is kept while the node's names and
+        # addresses are the same, and both files belong to root
+        # (install_nginx_tls in common.sh).
+        install_nginx_tls "${MONITORING_HOME}/nginx"
 
         # -------------------------------------------------------------
         # Grafana admin password: generate random, write to SSM SecureString,
@@ -270,16 +252,24 @@ case "${PLATFORM_NODE_TYPE}" in
             log "Reusing existing Grafana password in ${GRAFANA_SSM_PARAM}"
         else
             log "Generating new Grafana admin password, storing in ${GRAFANA_SSM_PARAM}"
-            # Keep the password out of the trace (see xtrace_suspend).
+            # Keep the password out of the trace (see xtrace_suspend), and
+            # off every command line: each local account can read the
+            # arguments of a running process. The AWS CLI reads the value
+            # from a file that only root can read (mktemp creates it with
+            # mode 0600), on tmpfs, which is removed right after, also when
+            # the call fails. No variable holds the password.
             { xtrace_suspend; } 2>/dev/null
-            GRAFANA_PASSWORD=$(openssl rand -hex 16)
+            password_file="$(mktemp -p /run grafana-admin-password.XXXXXX)"
+            trap 'rm -f "${password_file}"' EXIT
+            openssl rand -hex 16 | tr -d '\n' > "${password_file}"
             aws ssm put-parameter --region "${PLATFORM_REGION}" \
                 --name "${GRAFANA_SSM_PARAM}" \
                 --type SecureString \
-                --value "${GRAFANA_PASSWORD}" \
+                --value "file://${password_file}" \
                 --tags "Key=${PLATFORM}:cluster-name,Value=${PLATFORM_CLUSTER_NAME}" \
                 --no-overwrite >/dev/null
-            unset GRAFANA_PASSWORD
+            rm -f "${password_file}"
+            trap - EXIT
             { xtrace_restore; } 2>/dev/null
         fi
 
@@ -347,6 +337,10 @@ case "${PLATFORM_NODE_TYPE}" in
         cd "${MONITORING_HOME}"
         release_web_ports_from_apache2
         release_prometheus_port_from_cockpit
+        # The images that the stack's containers run now, before Compose
+        # replaces them: what this release no longer runs is removed at the
+        # end (remove_replaced_images).
+        old_images="$(stack_images monitoring-head)"
         # nginx first. On an upgrade from a release whose Grafana listens on
         # 127.0.0.1:3000, the new nginx proxies /grafana/ to the socket before
         # Compose stops that Grafana, so nothing forwards to port 3000 once it
@@ -388,11 +382,23 @@ case "${PLATFORM_NODE_TYPE}" in
 
         # Cluster cost collector (systemd timer, every 60 s). Prometheus
         # reloads its configuration last (SIGHUP, no restart) so that it
-        # loads rules/cost.yml and the Pushgateway drop rule; a failure there
+        # loads rules/cost.yml and this run's scrape jobs; a failure there
         # leaves every collector installed.
-        delete_legacy_cost_push_group
+        if [[ "${pushgateway}" == on ]]; then
+            delete_legacy_cost_push_group
+        fi
         install_cost_collector
         reload_prometheus_load_rules
+        # The Pushgateway is off: remove its container, which Compose leaves
+        # alone. After the reloads of nginx and Prometheus, so that no route
+        # and no scrape job points at its port once it is free.
+        if [[ "${pushgateway}" != on ]]; then
+            remove_pushgateway_container
+        fi
+        # Last: the images that this run replaced, the Pushgateway's among
+        # them when it is off. An upgrade otherwise leaves each old image on
+        # the disk.
+        remove_replaced_images "${MONITORING_HOME}/compose/head.yml" monitoring-head "${old_images}"
         ;;
 
     compute)
@@ -447,7 +453,8 @@ case "${PLATFORM_NODE_TYPE}" in
             # Allow the dcgm-exporter image to be overridden. dcgm/counters.csv
             # uses the DCGM 4.7 field names, so an override must be
             # dcgm-exporter 4.9.0 or later. When this is unset or empty,
-            # compute.gpu.yml uses its default, 4.9.0, which covers B300. See #50.
+            # compute.gpu.yml uses its default, 4.10.0 (DCGM 4.8.0), which
+            # covers B300. See #50.
             export DCGM_EXPORTER_IMAGE="${DCGM_EXPORTER_IMAGE:-}"
             compose_up_compute "${MONITORING_HOME}/compose/compute.gpu.yml"
         else

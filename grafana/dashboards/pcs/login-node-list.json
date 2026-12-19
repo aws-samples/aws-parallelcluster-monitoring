@@ -13,7 +13,8 @@
   "panels": [
     {
       "type": "table",
-      "title": "Login Nodes",
+      "title": "Login node that runs the monitoring stack",
+      "description": "The login node on which the monitoring stack runs. Prometheus scrapes no other login node, so the cluster's other login nodes are not listed here and have no dashboard. Click the row for the node's details.",
       "gridPos": {
         "h": 12,
         "w": 24,
@@ -164,7 +165,11 @@
               "instance_id": false,
               "__name__": true,
               "job": true,
-              "instance": true
+              "instance": true,
+              "instance_name": true,
+              "device": true,
+              "fstype": true,
+              "mountpoint": true
             },
             "renameByName": {
               "nodename": "Node Name",

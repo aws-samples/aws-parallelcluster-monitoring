@@ -2,7 +2,9 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 #
-# Compute node monitoring stack (CPU-only).
+# Compute node monitoring stack (CPU-only). The image is pinned by exact
+# version and by digest, and the container's log is rotated (at most three
+# files of 10 MB), as in compose/head.yml.
 #
 services:
   prometheus-node-exporter:
@@ -10,10 +12,15 @@ services:
     network_mode: host
     pid: host
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
     volumes:
       - '/:/host:ro,rslave'
       - '/var/lib/prometheus/node-exporter:/textfile:ro'
-    image: quay.io/prometheus/node-exporter:v1.13.1
+    image: quay.io/prometheus/node-exporter:v1.13.1@sha256:011e2d12c5bff759b90804bda642664775d7b4b127bf5148539bb82d3f590bb7
     command:
       - '--path.rootfs=/host'
       - '--collector.infiniband'

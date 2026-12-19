@@ -69,13 +69,27 @@
   ],
   "panels": [
     {
+      "type": "text",
+      "title": "About these figures",
+      "gridPos": {
+        "h": 4,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "**Every file system of the Region is listed.** The panels show each FSx for Lustre and Amazon EFS file system that has CloudWatch data in this account and Region. The file systems of other clusters are among them, and a deleted file system stays for up to three hours. Each value carries its file system ID.\n\n**The figures are about 11 minutes old.** They come from Amazon CloudWatch through the CloudWatch exporter, which asks for data that is 10 minutes old, when CloudWatch's figures are complete. The size of an EFS file system is older, 10 to 40 minutes: EFS publishes it every 15 to 20 minutes."
+      }
+    },
+    {
       "type": "row",
       "title": "FSx for Lustre",
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 0
+        "y": 4
       },
       "collapsed": false,
       "panels": []
@@ -83,16 +97,18 @@
     {
       "type": "stat",
       "title": "Free Capacity",
+      "description": "Free storage capacity of each FSx for Lustre file system: the free space of its storage targets (OSTs) together. Source: the Sum of CloudWatch's FreeDataStorageCapacity over one minute. CloudWatch's figures reach the dashboard about 11 minutes late.",
       "gridPos": {
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 1
+        "y": 5
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "aws_fsx_free_data_storage_capacity_average",
+          "expr": "sum by (file_system_id) (aws_fsx_free_data_storage_capacity_sum)",
+          "legendFormat": "{{file_system_id}}",
           "instant": true
         }
       ],
@@ -106,12 +122,11 @@
                 "value": null
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
-        "textMode": "value",
+        "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "area",
         "reduceOptions": {
@@ -126,22 +141,24 @@
     {
       "type": "stat",
       "title": "Client Connections",
+      "description": "Active connections between clients and each FSx for Lustre file system. Source: the Sum of CloudWatch's ClientConnections over one minute. CloudWatch's figures reach the dashboard about 11 minutes late.",
       "gridPos": {
         "h": 4,
         "w": 6,
         "x": 6,
-        "y": 1
+        "y": 5
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "aws_fsx_client_connections_sum",
+          "expr": "sum by (file_system_id) (aws_fsx_client_connections_sum)",
+          "legendFormat": "{{file_system_id}}",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -149,12 +166,11 @@
                 "value": null
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
-        "textMode": "value",
+        "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "area",
         "reduceOptions": {
@@ -169,16 +185,18 @@
     {
       "type": "stat",
       "title": "CPU Utilization",
+      "description": "CPU utilization of each FSx for Lustre file system's metadata servers: the busiest server. CloudWatch publishes CPUUtilization for each metadata server (MDS), in percent. The panel lists the file systems that publish it. Source: its Average over one minute. CloudWatch's figures reach the dashboard about 11 minutes late.",
       "gridPos": {
         "h": 4,
         "w": 6,
         "x": 12,
-        "y": 1
+        "y": 5
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "aws_fsx_cpuutilization_average",
+          "expr": "max by (file_system_id) (aws_fsx_cpuutilization_average)",
+          "legendFormat": "{{file_system_id}}",
           "instant": true
         }
       ],
@@ -200,12 +218,11 @@
                 "value": 90
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
-        "textMode": "value",
+        "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "area",
         "reduceOptions": {
@@ -220,16 +237,18 @@
     {
       "type": "stat",
       "title": "Disk IOPS Util %",
+      "description": "Disk IOPS of each FSx for Lustre file system's storage targets, as a percentage of the target's IOPS limit: the busiest target. CloudWatch publishes DiskIopsUtilization for each storage target. The FSx for Lustre documentation says that Scratch and Persistent HDD file systems don't publish it. The panel lists the file systems that do. Source: its Average over one minute. CloudWatch's figures reach the dashboard about 11 minutes late.",
       "gridPos": {
         "h": 4,
         "w": 6,
         "x": 18,
-        "y": 1
+        "y": 5
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "aws_fsx_disk_iops_utilization_average * 100",
+          "expr": "max by (file_system_id) (aws_fsx_disk_iops_utilization_average)",
+          "legendFormat": "{{file_system_id}}",
           "instant": true
         }
       ],
@@ -251,12 +270,11 @@
                 "value": 90
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
-        "textMode": "value",
+        "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "area",
         "reduceOptions": {
@@ -271,21 +289,22 @@
     {
       "type": "timeseries",
       "title": "FSx Throughput (bytes/sec)",
+      "description": "Bytes that clients read from and wrote to each FSx for Lustre file system, per second. Source: the Sums of CloudWatch's DataReadBytes and DataWriteBytes over one minute, divided by 60. CloudWatch's figures reach the dashboard about 11 minutes late.",
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 5
+        "y": 9
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(aws_fsx_data_read_bytes_sum[5m])",
+          "expr": "sum by (file_system_id) (aws_fsx_data_read_bytes_sum) / 60",
           "legendFormat": "Read {{file_system_id}}"
         },
         {
           "refId": "B",
-          "expr": "rate(aws_fsx_data_write_bytes_sum[5m])",
+          "expr": "sum by (file_system_id) (aws_fsx_data_write_bytes_sum) / 60",
           "legendFormat": "Write {{file_system_id}}"
         }
       ],
@@ -308,26 +327,27 @@
     {
       "type": "timeseries",
       "title": "FSx IOPS",
+      "description": "Read, write and metadata operations on each FSx for Lustre file system, per second. Source: the Sums of CloudWatch's DataReadOperations, DataWriteOperations and MetadataOperations over one minute, divided by 60. CloudWatch's figures reach the dashboard about 11 minutes late.",
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 5
+        "y": 9
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(aws_fsx_data_read_operations_sum[5m])",
+          "expr": "sum by (file_system_id) (aws_fsx_data_read_operations_sum) / 60",
           "legendFormat": "Read ops {{file_system_id}}"
         },
         {
           "refId": "B",
-          "expr": "rate(aws_fsx_data_write_operations_sum[5m])",
+          "expr": "sum by (file_system_id) (aws_fsx_data_write_operations_sum) / 60",
           "legendFormat": "Write ops {{file_system_id}}"
         },
         {
           "refId": "C",
-          "expr": "rate(aws_fsx_metadata_operations_sum[5m])",
+          "expr": "sum by (file_system_id) (aws_fsx_metadata_operations_sum) / 60",
           "legendFormat": "Metadata ops {{file_system_id}}"
         }
       ],
@@ -336,7 +356,7 @@
           "custom": {
             "fillOpacity": 10
           },
-          "unit": "ops"
+          "unit": "iops"
         }
       },
       "options": {
@@ -350,17 +370,17 @@
     {
       "type": "timeseries",
       "title": "FSx Disk Throughput Utilization %",
-      "description": "Only published by FSx for Lustre Persistent-2 (and some Persistent-1 SSD) deployments under load. Scratch and HDD file systems do not emit FileServerDiskThroughputUtilization, so this panel stays empty for them.",
+      "description": "Disk throughput between each FSx for Lustre file system's object storage servers and their storage targets, as a percentage of the server's limit: the busiest server. CloudWatch publishes FileServerDiskThroughputUtilization for each object storage server (OSS). The panel lists the file systems that publish it. Source: its Average over one minute. CloudWatch's figures reach the dashboard about 11 minutes late.",
       "gridPos": {
         "h": 7,
         "w": 12,
         "x": 0,
-        "y": 13
+        "y": 17
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "aws_fsx_file_server_disk_throughput_utilization_average * 100",
+          "expr": "max by (file_system_id) (aws_fsx_file_server_disk_throughput_utilization_average)",
           "legendFormat": "{{file_system_id}}"
         }
       ],
@@ -383,17 +403,17 @@
     {
       "type": "timeseries",
       "title": "FSx CPU Utilization %",
-      "description": "Only published by FSx for Lustre Persistent-2 (and some Persistent-1 SSD) deployments under load. Scratch and HDD file systems do not emit CPUUtilization, so this panel stays empty for them.",
+      "description": "CPU utilization of each FSx for Lustre file system's metadata servers: the busiest server. CloudWatch publishes CPUUtilization for each metadata server (MDS), in percent. The panel lists the file systems that publish it. Source: its Average over one minute. CloudWatch's figures reach the dashboard about 11 minutes late.",
       "gridPos": {
         "h": 7,
         "w": 12,
         "x": 12,
-        "y": 13
+        "y": 17
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "aws_fsx_cpuutilization_average",
+          "expr": "max by (file_system_id) (aws_fsx_cpuutilization_average)",
           "legendFormat": "{{file_system_id}}"
         }
       ],
@@ -420,7 +440,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 20
+        "y": 24
       },
       "collapsed": false,
       "panels": []
@@ -428,22 +448,24 @@
     {
       "type": "stat",
       "title": "Client Connections",
+      "description": "Client connections to each EFS file system. Source: the Sum of CloudWatch's ClientConnections over one minute. CloudWatch's figures reach the dashboard about 11 minutes late.",
       "gridPos": {
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 21
+        "y": 25
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "aws_efs_client_connections_sum",
+          "expr": "sum by (file_system_id) (aws_efs_client_connections_sum)",
+          "legendFormat": "{{file_system_id}}",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "none",
           "thresholds": {
             "steps": [
               {
@@ -451,12 +473,11 @@
                 "value": null
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
-        "textMode": "value",
+        "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "area",
         "reduceOptions": {
@@ -471,16 +492,18 @@
     {
       "type": "stat",
       "title": "IO Limit %",
+      "description": "How close each EFS file system is to the I/O limit of the General Purpose performance mode, in percent. Source: the Average of CloudWatch's PercentIOLimit over one minute. CloudWatch's figures reach the dashboard about 11 minutes late.",
       "gridPos": {
         "h": 4,
         "w": 6,
         "x": 6,
-        "y": 21
+        "y": 25
       },
       "targets": [
         {
           "refId": "A",
           "expr": "aws_efs_percent_iolimit_average",
+          "legendFormat": "{{file_system_id}}",
           "instant": true
         }
       ],
@@ -502,12 +525,11 @@
                 "value": 90
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
-        "textMode": "value",
+        "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "area",
         "reduceOptions": {
@@ -522,16 +544,18 @@
     {
       "type": "stat",
       "title": "Permitted Throughput",
+      "description": "The highest throughput that each EFS file system can drive. Source: the Average of CloudWatch's PermittedThroughput over one minute. CloudWatch's figures reach the dashboard about 11 minutes late.",
       "gridPos": {
         "h": 4,
         "w": 6,
         "x": 12,
-        "y": 21
+        "y": 25
       },
       "targets": [
         {
           "refId": "A",
           "expr": "aws_efs_permitted_throughput_average",
+          "legendFormat": "{{file_system_id}}",
           "instant": true
         }
       ],
@@ -545,12 +569,11 @@
                 "value": null
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
-        "textMode": "value",
+        "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "area",
         "reduceOptions": {
@@ -565,16 +588,18 @@
     {
       "type": "stat",
       "title": "Storage (total)",
+      "description": "Size of each EFS file system, its storage classes together. Source: the Average of CloudWatch's StorageBytes for the storage class Total over 5 minutes. EFS publishes StorageBytes every 15 to 20 minutes. The panel shows the newest figure of the last 40 minutes that is at least 10 minutes old, so its figures reach the dashboard 10 to 40 minutes late.",
       "gridPos": {
         "h": 4,
         "w": 6,
         "x": 18,
-        "y": 21
+        "y": 25
       },
       "targets": [
         {
           "refId": "A",
           "expr": "aws_efs_storage_bytes_average{storage_class=\"Total\"}",
+          "legendFormat": "{{file_system_id}}",
           "instant": true
         }
       ],
@@ -588,12 +613,11 @@
                 "value": null
               }
             ]
-          },
-          "noValue": "0"
+          }
         }
       },
       "options": {
-        "textMode": "value",
+        "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "area",
         "reduceOptions": {
@@ -608,26 +632,27 @@
     {
       "type": "timeseries",
       "title": "EFS Throughput (bytes/sec)",
+      "description": "Bytes of the read, write and metadata operations on each EFS file system, per second. Source: the Sums of CloudWatch's DataReadIOBytes, DataWriteIOBytes and MetadataIOBytes over one minute, divided by 60. CloudWatch has these figures only for the minutes with such operations. The panel shows 0 for the other minutes, as long as the file system reports its permitted throughput. CloudWatch's figures reach the dashboard about 11 minutes late.",
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 25
+        "y": 29
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(aws_efs_data_read_iobytes_sum[5m])",
+          "expr": "(sum by (file_system_id) (aws_efs_data_read_iobytes_sum) / 60) or (sum by (file_system_id) (aws_efs_permitted_throughput_average) * 0)",
           "legendFormat": "Read {{file_system_id}}"
         },
         {
           "refId": "B",
-          "expr": "rate(aws_efs_data_write_iobytes_sum[5m])",
+          "expr": "(sum by (file_system_id) (aws_efs_data_write_iobytes_sum) / 60) or (sum by (file_system_id) (aws_efs_permitted_throughput_average) * 0)",
           "legendFormat": "Write {{file_system_id}}"
         },
         {
           "refId": "C",
-          "expr": "rate(aws_efs_metadata_iobytes_sum[5m])",
+          "expr": "(sum by (file_system_id) (aws_efs_metadata_iobytes_sum) / 60) or (sum by (file_system_id) (aws_efs_permitted_throughput_average) * 0)",
           "legendFormat": "Metadata {{file_system_id}}"
         }
       ],
@@ -650,11 +675,12 @@
     {
       "type": "timeseries",
       "title": "EFS IO Limit %",
+      "description": "How close each EFS file system is to the I/O limit of the General Purpose performance mode, in percent. Source: the Average of CloudWatch's PercentIOLimit over one minute. CloudWatch's figures reach the dashboard about 11 minutes late.",
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 25
+        "y": 29
       },
       "targets": [
         {
@@ -682,11 +708,12 @@
     {
       "type": "timeseries",
       "title": "EFS Permitted Throughput",
+      "description": "The highest throughput that each EFS file system can drive. Source: the Average of CloudWatch's PermittedThroughput over one minute. CloudWatch's figures reach the dashboard about 11 minutes late.",
       "gridPos": {
         "h": 7,
         "w": 12,
         "x": 0,
-        "y": 33
+        "y": 37
       },
       "targets": [
         {
@@ -714,11 +741,12 @@
     {
       "type": "timeseries",
       "title": "EFS Storage Bytes",
+      "description": "Size of each EFS file system: all storage classes together (Total), and the classes Standard and Infrequent Access (IA). Source: the Average of CloudWatch's StorageBytes over 5 minutes. EFS publishes StorageBytes every 15 to 20 minutes. The panel shows the newest figure of the last 40 minutes that is at least 10 minutes old, so its figures reach the dashboard 10 to 40 minutes late.",
       "gridPos": {
         "h": 7,
         "w": 12,
         "x": 12,
-        "y": 33
+        "y": 37
       },
       "targets": [
         {

@@ -1,11 +1,1799 @@
 # Changelog
 
-## Unreleased
+## vNEXT — YYYY-MM-DD
 
-Tests and CI only. No file that a node runs changes, so clusters need no
-action.
+Bug fixes for the dashboards: figures that were wrong or empty now show the
+right numbers, with their units. The Storage dashboard showed a steady read
+of 105 MB/s as 26 to 79 MB/s, five times the EFS client connections, and
+four utilization panels without data. Cluster Summary counted a node's CPUs
+once for each of the node's partitions, showed an empty cluster when its
+Slurm source was down, and read 0 jobs on ParallelCluster head nodes with
+the Slurm exporter. Compute Node List added a row for every further job of
+a node. GPU Health counted XID errors of any age as errors of the last hour,
+and GPU Node Details opened on a terminated instance after a node was
+replaced. Compute Node Details, RES Node Details, HeadNode Details and GPU
+Node Details are rebuilt: every panel has a unit, where 67 panels showed raw
+numbers. A `Name` tag in a ParallelCluster cluster's `Tags` no longer hides
+the head node from Cluster Costs and from the rules. The stack's requests to
+Amazon CloudWatch change: the Cluster Logs dashboard no longer refreshes on
+its own, and the Storage dashboard's exporter lists the metrics every 11
+minutes instead of every minute. The exporter now also asks for the
+utilization of each file server and storage target of an FSx for Lustre file
+system, so it sends fewer requests than v3.4.4 where these file systems are
+small, and more where they are large: see the Upgrade notes. Upgrade every
+ParallelCluster head node and AWS PCS login node. GPU compute nodes count
+XID errors once they run this release: replace them, or upgrade them too.
+The upgrade restarts Docker on a GPU compute node, so drain the node first.
+Other compute nodes need nothing. The release before this one, the security
+follow-up of v3.4.4, has the dashboards, the Slurm rules and the exporter's
+configuration of v3.4.4: what these notes say of v3.4.4 holds for that
+release too, unless they say otherwise.
+
+### Fixed
+
+- **Upgrade.** Run this release's installer on each ParallelCluster head
+  node and AWS PCS login node, and on each GPU compute node that should
+  count XID errors without being replaced:
+
+  ```bash
+  tmp="$(mktemp)" &&
+      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+      sudo bash "${tmp}" vNEXT
+  ```
+
+  On a head or login node that runs the release before this one, it
+  recreates the cloudwatch-exporter container and no other. Grafana loads
+  the new dashboards under their old addresses, Prometheus reloads its
+  configuration and its rules, and the Slurm snapshot writes its new series
+  at its next run, within a minute. From v3.4.4 or earlier, the Upgrade
+  notes of the releases in between apply too. `latest` resolves to vNEXT
+  once it is released.
+
+  On a GPU compute node, the installer restarts Docker, as at every run
+  there, and Compose then recreates the nvidia-dcgm container and no other.
+  The restart of Docker stops every container on the node. node-exporter
+  and nvidia-dcgm start again by themselves. A container that a job started
+  with `docker run` stops, and doesn't start again. So drain the node before
+  the upgrade, or run it while no job uses Docker on the node, or replace
+  the node instead.
+- **Verify**, after the upgrade, on the head or login node:
+
+  ```bash
+  sudo docker inspect -f '{{range .Mounts}}{{if eq .Destination "/config"}}{{.Source}} {{.RW}}{{end}}{{end}}' cloudwatch-exporter
+  curl -s 'http://127.0.0.1:9090/api/v1/query?query=cluster:slurm_cpus:sum' | grep -o '"state":"[a-z]*"' | sort
+  curl -s 'http://127.0.0.1:9090/api/v1/query?query=cluster:slurm_source:up' | grep -o '"value":\[[^]]*\]'
+  curl -s http://127.0.0.1:9100/metrics | grep -c '^slurm_snapshot_cpus{'
+  ```
+
+  1. The first command prints
+     `/opt/aws-parallelcluster-monitoring/cloudwatch-exporter false`: the
+     exporter reads its configuration from that directory, mounted
+     read-only. v3.4.4 prints an empty line.
+  2. The second prints `"state":"allocated"` and `"state":"idle"`, the two
+     series of the rule behind CPUs Allocated and CPUs Idle. v3.4.4 prints
+     nothing.
+  3. The third prints `"value":[<time>,"1"]`: a Slurm source supplies data.
+     It prints nothing while none does, and on v3.4.4.
+  4. The fourth prints `4` on AWS PCS and on ParallelCluster with native
+     Slurm metrics: the Slurm snapshot's four series of the cluster's CPUs.
+     It prints `0` on a head node with the Slurm exporter, where the
+     exporter supplies these figures, and on v3.4.4.
+
+  On a GPU compute node, after the upgrade there:
+
+  ```bash
+  sudo docker inspect -f '{{join .Config.Cmd " "}}' nvidia-dcgm
+  ```
+
+  It prints `-f /etc/aws-parallelcluster-monitoring/dcgm/counters.csv`.
+  v3.4.4 prints `-f /etc/dcgm-exporter/counters.csv`.
+- **The Storage dashboard showed wrong throughput, IOPS, connection and
+  capacity figures, and four of its panels never had data.**
+  - **What was wrong.**
+    - FSx Throughput, FSx IOPS and EFS Throughput applied `rate()` to
+      CloudWatch's sums of a minute, which are not counters. With a steady
+      read of 104.9 MB/s from an FSx for Lustre file system, the panel
+      showed 26 to 79 MB/s. A steady read of 21 MB/s from an EFS file system
+      showed as 0.
+    - EFS Client Connections showed five times the count: 10 for 2 clients.
+    - CPU Utilization, Disk IOPS Util %, FSx Disk Throughput Utilization %
+      and FSx CPU Utilization % had no data. The exporter asked for these
+      metrics by file system, and CloudWatch publishes them by file server
+      and by storage target.
+    - Free Capacity showed the free space of one storage target: half of
+      the free space of a file system with two.
+    - Storage (total) and EFS Storage Bytes lost an EFS file system
+      between two datapoints of its size. EFS publishes the size every 15
+      to 20 minutes, and the exporter asked for the last 10 minutes: a file
+      system was missing from both panels for 3 to 4 of every 15 minutes,
+      or for 8 to 9 of every 20.
+    - A stat without data read 0, and a stat with several file systems
+      didn't say which value belonged to which.
+  - **Affected releases.** v2.6 to v3.4.4, on ParallelCluster and AWS PCS,
+    wherever the Region has an FSx for Lustre or EFS file system.
+  - **The fix.**
+    - The throughput and IOPS panels show CloudWatch's sum of a minute
+      divided by 60. The exporter asks for one minute of data, so it no
+      longer repeats a datapoint for 10 minutes: EFS has byte figures only
+      for the minutes with traffic, and one minute of writing now shows as
+      one minute. An EFS file system without traffic reads 0.
+    - EFS Client Connections is the count of one minute.
+    - The exporter asks for the utilization metrics with the dimensions
+      that CloudWatch publishes. Each panel shows the busiest file server
+      or storage target of each file system, in percent.
+    - Free Capacity is the free space of the file system.
+    - The exporter asks for 30 minutes of an EFS file system's size and
+      shows the newest datapoint, with the same number of requests. So
+      Storage (total) and EFS Storage Bytes show each file system without
+      a gap, with a size that is 10 to 40 minutes old.
+    - Every stat names each value by its file system ID, and reads "No
+      data" without data. Every panel has a description with its
+      CloudWatch metric, its statistic and its delay, and a text panel at
+      the top says which file systems are listed.
+  - **Check.** The figures are about 11 minutes old. For a minute of
+    steady traffic, the read series of FSx Throughput equals the Sum of
+    `DataReadBytes` that the CloudWatch console shows for that minute, with
+    a period of 1 minute, divided by 60. Free Capacity equals the available
+    space that `lfs df` prints for the file system on a client.
+- **Cluster Summary counted a node's CPUs once for each partition of the
+  node.** CPUs Allocated, CPUs Idle, CPU Allocation and Idle CPU-hours (last
+  24h) summed the CPU counts of the partitions. With a node in two
+  partitions, CPUs Allocated read 4 for 2 allocated CPUs.
+  - **Affected releases.** v2.12 to v3.4.4, on clusters where a node
+    belongs to several partitions: on AWS PCS, a compute node group in
+    several queues. Both platforms, with native Slurm metrics and with the
+    Slurm exporter.
+  - **The fix.** These panels read a new rule, `cluster:slurm_cpus:sum`,
+    which counts each node once. On AWS PCS and on ParallelCluster with
+    native metrics it reads two new families of the Slurm snapshot. With
+    the Slurm exporter it reads the exporter's own totals. `sinfo`'s idle
+    CPUs include those of powered-down nodes, and CPUs Idle leaves them
+    out. Only while the Slurm snapshot is unavailable, a node in several
+    partitions still counts once in each. The Partitions table of Slurm
+    Detail and Top partitions keep counting a node in each of its
+    partitions, as `sinfo` does per partition.
+  - **Check.** `sinfo -h -o %C` prints the cluster's allocated, idle, other
+    and total CPUs. CPUs Allocated equals the first figure. CPUs Idle
+    equals the second, less the CPUs of the powered-down nodes. With the
+    Slurm exporter, the free CPUs of a draining node count as allocated.
+- **With its Slurm source down, Cluster Summary and Slurm Detail showed an
+  empty cluster.** Within 2 to 3 minutes the panels read 0 nodes, 0 CPUs
+  and 0 jobs, as for a cluster without nodes, and no panel said whether the
+  Slurm data was current. The two pending-reason panels of Slurm Detail
+  then named the Slurm snapshot as the cause, whatever the source was.
+  - **Affected releases.** v2.1 to v3.4.4 for Cluster Summary, v2.3 to
+    v3.4.4 for Slurm Detail, on both platforms.
+  - **The fix.** A Slurm stat without a result reads "No data". It fills
+    an empty result with 0 only while the source of its own figure
+    answered: the five node figures of Cluster Summary while Total Nodes
+    has a value; the job stats while slurmctld's jobs endpoint answered
+    Prometheus's last scrape; the four scheduler stats of Slurm Detail
+    while its scheduler endpoint did; and, on a head node with the Slurm
+    exporter, the job and scheduler stats while the exporter's last scrape
+    held the nodes' CPU totals. A new stat at the top of both dashboards,
+    **Slurm data**, reads Current while a Slurm source supplies data, and
+    Missing otherwise. That source is the Slurm exporter on a head node
+    that runs it, and there a stopped exporter and a stopped slurmctld both
+    read Missing. Elsewhere it is the Slurm snapshot or slurmctld's native
+    metrics. There, after slurmctld stops, the job and scheduler stats read
+    "No data" from Prometheus's next scrape, within about a minute. The
+    node and CPU stats keep the snapshot's last figures, and Slurm data
+    reads Current, for up to about 3 minutes. Then every Slurm stat reads
+    "No data". The two stats over 24 hours keep their value. The empty
+    pending-reason panels read "No pending jobs, or no Slurm data: see
+    Slurm data".
+  - **Check.** The third Verify command prints the value 1, and Slurm data
+    reads Current.
+- **Compute Node List showed an almost empty row for every further job of
+  a node, and kept old jobs when `squeue` failed.** A node with three jobs
+  had three rows, two of them with a job and no gauges. When the Slurm
+  snapshot stopped or its `squeue` failed, the table kept the jobs of the
+  last good run. Two columns had no heading.
+  - **Affected releases.** v2.12 to v3.4.4, on both platforms.
+  - **The fix.** The table has one row for each node. The columns Job ID,
+    User and Job Name are replaced by Jobs and Users, the number of jobs on
+    the node and of their users. A new table below, **Jobs on compute
+    nodes**, has one row for each job on each node. Both show jobs only
+    while the snapshot's job list is less than 150 s old. The columns
+    without a heading are hidden: they held labels that only some of the
+    table's queries return.
+  - **Check.** On a node whose jobs are all running, the Jobs column equals
+    the number of lines that `squeue -h -t RUNNING -w <node name>` prints.
+    `<node name>` is Slurm's name of the node, as `sinfo -N` prints it in
+    its first column. The table's Node Name is the operating system's host
+    name: the same name on ParallelCluster, and another one on AWS PCS.
+- **Slurm Detail had a panel and three columns that never had data.** The
+  panel Slurm Licenses, and the columns CPU Limit, Mem Limit (B) and Job
+  Limit of Account Quota Utilization, read series that no source exports:
+  not the Slurm exporter, not Slurm's native metrics and not the Slurm
+  snapshot.
+  - **Affected releases.** v2.3 to v3.4.4, on every cluster.
+  - **The fix.** The panel, its row and the three columns are removed. The
+    table and its row are now **Account Usage**, and its description says
+    that Slurm's account limits are not shown. The README no longer lists
+    license usage.
+  - **Check.** Slurm Detail has a row Account Usage, and no row License
+    Usage.
+- **On ParallelCluster head nodes with the Slurm exporter, six job panels
+  read 0.** Cluster Summary's Jobs Running, Jobs Pending and Jobs Over
+  Time, and Slurm Detail's Total Pending Now, Total Running Now and
+  Suspended, read only the names of Slurm's native metrics. With 2 running
+  jobs, Slurm Detail read 0 in Total Running Now and 2 in another panel of
+  the same page.
+  - **Affected releases.** v2.1 to v3.4.4 for Cluster Summary and v2.3 to
+    v3.4.4 for Slurm Detail, on ParallelCluster head nodes that run the
+    Slurm exporter: ParallelCluster 3.14, and later versions without
+    `MetricsType`, which is what the quickstart creates.
+  - **The fix.** With the Slurm exporter, these panels read its count of
+    jobs per user and state. Jobs Completed, Jobs Failed and Failed
+    (recent) still read 0 there, because the exporter has no such count,
+    and their descriptions say so.
+  - **Check.** Jobs Running equals the number of lines that
+    `squeue -h -t RUNNING` prints.
+- **Some node states were in no figure, or in the wrong one.** Cluster
+  Summary's Nodes Allocated, Nodes Idle and Nodes Down/Drain left out
+  reserved, maintenance, completing, rebooting and failing nodes, so the
+  three didn't add up to Total Nodes: with one node in a maintenance
+  reservation they added up to 5 of 6 nodes. The Partitions table of Slurm
+  Detail counted reserved, maintenance and failing nodes as busy.
+  - **Affected releases.** v2.1 to v3.4.4 for Cluster Summary, v2.3 to
+    v3.4.4 for Slurm Detail, on both platforms.
+  - **The fix.** Both dashboards put every `sinfo` state in one of five
+    figures, which add up to Total Nodes: Nodes Allocated (Nodes Busy in
+    Partitions) with `alloc`, `mix`, `comp` and `boot`; Nodes Idle with
+    `idle` and `plnd`; Powered down with `idle~`; Nodes Down/Drain with
+    `down`, `drain`, `drng`, `fail`, `failg`, `inval` and `unk`; and
+    Reserved/other with every other state, such as `resv` and `maint`. Each
+    panel's description names its states.
+  - **Check.**
+    `sinfo -h -N -o '%N %t' | sort -u | awk '{print $2}' | sort | uniq -c`
+    prints the number of nodes in each state, each node once. The five
+    figures of Cluster Summary add up to its Total Nodes.
+- **Two scheduler panels of Slurm Detail said something else than their
+  data.** "Backfill Cycles (since boot)" shows `sdiag`'s counter, which
+  Slurm resets at midnight UTC by default. Backfill Cycles per Minute took
+  the rate of a series whose name is not a counter's, so Grafana showed an
+  info badge on the panel.
+  - **Affected releases.** v2.3 to v3.4.4 for the title, v2.12 to v3.4.4
+    for the badge.
+  - **The fix.** The stat is "Backfill cycles (since sdiag's reset)", and
+    its description says when the counter restarts. Backfill Cycles per
+    Minute reads a new rule, `slurm_backfill_cycles_total`.
+  - **Check.** The stat shows the count of Prometheus's last scrape, which
+    is up to about a minute old. So it equals `Total cycles` under
+    "Backfilling stats" in the output of `sdiag` once no backfill cycle has
+    run for two minutes, and is up to a few cycles behind while cycles run.
+- **GPU Health counted XID errors of any age as errors of the last hour,
+  and couldn't show a GPU's first XID error.** Its XID panels read
+  `DCGM_FI_DEV_XID_ERROR`, the code of a GPU's last XID error, which keeps
+  its value. "GPUs with XID error (last 1h)" still read 1 two hours after
+  one error. The graph showed changes of that code, so not a GPU's first
+  error. "Recent XID events" listed each GPU with the time of viewing, so
+  every viewing looked like a new event.
+  - **Affected releases.** v2.4 to v3.4.4, for GPU nodes on both
+    platforms.
+  - **The fix.** dcgm-exporter now also serves
+    `DCGM_EXP_XID_ERRORS_COUNT`, the number of XID errors in its window of
+    5 minutes, and the three panels read it. The stat counts the GPUs with
+    an error in the last hour. The graph, "XID errors (count in the
+    exporter's 5-minute window)", has one line for each GPU and XID code.
+    The table, "XID errors in the last hour", lists the GPU, the XID code,
+    the highest count in 5 minutes, and when the error was first and last
+    seen.
+  - **GPU nodes must run this release.** A GPU compute node serves the new
+    series after its next installer run: at the Upgrade above, or when the
+    node is replaced. Until then the node reports no XID errors, whatever
+    happened there. So the stat reads 0 only when every GPU of the fleet
+    serves the new series. While one doesn't, and no other GPU has an
+    error, it reads "Not all GPUs report" in place of 0.
+  - **Check.** The command for GPU compute nodes under Verify.
+- **With Amazon RES discovery on, the GPUs of RES desktops counted as the
+  cluster's.** Cluster Summary's Total GPUs and Avg GPU Util, GPU Node
+  List, GPU Health and the node selector of GPU Node Details read the GPU
+  series of every scraped node.
+  - **Affected releases.** v2.10 to v3.4.4, on clusters with RES discovery
+    on and desktops with GPUs.
+  - **The fix.** Cluster Summary's two figures and GPU Node List show the
+    GPUs of the cluster's compute nodes. GPU Health and GPU Node Details
+    have a selector, **Fleet**: Compute by default, and RES for the
+    desktops. RES Node List shows the desktops' average GPU utilization, as
+    before, and a click on that figure offers the desktop's page on GPU
+    Node Details.
+  - **Check.** Total GPUs equals the number of GPUs of the cluster's
+    running GPU compute nodes.
+- **GPU Node Details opened on a terminated instance after a node was
+  replaced.** A replaced node keeps its host name and gets a new instance
+  ID. The dashboard took the instance ID that sorts first. When that was
+  the old one, 26 of its 36 panels read "No data" for a healthy node, for
+  at least 2 hours and with any time range, and the page had no control to
+  change it. RES Node Details chose its instance the same way.
+  - **Affected releases.** v2.4.4 to v3.4.4 for GPU Node Details, v2.10 to
+    v3.4.4 for RES Node Details. v3.0 fixed this in Compute Node Details
+    only.
+  - **The fix.** Both dashboards open on the instance that reported last.
+    A click on a row of GPU Node List or RES Node List opens that row's
+    instance.
+  - **Check.** After a GPU node is replaced, the table Node and GPU model
+    on GPU Node Details shows the ID of the running instance.
+- **67 panels of the four node detail dashboards showed raw numbers
+  without units.** Compute Node Details, HeadNode Details, RES Node Details
+  and GPU Node Details kept panel options of Grafana 6, which the stack's
+  Grafana ignores. Total RAM read `99089948672`, in red. Graphs had axes
+  without units. GPU Node Details read 1 for Hostname and for Kernel. Used
+  swap read NaN on a node without swap.
+  - **Affected releases.** v1.0-rc1 to v3.4.4: the panels have had these
+    options since then. RES Node Details exists since v2.10.
+  - **The fix.** The four dashboards are rebuilt: see Changed. Every panel
+    has a unit, and a check in CI now fails on a panel without one.
+  - **Check.** On Compute Node Details, Total memory reads the node's
+    memory in GiB, and Swap in use reads "No swap" on a node without swap.
+- **Some rates were taken over windows shorter than their source's
+  interval.** The EFA panels of Compute Node Details took rates over 1
+  minute of counters that are written every 30 seconds: a steady 2.0 Gbit/s
+  showed as 1.09 to 2.56 Gbit/s. GPU Node Details' NVLink errors were
+  empty at the default time range. The CPU, disk and network graphs of the
+  node detail dashboards showed the rate between the last two samples of
+  each point, and so missed peaks.
+  - **Affected releases.** v2.7 to v3.4.4 for the EFA panels, v1.0-rc1 to
+    v3.4.4 for the others.
+  - **The fix.** EFA rates and NVLink error rates are taken over 5
+    minutes, so an EFA graph is steady and follows a change within 5
+    minutes. The CPU, disk and network graphs take the rate over Grafana's
+    rate interval, which covers every sample.
+  - **Check.** With a steady transfer over EFA, EFA bandwidth shows a
+    steady line.
+- **A `Name` tag in a ParallelCluster cluster's `Tags` hid the head node
+  from the rules and from Cluster Costs.** Prometheus took the label
+  `instance_name` from the instance's `Name` tag. ParallelCluster sets
+  `Name` to `HeadNode` on the head node, and a `Name` in the cluster's
+  `Tags` replaces it there. The rules and dashboards that select
+  `instance_name="HeadNode"` then found nothing: Cluster Costs read "Not
+  reporting" while its collector worked, HeadNode Details was empty, and
+  the panels that the Slurm snapshot feeds had no data or fell back to
+  approximate figures. In v3.4.4 alone, Prometheus also dropped the head
+  node's own Slurm and cost series at the scrape. Compute nodes keep their
+  name and were not affected.
+  - **Affected releases.** ParallelCluster clusters whose configuration
+    has a `Name` key in `Tags`: Cluster Costs and HeadNode Details since
+    v3.0, the Slurm snapshot's panels since v3.4. AWS PCS is not affected.
+  - **The fix.** On ParallelCluster, `instance_name` comes from the tag
+    `parallelcluster:node-type`, which ParallelCluster sets on every
+    instance and which a cluster's `Tags` can't replace.
+  - **Check.** On such a cluster, the Status of Cluster Costs no longer
+    reads "Not reporting", and HeadNode Details shows the head node.
+
+### Changed
+
+- **Compute Node Details, RES Node Details, HeadNode Details and GPU Node
+  Details are rebuilt.** They keep their addresses, their titles and the
+  URL variables that links and bookmarks use. They show what the old ones
+  showed, in rows, with new panel titles, a description and a unit on every
+  panel. What reads differently:
+  - **File systems.** A table lists every ext4 and xfs file system with its
+    size, its available space and the share in use. It replaces the
+    Mountpoint selector. The share in use counts the space that is not
+    available to unprivileged users. The old graph counted from the free
+    space, which includes the reserve of root.
+  - **Inodes in use** is the share in use. The old series was the share
+    that is free.
+  - **EFA.** The EFA panels are in a row of their own, which has data only
+    on instances with an Elastic Fabric Adapter. HeadNode Details has no
+    EFA row.
+  - **GPU Node Details.** The stats at the top are one figure for the
+    node: the average utilization, the share of the framebuffer in use,
+    the power of all GPUs together, the hottest GPU, and the average
+    clocks, encoder and decoder utilization. The old stats had one value
+    for each GPU, without a name. The row Each GPU has every GPU's values.
+    A new selector, **Fleet**, names whose nodes its node selector lists:
+    the cluster's compute nodes by default, or the RES desktops.
+- **Powered-down nodes are no longer idle nodes.** Dynamic nodes that
+  Slurm has powered down (`idle~`) have no instance. Cluster Summary shows
+  them in a new stat, **Powered down**, and in a series of their own in
+  Node States. Nodes Idle and CPUs Idle no longer count them, where they
+  counted them since v2.12, as `sinfo` does. So the idle figures of Cluster
+  Summary now describe the nodes that have an instance. Slurm Detail's
+  Partitions has the same column, and its CPUs Idle column still counts the
+  CPUs of powered-down nodes, as `sinfo` does.
+- **Cluster Summary** also has the stats **Slurm data** and
+  **Reserved/other**. Nodes Allocated also counts completing and rebooting
+  nodes, Nodes Idle and Idle node-hours also count `plnd` nodes, and Nodes
+  Down/Drain also counts failing and unknown nodes. Node States has seven
+  series. Avg GPU Util reads "No GPUs" on a cluster without GPU nodes,
+  where it read 0 %.
+- **Slurm Detail.** The Partitions table has the columns Nodes Busy, Nodes
+  Idle, Powered down, Nodes Down/Drain and Reserved/other. The columns "Avg
+  Time (μs)" and "Total Time (μs)" of the two RPC tables are "Avg Time" and
+  "Total Time", and each cell carries its unit.
+- **GPU Health.** Besides the Fleet selector and the XID panels under
+  Fixed: the five throttling panels show the share of time that the GPUs
+  were throttled, from 0 to 100 %, where they showed microseconds per
+  second without a unit. Their titles end in "(share of time)". The error
+  rates have a unit, and every panel has a description. The XID stat reads
+  "No GPUs" when the fleet has no GPU, and "Not all GPUs report" in place of
+  0 while a GPU of the fleet serves no XID count.
+- **Cluster Logs opens on the last hour and doesn't refresh on its own.**
+  It opened on the last 12 hours and refreshed every 30 seconds. Each logs
+  panel in view runs one CloudWatch Logs Insights query per load, which
+  scans the cluster's whole log group over the time range: a visible tab
+  ran 8 to 14 scans a minute. Its last panel is "All streams of the
+  cluster's log group". The panels and their queries are unchanged.
+- **The CloudWatch exporter sends other requests: fewer to list the metrics
+  and for EFS, more for FSx for Lustre.** It lists the metrics every 11
+  minutes, with 17 `ListMetrics` requests, where it sent 18 every minute.
+  For an EFS file system it asks for three storage classes, where it asked
+  for six, and no longer for `TotalIOBytes`, which no panel reads: up to 9
+  requests a minute, where it sent up to 13. For an FSx for Lustre file
+  system it now also asks for the utilization of each file server and
+  storage target, with one request a minute for each. These requests give
+  the four utilization panels their data. Up to v3.4.4 the exporter asked
+  for these metrics by file system, found none and sent no such request. So
+  the total depends on the size of the Region's FSx for Lustre file
+  systems. The exporter sends fewer requests than v3.4.4 while these file
+  systems have fewer than about 16 file servers and storage targets
+  together, plus up to 4 for each EFS file system, and more beyond that. A
+  Persistent 2 file system of 2.4 TiB has 5. In one Region with seven file
+  systems, v3.4.4 sent 75 requests a minute. The README's
+  [What the stack costs in CloudWatch](README.md#what-the-stack-costs-in-cloudwatch)
+  gives the requests for each file system, an example for a large one, and
+  the way to leave the utilization metrics out.
+- **Storage.** Besides the figures under Fixed: FSx IOPS has the unit
+  IOPS, and a new text panel at the top, About these figures, moves the
+  other panels down.
+- **Login Node List** (AWS PCS). Its table is "Login node that runs the
+  monitoring stack", and its description says that Prometheus scrapes no
+  other login node. The dashboard keeps its name and its address.
+- **RES Node List and Login Node List** hide the columns without a heading,
+  as Compute Node List does. On RES Node List, a click on a desktop's GPU %
+  also offers **View GPU node details**, which opens the desktop on GPU
+  Node Details with Fleet set to RES.
+- **`slurm_cpus_per_state`**, with the states `idle`, `alloc` and `idle~`,
+  counts each node once on AWS PCS and on ParallelCluster with native
+  metrics, while the Slurm snapshot is available.
 
 ### Added
+
+- **A check of the dashboards' panels in CI,**
+  `.github/ci/check-dashboard-panels.py`, in the job "Dashboards and
+  Markdown links". It fails when a dashboard carries the metadata of a
+  grafana.com import, when a panel has an option that current Grafana
+  ignores, when a stat, gauge, graph or table column of numbers has no
+  unit, when a query reads a metric that nothing in the stack produces, and
+  when `rate()`, `irate()` or `increase()` is applied to a series that is
+  not a counter. The dashboards of v3.4.4 fail it in 236 places, which this
+  release fixes.
+- **Two families of the Slurm snapshot,** on AWS PCS and on ParallelCluster
+  with native metrics: `slurm_snapshot_cpus`, the cluster's CPUs as
+  `sinfo`'s CPUS(A/I/O/T) counts them, and `slurm_snapshot_node_cpus`, the
+  CPUs of the nodes in each `sinfo` state. Both count each node once. They
+  need no further Slurm command and add 4 series, and one for each node
+  state.
+- **Recording rules** in `prometheus/rules/pcs-compat.yml`:
+  `cluster:slurm_cpus:sum` (the cluster's allocated CPUs, and the idle CPUs
+  of the nodes that have an instance), `cluster:slurm_source:up` (1 while a
+  Slurm source supplies data), `slurm_snapshot:jobs_fresh` (present while
+  the snapshot's job list is less than 150 s old) and
+  `slurm_backfill_cycles_total`. They record on both Slurm metrics sources.
+- **A new series from GPU nodes,** `DCGM_EXP_XID_ERRORS_COUNT`.
+  `DCGM_FI_DEV_XID_ERROR` is still served.
+- **New series from the CloudWatch exporter:**
+  `aws_fsx_cpuutilization_average` and
+  `aws_fsx_file_server_disk_throughput_utilization_average`, with the label
+  `file_server`, and `aws_fsx_disk_iops_utilization_average`, with the
+  label `storage_target_id`.
+- **`test-clusters/screenshots.js`,** which takes the README's screenshots
+  from a running cluster and replaces instance IDs, addresses and names in
+  each page before the shot. CI checks that the script parses.
+- **Tests.** Rule tests for the Storage and GPU Health queries and for the
+  new rules, with the Slurm exporter's series too, and unit tests for the
+  rebuilt dashboards, the node lists' links, the new snapshot families and
+  the new check.
+
+### Documentation
+
+- README:
+  - the Dashboards table describes the dashboards as they are. It no
+    longer lists CPU/memory aggregates on Cluster Summary, license usage
+    on Slurm Detail, a log-group picker on Cluster Logs, or a table of all
+    login nodes;
+  - a new section,
+    [What the stack costs in CloudWatch](README.md#what-the-stack-costs-in-cloudwatch),
+    gives the Logs Insights scans of Cluster Logs and the requests of the
+    CloudWatch exporter, how to measure both, and how to leave out the
+    exporter's utilization requests;
+  - the native Slurm metrics section says which job panels read 0 with the
+    Slurm exporter: Jobs Completed, Jobs Failed and Failed (recent);
+  - the AWS PCS quickstart says that only the login node that runs the
+    stack is monitored;
+  - the seven screenshots show this release. Six of them showed v2.1.
+- `docs/slurm-metrics.md` describes the two snapshot families, the new
+  rules and their source on each path, the five node-state figures, and
+  when a Slurm stat reads 0 and when "No data".
+- `docs/cost-estimates.md` says that the stack's own CloudWatch charges are
+  not in the estimate, and names the tag that marks the head node.
+- `test-clusters/README.md` has a new section, Screenshots for the README.
+- `tests/README.md` describes the new check of the dashboards' panels, and
+  the syntax check of the screenshot tool.
+
+### Upgrade notes
+
+- **New clusters:** use `latest`, or pin `vNEXT` in both the Script URL and
+  Args.
+- **Running clusters:** run the upgrade under Fixed on the ParallelCluster
+  head node or the AWS PCS login node. Compute nodes without a GPU need
+  nothing.
+- **GPU compute nodes count XID errors only once they run this release.**
+  Until then they report no XID errors, and "GPUs with XID error (last 1h)"
+  on GPU Health reads "Not all GPUs report" where it would read 0. Replace
+  each static GPU node, or run the upgrade on it. A node that starts later
+  installs the release that the cluster's configuration names: `latest`
+  brings this one, and a pinned cluster needs its pin moved. A node that
+  boots offline from a custom AMI runs the release of its AMI. The same
+  holds for Amazon RES desktops with GPUs, which are the GPUs of the fleet
+  RES: a new desktop installs the release that its launch script names, and
+  a running desktop needs that script's command run again.
+- **The upgrade restarts Docker on a GPU compute node,** as every run of
+  the installer does there. Every container on the node stops.
+  node-exporter and nvidia-dcgm start again by themselves, and a container
+  that a job started with `docker run` doesn't. Before you run the upgrade
+  on a GPU compute node, drain it, or make sure that no job uses Docker on
+  it. Or replace the node instead of upgrading it. On a RES desktop with a
+  GPU, the installer restarts Docker in the same way.
+- **Clusters pinned to an older tag** keep the issues above: earlier tags
+  are not changed. Move the pin to vNEXT, in the Script URL and in Args (on
+  AWS PCS, in the node lifecycle action or the user data), and run the
+  upgrade on the running head or login node.
+- **The upgrade recreates the cloudwatch-exporter container** on a head or
+  login node, because its configuration is now mounted as a directory, and
+  no other container of a node that runs the release before this one. On a
+  GPU compute node Compose recreates the nvidia-dcgm container, because its
+  counters file is now mounted as a directory, and no other. The restart of
+  Docker, above, also stops and starts node-exporter. From v3.4.4 or
+  earlier, the Upgrade notes of the releases in between apply too.
+- **For up to a minute after the upgrade,** on AWS PCS and on
+  ParallelCluster with native metrics, CPUs Allocated, CPUs Idle and CPU
+  Allocation read "No data": the rules load at once, and the Slurm snapshot
+  writes its new series at its next run.
+- **Idle CPU-hours (last 24h) starts again at the upgrade.** It reads the
+  new rule, which has no history. For the first 24 hours it covers only
+  the time since the upgrade.
+- **Cluster Summary shows other figures for the same cluster:**
+  - CPUs Allocated and CPUs Idle are lower where nodes belong to several
+    partitions;
+  - Nodes Idle and CPUs Idle no longer count powered-down nodes, which
+    have their own stat;
+  - Nodes Allocated and Nodes Down/Drain count more states, and
+    Reserved/other counts the rest;
+  - on a head node with the Slurm exporter, Jobs Running, Jobs Pending and
+    Jobs Over Time show jobs;
+  - Total GPUs and Avg GPU Util count the compute nodes' GPUs only;
+  - without a Slurm source, the Slurm stats read "No data" and not 0. So
+    does a stat whose own source doesn't answer while another one does:
+    the job stats, for example, in the first minutes after slurmctld
+    stops.
+- **Slurm Detail:** the row License Usage with its panel is gone, and so
+  are the columns CPU Limit, Mem Limit (B) and Job Limit. The table Account
+  Quota Utilization is Account Usage. Nodes Busy no longer counts reserved,
+  maintenance and failing nodes, and Nodes Idle no longer counts
+  powered-down nodes.
+- **Compute Node List:** the columns Job ID, User and Job Name are gone
+  from the node table. The new table below it has them.
+- **The four rebuilt dashboards:**
+  - bookmarks and links to the dashboards work as before, with `var-node`,
+    `var-node_instance_id`, `var-instance_id` and `var-gpu_node`. A
+    bookmark of GPU Node Details for a RES desktop is the exception: it now
+    needs `var-fleet=RES`, as the next entry says;
+  - every panel has a new title and no fixed number, so a link to a single
+    panel (`viewPanel=<n>`) opens the dashboard and no panel;
+  - the Mountpoint selector of Compute Node Details and RES Node Details
+    is gone, and so are five hidden variables of HeadNode Details. A URL
+    that carries one of them still opens the dashboard;
+  - GPU Node Details has the tag `dcgm`, where it had `GPU`;
+  - the share of a file system in use is higher than the old graph showed,
+    by the reserve of root, and Inodes in use is no longer the share that
+    is free.
+- **GPU Health and GPU Node Details** open on the cluster's compute nodes.
+  Choose RES in their Fleet selector, or add `var-fleet=RES` to their
+  address, for the GPUs of RES desktops. Without it, GPU Node Details shows
+  no data for a desktop. GPU Node List no longer lists RES desktops: RES
+  Node List does, and a click on a desktop's GPU % there offers the
+  desktop's page on GPU Node Details.
+- **Series of the CloudWatch exporter that changed.** If you read them in
+  your own dashboards or alerts:
+  - `aws_fsx_free_data_storage_capacity_average` is gone.
+    `aws_fsx_free_data_storage_capacity_sum` replaces it and holds the
+    free space of the file system. Its history starts at the upgrade;
+  - `aws_efs_total_iobytes_sum` is gone;
+  - `aws_efs_storage_bytes_average` has the storage classes Total, Standard
+    and IA only. It holds a file system's newest size of the last 40
+    minutes that is at least 10 minutes old, where it held one of the last
+    20 minutes. So it has a sample at every scrape, where it had none
+    between two datapoints, and a size can be up to 40 minutes old;
+  - `aws_efs_client_connections_sum` is the count of one minute, a fifth of
+    what it was;
+  - every series with a period of one minute has no sample for a minute
+    without a datapoint in CloudWatch, where it repeated the last
+    datapoint for 10 minutes. So a stat of the Storage dashboard reads "No
+    data" where it read 0 or an old value.
+- **The Storage dashboard still lists every FSx for Lustre and EFS file
+  system of the Region** that has CloudWatch data, the file systems of
+  other clusters included, and the exporter still asks for all of them.
+- **The CloudWatch exporter's requests change, and with large FSx for
+  Lustre file systems it sends more than v3.4.4.** For each monitoring node
+  and minute, `ListMetrics` went from 18 requests to 1.55, and each EFS file
+  system from up to 13 requests to up to 9. Each FSx for Lustre file system
+  went from 7 requests to 7 plus one for each of its file servers and
+  storage targets, which the four utilization panels need. So the exporter
+  sends more requests than v3.4.4 once the Region's FSx for Lustre file
+  systems have more than about 16 file servers and storage targets
+  together, plus up to 4 for each EFS file system. A Persistent 2 file
+  system of 2.4 TiB has 5. A file system of 96 TiB with one object storage
+  server for each 2.4 TiB, and two storage targets for each server, has
+  more than 120: more than 5 million requests in 30 days for each
+  monitoring node, for its utilization metrics alone. CloudWatch bills each
+  request. The README's
+  [What the stack costs in CloudWatch](README.md#what-the-stack-costs-in-cloudwatch)
+  says how to measure the requests, and how to leave the three utilization
+  metrics out when they cost more than the four panels are worth to you.
+- **A change of `cloudwatch-exporter/config.yml` needs a restart of the
+  container:** the exporter reads the file when it starts.
+- **On ParallelCluster, `instance_name` comes from the tag
+  `parallelcluster:node-type`.** Clusters without a `Name` key in their
+  `Tags` see no change. With one, the head node's series get
+  `instance_name="HeadNode"` from the upgrade on: they are new series, and
+  the history under the tag's value stays until it ages out. If you
+  maintain your own `prometheus.yml`, take over the `instance_name` rule of
+  its two scrape configs for the cluster's instances, `ec2_instances` and
+  `ec2_instances_head_node`.
+- **Cluster Logs no longer refreshes on its own,** and opens on the last
+  hour. Use the refresh button, or set an interval in Grafana's refresh
+  menu: each refresh scans the log group again.
+- **Not in this release:** Prometheus still scrapes only the login node
+  that runs the stack, the exporter still reads every file system of the
+  Region, and no alert fires when a Slurm source is down.
+
+### Validation
+
+This release was validated live on 2026-12-19 in us-east-1, on three
+clusters and an EC2 instance that stood in for an Amazon RES desktop:
+- ParallelCluster 3.16.3, Amazon Linux 2023, native Slurm metrics,
+  `Imds.Secured: true`, CloudWatch logs on, Amazon RES discovery on, a
+  c6i.xlarge head node, a queue with one static and one dynamic c6i.xlarge
+  node, a queue with one dynamic g4dn.xlarge GPU node, an FSx for Lustre
+  Persistent 2 file system of 2.4 TiB and an EFS file system: the head node
+  was created with v3.4.4 and upgraded in place, and the compute nodes
+  started with this release;
+- ParallelCluster 3.16.3, Amazon Linux 2023, the Slurm exporter path,
+  CloudWatch logs on, a `Name` key in the cluster's `Tags`, a c6i.large
+  head node and a queue with one static and one dynamic c6i.large node:
+  created with this release from the README's quickstart;
+- AWS PCS, Slurm 26.05, a t3.medium login node and a compute node group in
+  two queues, with one static t3.medium node and one powered-down node, on
+  Amazon Linux 2023, a static g4dn.xlarge GPU node on Ubuntu 24.04, and an
+  EFS file system: created with v3.4.4. The login node and the GPU node
+  were upgraded in place, and the CPU node stayed on v3.4.4.
+
+The validation ran in two rounds on these clusters. The first round ran
+every check, and six failed. What they found is corrected: in the queries
+of the Slurm stats on Cluster Summary and Slurm Detail and the description
+of their Slurm data stat, in the exporter's request for the size of an EFS
+file system, in three texts of the Storage dashboard, in the screenshot
+tool, and in the wording of these notes, of the README and of
+`docs/slurm-metrics.md`. The second round ran on the corrected release,
+which the two head nodes and the login node got with the upgrade command.
+It ran every check that the corrections touch, and again the render of
+every dashboard, the Verify commands and the checks of the earlier
+releases. A result marked "first round" below was not taken again: the
+corrections change none of the files, queries and texts that its check
+reads, and none of the files that a compute node runs. The entries below
+name the six failures of the first round, each with what the second round
+saw in its place.
+
+The test fixtures were Slurm jobs, a second partition over a queue's nodes,
+a maintenance reservation, node states set with `scontrol` while
+ParallelCluster's clustermgtd was stopped, a stopped timer of the Slurm
+snapshot, a stopped slurmctld, a stopped Slurm exporter, a firewall rule on
+the AWS PCS login node that cut its connections to the controller, a scrape
+job of Prometheus that was pointed for four minutes at a path that
+slurmctld doesn't serve, an fio job that read 100 MiB/s from the FSx for
+Lustre file system and 20 MiB/s from each cluster's EFS file system, files
+written to the EFS file systems, a CUDA program that caused one Xid 31
+error, and a test exporter on port 9400 of the RES stand-in that served one
+GPU utilization series. The commands of this section, those of the README's
+section What the stack costs in CloudWatch and those of the section
+Screenshots for the README of `test-clusters/README.md` ran as printed, by
+the default user of each node, and from a workstation for the AWS CLI
+commands and the screenshot tool, with the branch under test in place of
+vNEXT and the placeholders replaced. Every dashboard was rendered in
+headless Chrome through nginx, signed in as admin, over an SSM port
+forward. These checks passed:
+- **The upgrade from v3.4.4** (first round). The upgrade command took 11
+  seconds on the ParallelCluster head node and 20 seconds on the AWS PCS
+  login node. On both it recreated the cloudwatch-exporter container and no
+  other: the other five containers kept their IDs and start times,
+  Prometheus reloaded, and nginx answered every probe during the run with
+  200. Grafana listed the same dashboards before and after, 13 on
+  ParallelCluster and 12 on AWS PCS, each once, with the same uid, title
+  and address. The old addresses of the rebuilt dashboards opened them: the
+  four of ParallelCluster, and the three that AWS PCS has. The Verify
+  commands printed what Fixed describes, on v3.4.4 and after the upgrade.
+  22 seconds after the upgrade the second command still printed nothing and
+  the fourth `0`, as the Upgrade notes say for the first minute.
+- **The upgrade to the corrected release** (second round). The two head
+  nodes and the login node ran the release as it was in the first round. On
+  them the upgrade command ended with status 0 after 9, 12 and 16 seconds,
+  recreated and restarted no container, and Prometheus reloaded. nginx
+  answered every probe during the runs with 200. Compared by SHA-256, each
+  node then held the files of the corrected release. Such an upgrade keeps
+  the cloudwatch-exporter container, which reads its configuration when it
+  starts, so the README's `sudo docker restart cloudwatch-exporter`
+  followed on each node. Grafana listed the same 13 and 12 dashboards, each
+  once, with the uid, title and address of the first round. The Verify
+  commands printed what Fixed describes, with `4` in the fourth on the two
+  clusters with native Slurm metrics and `0` on the one with the Slurm
+  exporter. A later run of the upgrade on the AWS PCS login node again
+  recreated and restarted no container.
+- **GPU compute nodes** (first round). On the AWS PCS GPU node on v3.4.4,
+  drained first, the upgrade restarted Docker and recreated the nvidia-dcgm
+  container and no other. node-exporter kept its ID and started again by
+  itself, and a test container without a restart policy stopped and didn't
+  start again. The command for GPU compute nodes under Verify printed
+  `-f /etc/dcgm-exporter/counters.csv` before the upgrade and
+  `-f /etc/aws-parallelcluster-monitoring/dcgm/counters.csv` after it. On a
+  ParallelCluster GPU node that had started with this release, the upgrade
+  restarted Docker, both containers started again by themselves, and the
+  two Slurm jobs on the node kept running. In the second round a
+  ParallelCluster GPU node started with the corrected release, and the
+  command printed the new path there too.
+- **The fresh install** (first round). The cluster created from the
+  README's quickstart installed this release without an error, its six
+  containers ran, and the Verify commands printed what Fixed describes for
+  a head node with the Slurm exporter. The README's command for RES
+  desktops installed node_exporter on the stand-in, and both of the
+  stand-in's targets were up in the `res_instances` job of the first
+  cluster's head node.
+- **Storage** (first round). For the 37 minutes of the steady read, FSx
+  Throughput read 104.81 to 104.89 MB/s and FSx IOPS 99.95 to 100.03 read
+  operations a second, where fio read 100 MiB/s, which is 104.86 MB/s, in
+  100 operations a second. EFS Throughput read 20.98 MB/s on both
+  platforms, where fio read 20 MiB/s, which is 20.97 MB/s. Each one-minute
+  step of these read figures, 38 on ParallelCluster and 50 on AWS PCS,
+  equalled CloudWatch's Sum of its minute divided by 60. On the samples of
+  the EFS read, v3.4.4's query returned 0. Client connections read 3 for
+  each file system that three instances mounted, which is CloudWatch's Sum
+  of one minute. Free Capacity read 2.23 TiB, CloudWatch's Sum over both
+  storage targets, and `lfs df` printed the same available space to within
+  4 MiB. The four utilization panels had data, each equal to CloudWatch's
+  highest value among the file system's file servers or storage targets. A
+  write to EFS that crossed two minutes showed in two one-minute steps on
+  ParallelCluster, and a write of 30 seconds in one step on AWS PCS, with 0
+  in the steps around them. On v3.4.4, the same AWS PCS login node had read
+  15 client connections for 3 clients, a Free Capacity of 1.12 TiB for the
+  file system with 2.23 TiB free, a 0 in two utilization stats whose
+  queries returned nothing, "No data" in the two utilization graphs, and
+  one write datapoint at six scrapes in a row. In the second round, under
+  the same load, the read series of FSx Throughput read 105 MB/s at every
+  reading of a poll of 200 seconds, Free Capacity read 2.23 TiB, and the
+  four utilization panels had data.
+- **The size of an EFS file system** (second round). In the first round
+  CloudWatch had the size of one of the Region's two EFS file systems every
+  20 minutes and of the other every 15. The exporter asked for the last 10
+  minutes, and Storage (total) and EFS Storage Bytes lacked the first file
+  system for 8 to 9 of every 20 minutes and the second for 3 to 4 of every
+  15. With the corrected request for 30 minutes, the series had a sample of
+  both file systems, in each of the three storage classes, at every scrape
+  after the exporter's restart: at 63 scrapes in 62 minutes on
+  ParallelCluster, and at 90 scrapes in 89 minutes on AWS PCS. On the first
+  cluster's head node before the restart, with the earlier request, it had
+  a sample at 20 of 36 scrapes for the first file system and at 27 of 36
+  for the second. The exporter sent 3 requests for the size of each file
+  system at a scrape, before and after. Files were written to both file
+  systems, and wherever the size changed the sample was CloudWatch's value.
+  A new size showed on the panels about 12 minutes after the minute of
+  CloudWatch's first datapoint with it, and the size on the panels was
+  about 12 to 30 minutes old, within the 10 to 40 minutes that the notes
+  give. Storage (total) listed both file systems on all three clusters.
+- **The CloudWatch exporter's requests.** The requests were counted with
+  the README's command, twice, about 10 minutes apart, where Prometheus
+  scrapes the exporter once a minute. On v3.4.4, in the first round on both
+  platforms, the exporter sent 18 `ListMetrics` requests at each scrape,
+  and 7 `GetMetricStatistics` requests at a scrape for the FSx for Lustre
+  file system of 2.4 TiB. On the corrected release, in the second round, it
+  sent 17 `ListMetrics` requests between the two readings on each of the
+  three nodes, and 12 `GetMetricStatistics` requests at a scrape for that
+  file system: 5 more, for its metadata server, its object storage server
+  and its three storage targets. For the Region's two EFS file systems
+  together it sent 16 to 18 at a scrape, by the number of their byte
+  metrics that had traffic in the last three hours: 9 for one file system
+  at the most. The counter that Prometheus stored on the first cluster
+  showed the list requested every 11 minutes, with 17 requests each time:
+  the exporter keeps the list for 600 seconds and asks again at its next
+  scrape. The README's way to leave the utilization metrics out ran in the
+  second round on the cluster with the Slurm exporter and on AWS PCS. After
+  the change and the restart, the exporter served no utilization series,
+  and on ParallelCluster it sent 7 requests at a scrape for the FSx for
+  Lustre file system, where it had sent 12. The two utilization stats read
+  "No data" from Prometheus's next scrape of the exporter, 39 to 44 seconds
+  after the restart on ParallelCluster and 52 seconds after it on AWS PCS.
+  The two utilization graphs kept the earlier samples of their time range,
+  and read "No data" at a time range that started after the restart. The
+  other panels kept their data. The upgrade then put the release's file
+  back and didn't restart the exporter, and a second restart brought the
+  series back. In the first round the README had said that all four panels
+  then read "No data".
+- **Cluster Logs** (first round). On the new cluster the dashboard opened
+  on the last hour and without refresh, with a text filter and no log-group
+  picker. At 1920 x 1080 it started four queries when it loaded, one for
+  each panel in view, each over one hour, and none in the next 10 minutes,
+  with its tab visible, then hidden, then in front again. The README's two
+  `aws logs` commands listed those four queries and no other, and each
+  query had scanned the same 6,400 records and 981,613 bytes.
+- **CPUs, each node once.** In the first round, with a node in two
+  partitions and native metrics on ParallelCluster, `sinfo -h -o %C`
+  printed `3/9/0/12` and CPUs Allocated read 3, where the partitions add up
+  to 5. With the Slurm exporter it printed `2/2/0/4`, and CPUs Allocated
+  read 2 and CPUs Idle 2. In the second round on AWS PCS, with the compute
+  node group in two queues, it printed `1/3/0/4` and CPUs Allocated read 1,
+  where v3.4.4 had read 2 on the same cluster. In the second round with the
+  Slurm exporter, a down node and a drained node read CPUs Allocated 0 and
+  CPUs Idle 0, where `sinfo` printed `0/0/4/4`. With a draining node that
+  ran a 1-CPU job and a powered-down node, where `sinfo` printed `1/2/1/4`,
+  CPUs Allocated read 2 and CPUs Idle 0: the free CPU of the draining node
+  counted as allocated, as Fixed says, and `sinfo`'s 2 idle CPUs were the
+  powered-down node's.
+- **Node states** (second round). The powered-down dynamic node counted
+  under Powered down and not under Nodes Idle, on all three clusters, and
+  CPUs Idle was `sinfo`'s idle figure less that node's CPUs: 7 of 11 on
+  ParallelCluster with native metrics, 2 of 4 with the Slurm exporter, and
+  2 of 3 on AWS PCS. With a maintenance reservation on a node,
+  Reserved/other read 1 and the five figures added up to Total Nodes, on
+  all three clusters. On ParallelCluster with native metrics and on AWS
+  PCS, the Partitions table of Slurm Detail counted that node under
+  Reserved/other. On AWS PCS a drained node counted under Nodes Down/Drain,
+  on Cluster Summary and in Partitions. With the Slurm exporter, a down
+  node and a drained node read Nodes Down/Drain 2 of Total Nodes 2.
+- **Compute Node List.** In the first round a node with four running jobs
+  of one user had one row, with Jobs 4 and Users 1, and Jobs on compute
+  nodes had four rows, as many as the lines that the Check's command
+  printed. With the snapshot's timer stopped and the jobs cancelled, more
+  than three minutes later the Jobs and Users columns were empty and the
+  job table read "No running jobs, or the job list is more than 150 s old",
+  on all three clusters. On AWS PCS, with the timer started again, both
+  showed the job that still ran. In the second round on AWS PCS, a node
+  with two jobs and a node with one job had one row each, with Jobs 2 and
+  Jobs 1, and the job table had three rows. The Check ran as it is worded
+  now. `sinfo -N` printed Slurm's node names in its first column, and
+  `squeue -h -t RUNNING -w` with such a name printed 2 lines for a
+  ParallelCluster node whose Jobs column read 2, and 1 line for an AWS PCS
+  node whose Jobs column read 1. The table's Node Name was the same name on
+  ParallelCluster and the operating system's host name on AWS PCS, as the
+  Check says. In the first round the Check didn't say which name the
+  command takes, and with the table's name of an AWS PCS node the command
+  printed `squeue: error: Invalid node name`.
+- **A Slurm source down** (second round). During each outage the queries of
+  the Slurm stats were read every 5 seconds on the node, and both
+  dashboards were opened through nginx. On ParallelCluster with native
+  metrics, slurmctld was stopped for 4 minutes with 3 running and 2 pending
+  jobs. The four scheduler stats read "No data" from 10 seconds after the
+  stop and the job stats from 35 seconds, each from the first failed scrape
+  of its own endpoint. The node and CPU stats kept their figures until 105
+  seconds after the stop, and from 110 seconds every Slurm stat read "No
+  data". After the start, the scheduler stats were back after 10 seconds,
+  the node and CPU stats after 20, and the job stats after 35, with "No
+  data" until then. No stat read 0 where Slurm had a figure, and Jobs Over
+  Time had a gap and no dip. The backfill count started again at 0 with
+  slurmctld, as its description says. In the first round Jobs Running and
+  Jobs Pending had read 0 under a Slurm data that read Current, from 45 to
+  106 seconds after the stop and once more after the start. On AWS PCS, the
+  controller was unreachable from the login node for 4 minutes 33 seconds,
+  with 3 running jobs and 1 pending. The job stats read "No data" from 7
+  seconds after the cut, at the first failed scrape of the jobs endpoint,
+  and the scheduler stats from 42 seconds. Slurm data read Current, and the
+  node and CPU stats kept their figures, until 2 minutes 41 seconds after
+  the cut. Then Slurm data read Missing and every Slurm stat "No data", the
+  two stats over 24 hours kept their value, and the empty pending-reason
+  panel read its new text. In the 112 readings of the 20 stats' queries,
+  each stat had its figure or no result. After the cut ended, the scheduler
+  stats were back after 9 seconds, the job stats after 34, and Slurm data
+  with the node and CPU stats after 38. With the Slurm exporter stopped for
+  150 seconds, with 2 running, 1 suspended and 2 pending jobs, the node,
+  job and scheduler stats read "No data" from 55 seconds after the stop, at
+  Prometheus's next scrape of the exporter. CPUs Allocated and CPUs Idle
+  followed 25 seconds later, when Slurm data read Missing. With slurmctld
+  stopped for 200 seconds and the exporter running, the same stats read "No
+  data" from 55 seconds after the stop, and the CPU stats and Missing
+  followed 15 seconds later. After each start the node, job and scheduler
+  figures were back after 25 seconds, and the CPU stats and Current after
+  50. On the first cluster, the scrape job of slurmctld's jobs endpoint
+  failed alone for 4 minutes. The eight job stats kept their last figures
+  for 2 minutes, which the fixture's reload of Prometheus causes, and then
+  read "No data" until the endpoint answered again. None read 0 in place of
+  a figure, Slurm data read Current throughout, and the node, CPU and
+  scheduler stats kept live figures.
+- **Jobs with the Slurm exporter** (second round). With 2 running, 1
+  suspended and 2 pending jobs, Jobs Running read 2 and Jobs Pending 2 on
+  Cluster Summary, and Total Running Now 2, Total Pending Now 2 and
+  Suspended 1 on Slurm Detail, as `squeue` counted them. Without a job,
+  Jobs Running and Jobs Pending read 0.
+- **Slurm Detail** (second round). On all three clusters it had no row
+  License Usage and no panel Slurm Licenses, and the table Account Usage
+  had no limit column. Backfill Cycles per Minute carried no info badge,
+  where it had carried Grafana's on v3.4.4 in the first round. The Check of
+  the backfill stat ran as it is worded now. While backfill cycles ran,
+  "Backfill cycles (since sdiag's reset)" equalled `Total cycles` in 4 of
+  12 readings on ParallelCluster and in 7 of 12 on AWS PCS, and was one
+  cycle behind in the others: the scrape that it showed was up to a minute
+  old. Once the cycles had stopped it equalled `Total cycles` in every
+  reading: in 16 on ParallelCluster, from 34 seconds after the last cycle,
+  and in 10 on AWS PCS, from 67 seconds after it. In the first round the
+  Check said that the stat equals `Total cycles`, without the scrape's
+  delay.
+- **XID errors** (first round). A healthy GPU on this release served
+  `DCGM_EXP_XID_ERRORS_COUNT` with the value 0, on both platforms, and the
+  stat read 0. While the AWS PCS GPU node was still on v3.4.4 and the login
+  node upgraded, the stat read "Not all GPUs report". On ParallelCluster
+  the test program caused one Xid 31: 91 seconds after the kernel logged
+  it, the stat read 1, the graph had a line for the GPU and the code, and
+  the table gave the time first seen as 6 seconds after the kernel's line.
+  68 minutes after the error the stat read 0 and the table "No XID error in
+  the last hour", where v3.4.4's query still returned 1. In the second
+  round the GPU node that started with the corrected release served the
+  count with the value 0, and the stat read 0.
+- **The GPUs of RES desktops** (first round). With the stand-in's GPU
+  series scraped, Total GPUs read 1 and Avg GPU Util the figure of the
+  compute GPU, GPU Node List listed no RES host, and GPU Health counted the
+  compute GPU with Fleet set to Compute and the stand-in's with Fleet set
+  to RES. On RES Node List, a click on the stand-in's GPU % offered View
+  GPU node details, which opened the stand-in on GPU Node Details with
+  Fleet set to RES. A bookmark of that page without `var-fleet` showed no
+  data, as the Upgrade notes say. In the second round, with the stand-in
+  still scraped, Total GPUs read 1 and GPU Node List listed the compute
+  node only.
+- **A replaced GPU node** (first round). The dynamic GPU node powered down
+  and came back as a new instance, whose ID sorts after the old one's. GPU
+  Node List's row linked to the new instance. GPU Node Details, opened from
+  that row, sent 176 queries, which all named the new instance, at the
+  default time range and at one hour. A bookmark without an instance ID
+  opened the new instance too.
+- **Every panel** (second round). On the corrected release every panel of
+  every dashboard was on its page and none had an error badge: 255 panels
+  on 14 pages of each ParallelCluster cluster, and 284 on 15 pages of AWS
+  PCS. No stat or graph lacked a unit, where the same render of v3.4.4 in
+  the first round found 100 without one on ParallelCluster and 96 on AWS
+  PCS. On the first cluster 226 panels showed data, 2 were text panels, 23
+  showed a text that says why they have no data, such as "No swap" or "No
+  EFA data", and 4 read "No data": three NVLink panels of GPU Health, whose
+  descriptions say why, and one panel of Cluster Logs whose query matched
+  no record of the last hour. On AWS PCS 227 showed data and 2 were text
+  panels. The 55 others were the RES dashboards, without a RES desktop, and
+  the swap, EFA, NVLink and XID panels, which say why. On the cluster with
+  the Slurm exporter 156 showed data, 2 were text panels, 33 showed a text
+  of their own and 64 read "No data": 54 on the GPU and RES dashboards,
+  without a GPU node and without RES discovery, 8 on Compute Node Details,
+  which had opened on the dynamic node that had powered down, and showed
+  data once the running node was chosen, one panel of Cluster Logs and the
+  table of RES Node List.
+- **The rebuilt dashboards.** The 108 panels of the four old dashboards map
+  to the rebuilt ones in 136 pairs of an old and a new panel. In the second
+  round's render of the first cluster, the new panel of each pair was on
+  its page, 115 times with data and 21 times with a text of its own, and
+  every unit showed. In the first round the pages sent no `irate` query:
+  the EFA and NVLink error rates were taken over 5 minutes, and the CPU,
+  disk and network rates over Grafana's rate interval. On AWS PCS, in the
+  first round, the overview of Compute Node Details equalled the operating
+  system's figures on three nodes: the CPUs as `nproc` prints them, the
+  memory as `MemTotal`, the root disk in use as `df`, and "No swap". GPU
+  Node Details read 40.7 W and clocks of 1.59 GHz and 5 GHz, where
+  `nvidia-smi` printed 40.84 W, 1590 MHz and 5000 MHz.
+- **The screenshots** (second round). The two blocks of Screenshots for the
+  README ran as printed, from a checkout of the corrected release, with
+  puppeteer-core 25 and Chrome 159, against the first cluster with jobs on
+  its CPU node and its GPU node, pending jobs and the storage load on. Both
+  ended with status 0, and the script wrote seven files. Each image was
+  looked at. Each shows its page with its panels: Cluster Summary its 22
+  panels, Compute Node List both tables, Compute Node Details every row,
+  GPU Node List its node and Cluster Costs every row. None shows an
+  instance ID, an address, an account number or a file system ID: instance
+  IDs show as the script's placeholders. The files hold image data only.
+  They are the images of `docs/screenshots/`. In the first round the script
+  ended with status 0 and wrote five of the seven images without panel
+  content.
+- **The `Name` tag** (first round). On the new cluster, whose `Tags` have a
+  `Name` key, the head node's `Name` tag held that key's value, its targets
+  had `instance_name="HeadNode"`, and no series carried the tag's value.
+  The Status of Cluster Costs read OK, and HeadNode Details showed data in
+  21 panels and "No swap" in the last. In the second round the Status read
+  OK and HeadNode Details showed data in 21 panels again.
+- **Login Node List** (first round). On AWS PCS its table was "Login node
+  that runs the monitoring stack", with the login node's row, and the row's
+  link opened Compute Node Details for the login node.
+- **Upgrade notes.** In the first round, Idle CPU-hours (last 24h) started
+  again at the upgrade, GPU Node Details had the tag `dcgm`,
+  `aws_efs_client_connections_sum` was the count of one minute, and
+  `aws_fsx_free_data_storage_capacity_sum` held the free space of the file
+  system. In the second round, `aws_efs_storage_bytes_average` had the
+  storage classes Total, Standard and IA and a sample at every scrape, and
+  the statements of Fixed and of these notes about a Slurm source that is
+  down held against the readings above.
+- **No regression** (second round). v3.4.4's Verify commands printed
+  `nginx version: nginx/1.30.9`, `10` on the cluster with RES discovery on
+  and `5` on the two others, one line for each port with 127.0.0.1 and none
+  with `localhost`, and `600`. v3.4.2's Verify commands printed what
+  v3.4.2's notes describe. The fifth printed, for Prometheus and Grafana,
+  the start times of the morning, from before any upgrade, and for
+  cloudwatch-exporter the time of its last restart. v3.4.3's Check commands
+  printed what v3.4.3's notes describe. The landing page answered 200,
+  `http://` redirected to `https://`, Grafana's health and login pages
+  answered 200, `/prometheus/` and `/pushgateway/` answered 200 on the node
+  and through SSM port forwarding and 403 through the node's private IP,
+  and `/slurmexporter/` answered nginx's 404. On the AWS PCS login node,
+  the credentials files had their owner, group and modes, Grafana listened
+  on its Unix socket only, and the listening addresses and ports were those
+  of v3.4.4.
+
+One check of the second round failed, and what it found is not fixed:
+- **When Slurm data switches.** `docs/slurm-metrics.md` says of AWS PCS and
+  of ParallelCluster with native metrics that, once the snapshot's node
+  data ends, every Slurm stat reads "No data" and Slurm data reads Missing.
+  The stat's description on both dashboards says of Missing that the Slurm
+  panels read "No data". On ParallelCluster with native metrics every Slurm
+  stat read "No data" from 110 seconds after slurmctld stopped, and Slurm
+  data read Current until 135 seconds and Missing from 140: for about 30
+  seconds a green Current stood above stats that all read "No data". The
+  rule behind Slurm data stays present while the last scrape of any of
+  slurmctld's endpoints answered, and one of them is scraped every 2
+  minutes, so this can last up to about a minute. On AWS PCS the two
+  switched at the same reading. After a source came back, Slurm data read
+  Missing while stats already showed their figures: for 25 seconds with the
+  Slurm exporter, for 10 seconds with native metrics on ParallelCluster,
+  and for about 30 seconds on AWS PCS. No stat showed a figure that Slurm
+  didn't have, and the end states were right. The entry under Fixed and the
+  Upgrade notes don't say that the two switch together, and held.
+
+Not validated live: EFA hardware, so the EFA panels showed their own text
+and their 5-minute windows were seen only in the queries; NVLink, and nodes
+with several GPUs; a real Amazon RES environment and a RES desktop with a
+GPU, for which an instance with RES's tags and a test exporter stood in,
+and so the link from RES Node List to GPU Node Details on a real desktop; a
+replaced RES desktop on RES Node Details; on AWS PCS, a fresh install of
+this release, Amazon RES discovery, an XID error, a replaced GPU node, a
+stop of slurmctld itself, which AWS PCS runs, the jobs endpoint failing
+alone for minutes, and an FSx for Lustre file system of the cluster's own,
+for which the Region's other one stood in; on the corrected release, the
+upgrade from v3.4.4, the fresh install and the upgrade of a GPU compute
+node, which ran in the first round and whose installer and Compose files
+the corrections don't change; the corrected release on the AWS PCS compute
+nodes; the scheduler endpoint failing alone for longer than 25 seconds, and
+a Slurm snapshot that is stale while slurmctld answers; FSx for Lustre file
+systems larger than 2.4 TiB; a node in the state `down` with native Slurm
+metrics; several AWS PCS login nodes; Slurm 25.11 on AWS PCS; Slurm
+accounting; a cluster with CloudWatch logs off; upgrades from v3.4.3 or
+earlier; head and login nodes on RHEL, Rocky Linux, Ubuntu and Amazon Linux
+2; arm64; ParallelCluster 3.14 and 3.15; custom AMIs; Amazon Cognito; the
+AWS GovCloud (US) and China Regions; and the CloudWatch bill itself, for
+which the exporter's request counter and the bytes that the queries
+scanned stand in.
+
+## vNEXT — 2026-12-19
+
+The security follow-up of v3.4.4, with the current versions of the
+components, and bug fixes. The Pushgateway, which nothing in the stack
+uses, is off unless you turn it on. Prometheus refuses a scrape of a
+compute node or an Amazon RES desktop that is larger than an exporter of
+the stack sends. The node's role can no longer replace the Grafana admin
+password or the Cognito settings, and AWS PCS login nodes get a rendered
+IAM policy of their own. The docs' install snippets name a release instead
+of the `main` branch and `latest`. Every container image is pinned by
+digest, the Docker Compose binary is checked against its checksum, and RHEL
+9 never installs Docker without signature checks. The install trace and
+the admin password stay out of every output and command line. Container
+logs are rotated, and an upgrade removes the images that it replaces.
+Prometheus is v3.17.0, Grafana 13.3.3, the Pushgateway v1.11.5 and
+dcgm-exporter 4.10.0.
+
+Upgrade every ParallelCluster head node and AWS PCS login node. If you push
+metrics of your own to the Pushgateway, add `--pushgateway=on` to the
+upgrade command. Then change the IAM policy of the head node's or the login
+node's role, as the Security entry on that policy says: the policy that the
+role has keeps working, and keeps the rights that this release takes away.
+Nothing has to be run on a compute node. It installs the release that its
+queue or node group names, when it is launched, and gets this release that
+way. Where your queues or compute node groups name an earlier release,
+change the version: until then every node that launches there installs the
+earlier release, without what this release fixes in a node's install. The
+Upgrade notes say how, and what holds for an AWS PCS login node group.
+
+### Security
+
+- **Upgrade.** Run this release's installer on each ParallelCluster head
+  node and AWS PCS login node:
+
+  ```bash
+  tmp="$(mktemp)" &&
+      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+      sudo bash "${tmp}" vNEXT
+  ```
+
+  It stops and removes the Pushgateway, with what was pushed to it. To keep
+  the Pushgateway, pass the option:
+
+  ```bash
+  tmp="$(mktemp)" &&
+      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+      sudo bash "${tmp}" vNEXT --pushgateway=on
+  ```
+
+  Either way the upgrade recreates every container of the node once,
+  because every image now names its digest and every container gets log
+  rotation. The landing page and Grafana don't answer while nginx and
+  Grafana start, and Prometheus misses the scrapes of the time it takes to
+  start. The logs of the old containers go with them. The node keeps
+  Prometheus's and Grafana's data, nginx's TLS key and certificate, the size
+  cap on Prometheus data and Amazon RES discovery. From v3.4.3 or earlier,
+  the Upgrade notes of the releases in between apply too. `latest` resolves
+  to vNEXT once it is released.
+- **Verify**, after the upgrade, on the head or login node:
+
+  ```bash
+  sudo docker ps --no-trunc --format '{{.Names}} {{.Image}}' | sort
+  curl -s http://127.0.0.1:9090/api/v1/status/config | grep -o 'sample_limit: 50000' | wc -l
+  curl -s -o /dev/null -D - -H 'Origin: https://example.org' http://127.0.0.1:9090/api/v1/status/buildinfo | grep -ci '^access-control-allow-origin'
+  curl -sk -o /dev/null -w '%{http_code}\n' https://127.0.0.1/pushgateway/
+  sudo docker exec grafana env | grep -E '^GF_(ANALYTICS_|PLUGINS_PREINSTALL=|PLUGINS_DISABLE_PLUGINS=|SECURITY_COOKIE_SECURE=)' | sort
+  sudo stat -c '%u:%g %a %n' /opt/aws-parallelcluster-monitoring/nginx/ssl/nginx.key /run/grafana-secrets /run/grafana-secrets/admin-password
+  sudo ls /run/prometheus-ec2-creds
+  ```
+
+  1. The first command prints one line per container, each with an image
+     that names a version and a digest: `cloudwatch-exporter
+     prom/cloudwatch-exporter:v0.19.0@sha256:…`, `grafana
+     grafana/grafana:13.3.3@sha256:…`, `nginx
+     nginx:1.30.9-alpine@sha256:…`, `node-exporter
+     quay.io/prometheus/node-exporter:v1.13.1@sha256:…` and `prometheus
+     prom/prometheus:v3.17.0@sha256:…`. With the Pushgateway on, also
+     `pushgateway prom/pushgateway:v1.11.5@sha256:…`.
+  2. The second prints `1`, or `2` with Amazon RES discovery on: the jobs
+     that scrape compute nodes and RES desktops have the limit. v3.4.4
+     prints `0`.
+  3. The third prints `0`: Prometheus sends no CORS header. v3.4.4 prints
+     `1`.
+  4. The fourth prints `404` with the Pushgateway off, and `200` with it
+     on.
+  5. The fifth prints six lines: the three `GF_ANALYTICS_…` settings with
+     `false`, `GF_PLUGINS_DISABLE_PLUGINS` with four apps,
+     `GF_PLUGINS_PREINSTALL=grafana-metricsdrilldown-app@3.4.0` and
+     `GF_SECURITY_COOKIE_SECURE=true`. v3.4.4 prints nothing.
+  6. The sixth prints `0:0 600` for nginx's key, `0:472 750` for
+     `/run/grafana-secrets` and `0:472 640` for the password file.
+  7. The seventh prints `process.json` and nothing else.
+- **A scrape target could send any number of series.** v3.4.4 made
+  Prometheus drop the stack's own metric names from the targets that the
+  stack doesn't control. It set no limit on how much such a target sends:
+  a process that answers on a scraped port of a compute node or an Amazon
+  RES desktop could serve millions of series under per-node names, at every
+  scrape.
+  - **Who, and from where.** Any process on a compute node or a RES desktop
+    that listens on a scraped port while its exporter doesn't, a Slurm job
+    included: port 9400 on a node without a GPU, port 9400 of a GPU node in
+    the seconds after a reboot, and port 9100 where node_exporter isn't
+    running. v3.4.4's notes list the cases.
+  - **Impact.** Prometheus on the head or login node keeps in memory every
+    series that it is sent, and stores it up to the size cap. On
+    ParallelCluster that node also runs slurmctld. How far a head node can
+    be loaded this way was not measured. No credential, file or command was
+    within reach: it is about the node's memory and disk, and about what
+    the dashboards keep.
+  - **Affected releases.** Every release up to v3.4.4, on ParallelCluster
+    and AWS PCS.
+  - **The fix.** The jobs that scrape compute nodes and RES desktops,
+    `ec2_instances` and `res_instances`, have `sample_limit: 50000` and
+    `body_size_limit: 10MB`. Prometheus refuses a scrape that is over
+    either limit: it stores nothing of that scrape, and the target shows as
+    down, with the error `sample limit exceeded` or
+    `body size limit exceeded`. For port 9100 of a compute node,
+    `ComputeNodeNotMonitored` then fires after 15 minutes, and its
+    description names this cause. The limit is far above what the stack's
+    exporters send: node_exporter sent 4,911 samples on a node with 192
+    vCPUs, about 18 per vCPU plus 1,450, which makes about 18,000 on the
+    largest instance type, with 896 vCPUs. dcgm-exporter sends 37 per GPU.
+  - **The ParallelCluster head node has no limit.** Its node_exporter also
+    serves the Slurm snapshot, with one series per running job and node:
+    32,000 on a cluster of 500 nodes that each run 64 jobs. A limit there
+    would take the cost and Slurm panels away on a busy cluster. So the
+    head node moves to a scrape configuration of its own,
+    `ec2_instances_head_node`. Its series keep the label
+    `job="ec2_instances"`, so no dashboard, rule or alert changes.
+  - **What the limit doesn't do.** It bounds one scrape, not what Prometheus
+    holds over time: a target can still send up to 50,000 new series at
+    every scrape, every 5 seconds.
+  - **No manual fix.** The limits are in the Prometheus configuration
+    files, which every run of an older release's installer writes again.
+  - **Verify:** the second Verify command.
+- **The node's role could replace the Grafana admin password and the
+  Cognito settings.** The head node's policy,
+  `iam/monitoring-head-node-policy.json`, allowed `ssm:PutParameter` on
+  both Grafana parameters of the cluster, and the README listed the same
+  for an AWS PCS login node. The installer needs that right once, to create
+  the admin password at the first install. With it, whoever can use the
+  node's role could give the password a value of their own, or make
+  Grafana's Cognito sign-in use another app client.
+  - **Who, and from where.** On an AWS PCS login node, every local account:
+    the instance metadata service answers every process there. On a
+    ParallelCluster head node, the accounts that `Imds.Secured` admits to
+    the role (root, ParallelCluster's administrative user and the default
+    user) and the three containers that hold the role's credentials.
+  - **Impact.** Such an account could lock the administrators out of
+    Grafana, and with the Cognito settings decide where Grafana's sign-in
+    goes. It could already read both parameters, and so sign in as admin:
+    that stays, and the README's Security section lists who can read them
+    on each kind of node.
+  - **Three more leftovers of the same policy.**
+    - It allowed `kms:Decrypt` on every key of the account, for calls
+      through Parameter Store. The parameters are under the account's
+      default key, which asks for no KMS permission.
+    - Its log actions named `/aws/parallelcluster/<cluster-name>*`, which
+      also matches the log groups of every cluster whose name starts with
+      this cluster's name.
+    - On AWS PCS there was no policy file: the README listed the login
+      node's permissions, most of them without a resource, and each user
+      wrote a policy from the list. A login node's role that has
+      `AmazonSSMManagedInstanceCore` for Session Manager lets every local
+      account read every parameter of the account.
+  - **Affected.** Clusters whose head node has the policy of v2.0 to
+    v3.4.4, and AWS PCS clusters whose login node's role follows the README
+    of v2.1 to v3.4.4. The issue is in the cluster's IAM configuration, not
+    in the installed release, so an upgrade alone doesn't end it.
+  - **The fix.**
+    - The head node's policy has three statements for the parameters: it
+      reads the cluster's two, it may create the admin password, and a
+      Deny refuses every `ssm:PutParameter` that overwrites. Parameter
+      Store refuses a `PutParameter` on an existing parameter unless the
+      request overwrites, so the role creates the password once and can
+      never replace it, or the Cognito settings, and it can't delete
+      either. The KMS statement is gone. The log actions name the
+      cluster's own log group, `<cluster-name>-` and the 12 digits that
+      ParallelCluster adds.
+    - A new template, `iam/monitoring-login-node-policy.json`, is the
+      login node's policy on AWS PCS: the AWS PCS actions on this cluster
+      and its node groups only, the same reads and the same three
+      parameter statements, and what the SSM agent needs for Session
+      Manager, port forwarding and Run Command. A role that has
+      `AmazonSSMManagedInstanceCore` for those three no longer needs it.
+      Step 2 below says what else the managed policy allows.
+    - `iam/render-policy.sh --platform pcs <cluster-id> <region>` renders
+      it. Without the option the script renders the head node's policy, as
+      before. See [iam/README.md](iam/README.md).
+  - **What the role can no longer do.** With the new policy, the node's
+    role can't give either parameter a new value and can't create the
+    Cognito parameter. Change the admin password and write the Cognito
+    parameter with credentials of your own, as v3.4.4's notes and
+    [cognito/README.md](cognito/README.md) do. The policy no longer
+    allows `kms:Decrypt`, which a Cognito parameter under a customer
+    managed key needs: see the end of this entry. On ParallelCluster the
+    log actions no longer reach the log groups of other clusters whose
+    names start with this cluster's name. On AWS PCS the rendered policy
+    names the cluster and its Region: a policy written from the README's
+    list may also have allowed the AWS PCS actions on other clusters, and
+    the EC2 and CloudWatch reads in other Regions.
+  - **Existing clusters.** Do this without waiting for the upgrade: the
+    installer of every release since v2.0 creates the password without
+    overwriting, so the new policies work with the release that a node
+    runs.
+    1. On ParallelCluster, render the policy again, at the top of a
+       checkout of this release, and make it the default version of the
+       policy that the head node has:
+
+       ```bash
+       ./iam/render-policy.sh <cluster-name> <region> > policy.json
+       aws iam create-policy-version \
+           --policy-arn arn:aws:iam::<account-id>:policy/pcluster-monitoring-<cluster-name> \
+           --policy-document file://policy.json --set-as-default
+       ```
+
+       A managed policy keeps at most five versions. If this one has five,
+       delete an old one that is not the default first, with
+       `aws iam delete-policy-version`. If you host `post-install.sh` in
+       your own S3 bucket, give `render-policy.sh` the account ID and the
+       bucket too, as when you created the policy. A head node that still
+       has the five AWS-managed policies of the earlier quick start gets
+       the rendered policy in their place: create it as the README's
+       quickstart says, and change the cluster configuration. The stack
+       uses none of the other rights of those five. Whatever else used
+       them with the head node's role loses them:
+       [iam/README.md](iam/README.md#what-the-policy-does-not-grant)
+       lists what the rendered policy doesn't grant.
+    2. On AWS PCS, create the login node's policy and attach it to the
+       login node's role. Use the cluster's ID (`pcs_...`), not its name:
+
+       ```bash
+       ./iam/render-policy.sh --platform pcs <cluster-id> <region> > login-policy.json
+       aws iam create-policy --policy-name pcs-monitoring-<cluster-name> \
+           --policy-document file://login-policy.json
+       aws iam attach-role-policy --role-name <login-node-role> \
+           --policy-arn arn:aws:iam::<account-id>:policy/pcs-monitoring-<cluster-name>
+       ```
+
+       Then take away what the role had before: the policy that holds the
+       README's old list, and `AmazonSSMManagedInstanceCore`. With the
+       rendered policy alone, Session Manager, port forwarding and Run
+       Command work on the login node. Other Systems Manager features,
+       such as State Manager, Patch Manager and Inventory, need actions of
+       the managed policy that the rendered policy doesn't have: a login
+       node that uses them loses them when the managed policy goes. If
+       your login node uses one, first give the role those actions in a
+       policy of your own, without `ssm:GetParameter` and
+       `ssm:GetParameters`. Those two are the reason to detach the managed
+       policy: it allows them on every parameter of the account, to every
+       account on the login node.
+       [iam/README.md](iam/README.md#aws-pcs-login-nodes) names the
+       actions. This project has not validated those features with such a
+       policy. The commands:
+
+       ```bash
+       aws iam delete-role-policy --role-name <login-node-role> --policy-name <old-policy-name>
+       aws iam detach-role-policy --role-name <login-node-role> \
+           --policy-arn arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+       ```
+
+       The first command removes an inline policy. If the old list is a
+       managed policy, detach it with `aws iam detach-role-policy`
+       instead. The login node keeps running through the change.
+    3. Check the role with the IAM policy simulator, with
+       `parallelcluster/<cluster-name>` or `pcs/<cluster-id>` for
+       `<platform>/<cluster>`:
+
+       ```bash
+       aws iam simulate-principal-policy --policy-source-arn <node-role-arn> \
+           --action-names ssm:PutParameter \
+           --resource-arns \
+               arn:aws:ssm:<region>:<account-id>:parameter/<platform>/<cluster>/grafana/admin-password \
+               arn:aws:ssm:<region>:<account-id>:parameter/<platform>/<cluster>/grafana/cognito \
+           --context-entries ContextKeyName=ssm:Overwrite,ContextKeyValues=true,ContextKeyType=string \
+           --query 'EvaluationResults[].ResourceSpecificResults[].EvalResourceDecision' --output text
+       ```
+
+       It prints `explicitDeny` twice. With the earlier policy it prints
+       `allowed` twice.
+  - **With a customer managed key** on the Cognito parameter, the role
+    needs `kms:Decrypt` on that key, which the earlier policy allowed and
+    this one doesn't: add the statement that iam/README.md describes
+    before you change the policy.
+- **The Pushgateway ran on every head and login node, and nothing used
+  it.** Since v3.0 nothing in the stack pushes to it. It still took pushes
+  without authentication, under any labels. v3.4.4 made Prometheus drop
+  pushed series under the stack's own names. Per-node names (`node_*`,
+  `DCGM_*`) and other names still passed, so a push could add series to the
+  panels that read node and GPU metrics, under the labels of any node.
+  - **Who, and from where.** On the head or login node, any local account,
+    and any SSM port-forwarding client through `/pushgateway/`.
+  - **Affected releases.** Every release up to v3.4.4.
+  - **The fix.** The Pushgateway is off unless `--pushgateway=on` turns it
+    on. Off means no container, no `pushgateway` scrape job in Prometheus
+    and no `/pushgateway/` route in nginx. Port 9091 is then free, and a
+    local process that listens there gets neither a scrape nor a request
+    from nginx. An install with the Pushgateway off removes the container
+    of an earlier install, after Prometheus and nginx have their new
+    configuration.
+  - **If you push metrics of your own,** pass `--pushgateway=on` to the
+    upgrade command above, and to the head or login node's `Args`,
+    lifecycle action arguments or user data for the next cluster. To turn
+    it on or off later, on the head or login node:
+
+    ```bash
+    sudo PUSHGATEWAY=on bash /opt/aws-parallelcluster-monitoring/installer/install.sh
+    ```
+
+    The installer saves the choice in
+    `/etc/aws-parallelcluster-monitoring/pushgateway.env`, and later runs
+    keep it. The file is on the instance: on AWS PCS, a login node that
+    takes the place of another starts without it. See Upgrade notes, on
+    the AWS PCS login node group. With the Pushgateway on, what v3.4.4's
+    notes say about it holds: every local account can push, and
+    Prometheus drops the pushed series under the stack's own names. The
+    upgrade recreates the container in either case, and the Pushgateway
+    keeps pushed metrics in memory only, so push again after the upgrade.
+  - **Verify:** the first and the fourth Verify commands.
+- **The docs' install snippets ran the `main` branch's script and the
+  newest release as root, at every node boot.** Every snippet named
+  `…/main/post-install.sh` as the script and `latest` as its argument. So
+  what a node ran as root when it booted was what the `main` branch and the
+  latest release held at that moment. Whoever could push to `main`, move a
+  tag or edit a release changed it for every cluster created from the docs,
+  without a change on the cluster's side.
+  - **Affected.** Clusters created from the docs of v2.6.1 to v3.4.4.
+    Clusters created from the docs of v0.9 and earlier installed from the
+    `main` branch too: v0.8-beta and v0.9 named `…/main/post-install.sh`
+    as the script, and v0.1-alpha to v0.8-beta installed the tree of the
+    `main` branch, which the head node downloaded once, when the cluster
+    was created. The README of v2.0 to v2.6 named a release tag, while the
+    example configuration of v2.0 and v2.1,
+    `parallelcluster-setup/pcluster.yaml`, named `…/main/post-install.sh`.
+  - **The fix,** in two parts.
+    - On GitHub, since 2026-12-18: a tag whose name starts with `v` can't
+      be moved or deleted, the tag and the files of a release are locked
+      when it is published, and `main` only takes commits whose CI checks
+      passed.
+    - In the docs: every snippet names this release, in the address of
+      `post-install.sh` and as its argument. A node then installs the same
+      code at every boot. `latest` stays documented as the other choice,
+      with what it means. A test fails when a snippet names another
+      version than the example configuration.
+  - **Existing clusters** keep what their configuration names. To pin
+    them, put `vNEXT` in place of `main` in each script address and in
+    place of `latest` in its argument: in the queues' `Script` and `Args`
+    with `pcluster update-cluster`, and on AWS PCS in the compute node
+    groups' lifecycle action or user data. The README's note
+    "The version in these snippets" says how to upgrade a pinned cluster,
+    and why the AWS PCS login node is upgraded in place.
+  - **Check**, on any node:
+
+    ```bash
+    grep -m 1 '^## v' /opt/aws-parallelcluster-monitoring/CHANGELOG.md
+    ```
+
+    It prints the first release heading of the CHANGELOG that the node's
+    last install or upgrade unpacked: `## vNEXT` and its date on a node
+    that installed this release. On a pinned cluster, a node that boots
+    after a newer release is out prints the same heading.
+- **Downloads that root runs had no integrity check.**
+  - **The Docker Compose binary.** On Amazon Linux 2 and 2023 the
+    installer downloads the Compose plugin from GitHub and runs it as
+    root. Nothing checked the file. The installer now compares it with the
+    SHA-256 of the pinned version, v5.8.1, for x86_64 and aarch64, and
+    stops the install on a mismatch. Affected: every release up to
+    v3.4.4. v2.0 to v3.4.4 downloaded the plugin on Amazon Linux 2 and
+    2023, and v0.9 and earlier downloaded the `docker-compose` 1.27.4
+    binary the same way, on every node. A node that already has a working
+    Compose plugin keeps it.
+  - **The container images.** Five of the seven images named a version
+    and no digest, so a tag that is pushed again would bring other content
+    under the same name. Every image now names its version and the digest
+    of its image index, which covers amd64 and arm64, and CI requires it.
+    Affected: every release up to v3.4.4; nginx has had a digest since
+    v3.4.4 and dcgm-exporter since v2.12.
+  - **Docker's packages on RHEL 9 and Rocky Linux 9.** When the import of
+    the key of Docker's repository failed, the installer set `gpgcheck=0`
+    for that repository and went on, so `dnf` installed Docker's packages
+    without checking their signatures. A network error during the download
+    of the key was enough. The installer now tries the import three times
+    and then stops the install, as it does on Enterprise Linux 10.
+    Affected: v2.6.2 to v3.4.4. The fallback was not seen to fire in our
+    tests.
+  - **Which nodes get these fixes:** the nodes that install this release.
+    The check of the Compose binary and the import of Docker's key are in
+    the step that installs Docker, which a node runs when it has no
+    working Docker and Compose plugin: every new node whose AMI doesn't
+    hold both. The upgrade of a running head or login node skips that
+    step. The images are named by their digests on every node that
+    installs this release: on a head or login node at the upgrade, and on
+    a compute node when it is launched. A node that installs an earlier
+    release gets none of the three: see Upgrade notes, on clusters whose
+    queues, node groups or user data name an earlier release.
+  - **Check, on a RHEL 9 or Rocky Linux 9 node** installed by v2.6.2 to
+    v3.4.4. An upgrade doesn't run that step again, so it doesn't repair a
+    repository file that an earlier install changed:
+
+    ```bash
+    grep -c '^gpgcheck=0' /etc/yum.repos.d/docker-ce.repo
+    sudo sed -i 's/^gpgcheck=0/gpgcheck=1/' /etc/yum.repos.d/docker-ce.repo
+    ```
+
+    The first command prints `0` when the signature check is on. If it
+    prints another number, the second command turns the check on again;
+    `dnf` then imports the key that the file names at the next install.
+  - **What stays as it is.** The installer doesn't pin Docker and the
+    NVIDIA Container Toolkit to a version: they come from their
+    repositories as packages whose signatures the package manager checks,
+    and a pinned version breaks installs when a repository drops an old
+    build.
+  - **Verify:** the first Verify command, and on a new Amazon Linux node
+    that installed Docker with this release, the line
+    `Verified SHA-256 of docker-compose-linux-<arch>` in
+    `/var/log/parallelcluster-monitoring-install.log`.
+- **Grafana's session cookie had no `Secure` attribute.** nginx serves
+  Grafana over HTTPS only, but a browser may send a cookie without that
+  attribute over plain HTTP to the same host, where it can be read on the
+  network path.
+  - **Who, and from where.** Someone on the network path between a user's
+    browser and the head or login node, when the browser is led to make an
+    HTTP request to the host that it reaches Grafana at. Over SSM port
+    forwarding, the host is `localhost`.
+  - **Affected releases.** Every release up to v3.4.4.
+  - **The fix.** `GF_SECURITY_COOKIE_SECURE=true`.
+  - **Verify:** the fifth Verify command.
+- **Prometheus answered requests from every web origin.** By default
+  Prometheus repeats the request's origin in its CORS header. So a web page
+  of another site, open in the browser of someone who reaches
+  `/prometheus/` through SSM port forwarding, could read the Prometheus
+  API: every metric of the cluster.
+  - **Affected releases.** Every release up to v3.4.4.
+  - **The fix.** Prometheus runs with an empty `--web.cors.origin`, and
+    sends no CORS header to any origin. Grafana queries Prometheus from its
+    server, and Prometheus's own pages come from the same origin, so
+    neither needs the header.
+  - **Verify:** the third Verify command.
+- **nginx's TLS key belonged to the cluster's default user, and every
+  installer run made a new one.** v3.4.4 gave the key the mode 0600. Its
+  owner stayed the default user, who could read and replace it. And every
+  installer run and upgrade made a new key and certificate, so a browser
+  that had accepted the certificate met an unknown one after each run.
+  - **Affected releases.** Every release up to v3.4.4.
+  - **The fix.** The key (0600), the certificate and their directory
+    belong to root. The installer keeps both while the node's host name
+    and addresses are the same and the certificate has more than 30 days
+    left, and makes new ones otherwise, or when a file is missing, damaged
+    or readable by other accounts. The upgrade from v3.4.4 keeps the key
+    and certificate that the node has.
+  - **Verify:** the sixth Verify command.
+- **Leftovers in how the stack handles secrets.**
+  - **The install trace went to standard output.** The installer runs
+    under `bash -x`, and the whole trace went where the script's output
+    goes: on ParallelCluster to `cfn-init.log` and, with cluster logs on,
+    to CloudWatch Logs; on AWS PCS to the lifecycle action's log or to
+    `cloud-init-output.log`. The trace shows every command that root runs
+    in the install, with its arguments. It now goes only to
+    `/var/log/parallelcluster-monitoring-install.log`, which only root can
+    read. Standard output has the installer's messages, and a failed
+    install prints the last 80 lines of those. Affected: v2.0 to v3.4.4.
+    In v0.3-beta to v0.9 the trace went to the file
+    `/tmp/monitoring-setup.log` on the node, and v0.1-alpha and v0.2-beta
+    ran without one.
+  - **The new admin password was a command-line argument.** At the first
+    install the installer passed the password to the AWS CLI as an
+    argument, which every local account can read in the process list while
+    the call runs. It now passes it in a file that only root can read, on
+    tmpfs, and deletes the file right after. Affected: v2.0 to v3.4.4, at
+    the first install of a cluster.
+  - **The secrets directory belonged to Grafana's user.**
+    `/run/grafana-secrets` and its files, the admin password and the
+    Cognito client secret, belonged to uid 472, the user that Grafana runs
+    as in its container, which only needs to read them. Grafana's
+    container has always mounted the directory read-only, so Grafana's own
+    process could not write there. Besides root, only a process with uid
+    472 outside that container could have replaced the files, and the
+    stack starts none. They now belong to root, and Grafana's container
+    reads them through the group 472. Affected: v2.0 to v3.4.4.
+  - **A second copy of the role's credentials.** The credentials timer
+    wrote the instance role's key twice. Nothing has read the second file,
+    `/run/prometheus-ec2-creds/credentials`, since v3.4.2. The timer no
+    longer writes it and deletes the one that is there.
+  - **The password's parameter outlives the cluster.** Nothing deletes
+    `/<platform>/<cluster>/grafana/admin-password` with the cluster, and on
+    ParallelCluster a new cluster of the same name takes the old password.
+    The README now says so, with the command:
+
+    ```bash
+    aws ssm delete-parameter --region <region> --name /<platform>/<cluster>/grafana/admin-password
+    ```
+
+  - **Verify:** the sixth and the seventh Verify commands.
+- **Grafana reported usage, checked for updates, and downloaded five apps
+  at whatever version was current.** At its first start on a new data
+  volume, Grafana 13.3 downloads five app plugins from grafana.com without
+  naming a version, and runs them. The stack's dashboards use none of
+  them. By Grafana's defaults it also sends usage counters to
+  stats.grafana.org once a day, and asks grafana.com for newer versions of
+  itself and of its plugins every 10 minutes.
+  - **Affected releases.** The app downloads: v2.9 to v3.4.4. v2.12 to
+    v3.4.4 run Grafana 13.3.2, which downloads the five apps. v2.9 to
+    v2.11 run Grafana 13.0.2, which downloads four of them at its first
+    start, all but Advisor. v2.0 to v2.8 run Grafana 11.2.2, which
+    downloads none. v0.9 and earlier name no Grafana version: what a node
+    downloads depends on the version that it pulled. The reports and the
+    checks are Grafana's defaults, which no release changed.
+  - **The fix.** Grafana sends no usage reports and checks for no updates.
+    Of the five apps it installs one, Metrics Drilldown, at the fixed
+    version 3.4.0, and doesn't load the other four (Advisor, Traces
+    Drilldown, Logs Drilldown and Profiles Drilldown). A node that already
+    has the five apps keeps their files in Grafana's data volume, and
+    Grafana no longer loads the four.
+  - **Verify:** the fifth Verify command.
+- **What this release leaves as it is.** After a reboot, a GPU node can run
+  jobs for some seconds before dcgm-exporter listens on port 9400: 7 and 14
+  seconds were measured. A job that listens there in that time can serve
+  `DCGM_*` series for its own node, and nothing else, since v3.4.4, and not
+  more than one scrape's limit, since this release. slurmd is not made to
+  wait for the exporters: that would keep a node out of Slurm whenever an
+  exporter is slow or broken.
+
+### Fixed
+
+- **Container logs were never rotated.** Docker's default log driver keeps
+  every line, on the disk that also holds Prometheus's data, outside
+  Prometheus's size cap. nginx logs every request and Grafana every query:
+  in a one-hour measurement, one browser tab left open on a node dashboard
+  added log lines at 244 to 513 MB a day. At that rate the 21.6 GB that
+  were free on the test head node's root volume last 6 to 12 weeks.
+  - **Affected releases.** Every release up to v3.4.4, on head and login
+    nodes above all.
+  - **The fix.** Every container's log is rotated: three files of at most
+    10 MB each, so at most 30 MB per container. `docker logs` works as
+    before.
+  - **Check:**
+    `sudo docker inspect --format '{{.Name}} {{.HostConfig.LogConfig.Config}}' $(sudo docker ps -q)`
+    prints `map[max-file:3 max-size:10m]` for every container.
+- **An upgrade left the replaced images on the disk.** Docker Compose
+  pulls the images that a new release names and keeps the old ones, for
+  good.
+  - **Affected releases.** Every release up to v3.4.4, on nodes that are
+    upgraded in place: no release removed an image, so each upgrade that
+    changed one left the old one behind.
+  - **The fix.** The installer removes the images that the node's
+    containers ran before the run and that the release no longer names,
+    once the new containers run. It uses `docker image rm` without force
+    and never prunes, so it leaves an image that a container uses, and
+    every image that isn't the stack's. Images that upgrades before this
+    release left stay: see Upgrade notes.
+  - **Check**, after the upgrade, on the head or login node:
+
+    ```bash
+    sudo grep -E '^\[monitoring-install\] (Removed|Kept) image ' /var/log/parallelcluster-monitoring-install.log
+    ```
+
+    It prints what the upgrade did with each replaced image:
+    `[monitoring-install] Removed image <reference>, which this release no longer runs`,
+    or
+    `[monitoring-install] Kept image <reference>: in use or already removed`
+    when Docker removed nothing. It prints nothing after a run that
+    replaced no image.
+- **Grafana logged two errors at every start.** `Failed to read plugin
+  provisioning files from directory` and `can't read alerting provisioning
+  files from directory`: Grafana looks for a `plugins` and an `alerting`
+  directory next to the stack's dashboards and data sources, and neither
+  existed. The errors never affected a dashboard.
+  - **Affected releases.** v2.0 to v3.4.4. Grafana 11.2.2, 13.0.2 and
+    13.3.2, the three versions that these releases run, each log both
+    lines.
+  - **The fix.** Both directories exist, each with a README and no
+    provisioning file.
+  - **Check**, on the head or login node:
+
+    ```bash
+    sudo docker logs grafana 2>&1 | grep -c 'provisioning files from directory'
+    ```
+
+    It prints `0`. On an earlier release it prints `2` for each start of
+    the container.
+- **The README's AWS PCS command for Slurm's metrics removed the cluster's
+  other Slurm settings.** `aws pcs update-cluster` replaces the whole list
+  of custom settings, and the command passed only the two that the stack
+  needs: a cluster with `MinJobAge` set lost it.
+  - **Affected releases.** The README of v2.1 to v3.4.4, which is every
+    release with AWS PCS support. A cluster is affected when it had other
+    custom Slurm settings at the time the command ran.
+  - **The fix.** The README's command reads the cluster's settings first
+    and sends them back with the two:
+
+    ```bash
+    settings="$(aws pcs get-cluster --region <region> --cluster-identifier <cluster-id> \
+            --query 'cluster.slurmConfiguration.slurmCustomSettings' --output json |
+        jq -c '(. // []) as $all
+            | ([$all[] | select(.parameterName == "CommunicationParameters") | .parameterValue | split(",")[]]
+               + ["enable_http"] | unique | join(",")) as $communication
+            | [$all[] | select(.parameterName != "MetricsType" and .parameterName != "CommunicationParameters")]
+              + [{parameterName: "MetricsType", parameterValue: "metrics/openmetrics"},
+                 {parameterName: "CommunicationParameters", parameterValue: $communication}]')"
+    aws pcs update-cluster --region <region> --cluster-identifier <cluster-id> \
+        --slurm-configuration "{\"slurmCustomSettings\": ${settings}}"
+    ```
+
+  - **If you ran the earlier command** on a cluster with other custom
+    settings, the cluster no longer has them, and this command can't
+    bring them back. Set them again, and then run this command: an
+    `update-cluster` call that names only your own settings removes the
+    stack's two.
+  - **Check:**
+
+    ```bash
+    aws pcs get-cluster --region <region> --cluster-identifier <cluster-id> \
+        --query 'cluster.slurmConfiguration.slurmCustomSettings' --output table
+    ```
+
+    It lists the cluster's custom Slurm settings, each name once:
+    `MetricsType` with `metrics/openmetrics`, `CommunicationParameters`
+    with `enable_http` among its values, and every other setting of the
+    cluster, such as `MinJobAge`.
+- **The README's command for the admin password failed on AWS PCS.** It
+  named the cluster's name, and the installer names the parameter by the
+  cluster's ID, so the command answered `ParameterNotFound`.
+  - **Affected releases.** The README of v2.1 to v3.4.4, on AWS PCS only:
+    the installer has named the parameter by the cluster's ID since v2.1,
+    its first release for AWS PCS. On ParallelCluster the command worked.
+  - **The fix.** The README prints one command per platform:
+
+    ```bash
+    aws ssm get-parameter --region <region> \
+        --name /parallelcluster/<cluster-name>/grafana/admin-password \
+        --with-decryption --query Parameter.Value --output text
+    ```
+
+    ```bash
+    aws ssm get-parameter --region <region> \
+        --name /pcs/<cluster-id>/grafana/admin-password \
+        --with-decryption --query Parameter.Value --output text
+    ```
+
+  - **Check:** with the ID of an AWS PCS cluster (`pcs_...`), the second
+    command prints the password.
+
+### Changed
+
+- **Component versions.** Prometheus v3.17.0 (from v3.16.0), Grafana 13.3.3
+  (from 13.3.2), the Pushgateway v1.11.5 (from v1.11.4), dcgm-exporter
+  4.10.0 with DCGM 4.8.0 (from 4.9.0 with DCGM 4.7.0), and Docker Compose
+  v5.8.1 on Amazon Linux (from v5.8.0). node_exporter v1.13.1, nginx 1.30.9
+  and cloudwatch-exporter v0.19.0 are unchanged, and now pinned by digest.
+  The Pushgateway's v1.11.5 is a build with Go 1.27.3, which fixes
+  vulnerabilities in Go's standard library.
+- **The Pushgateway is off by default** (see Security).
+- **`ComputeNodeNotMonitored`'s description** names the scrape limit among
+  its causes.
+- **CI tools.** shellcheck v0.12.0, PyYAML 6.0.5, and the unit tests also
+  on Python 3.15. ci.yml also runs every Monday, on `main`.
+- **`test-clusters/`** gives the ParallelCluster head node
+  `AmazonSSMManagedInstanceCore` and the rendered policy, in place of five
+  broad AWS-managed policies, and the AWS PCS login node only its rendered
+  policy.
+
+### Added
+
+- **`iam/monitoring-login-node-policy.json`** and
+  **`iam/render-policy.sh --platform pcs`**, the policy of an AWS PCS login
+  node (see Security).
+- **`post-install.sh --pushgateway=on|off`**, and `PUSHGATEWAY=on|off` for
+  an `install.sh` re-run.
+- **`SECURITY.md`**: where to report a vulnerability.
+- **A watch on the pinned versions.** `.github/dependabot.yml` covers the
+  GitHub Actions and the Python packages of the CI tools.
+  `.github/ci/check-pins.py`, which `.github/workflows/pins.yml` runs every
+  Monday, covers what Dependabot can't read: every image of
+  `compose/*.yml` still resolves to its pinned digest for amd64 and arm64,
+  and no pin is behind the newest stable version of its upstream project.
+- **CI.** `.github/ci/check-configs.sh` also checks Grafana's settings,
+  Prometheus's CORS flag, the Pushgateway's profile, scrape job and nginx
+  route in both states, log rotation, a version and a digest on every
+  image, and which services share the host's PID namespace.
+
+### Documentation
+
+- README:
+  - every install snippet names this release, and one note says what that
+    means, how to upgrade, and how to follow the newest release with
+    `latest`;
+  - the quick start alternative with five broad AWS-managed policies is
+    gone;
+  - the AWS PCS quickstart: the settings command, the rendered policy for
+    the login node, and a new section on what a replaced login node loses
+    and how to reboot it through Slurm;
+  - the admin password: one command per platform, and the command that
+    deletes the parameter with the cluster;
+  - a section on the Pushgateway under Installer options;
+  - where Amazon RES stands: 2026.09 is its final release, which AWS
+    supports until 2027-09-30. This project keeps RES monitoring working
+    until then and adds nothing new to it;
+  - networks whose only way out is an HTTP proxy are not supported yet;
+  - the Security section says who can read the Grafana admin password and
+    the Cognito settings on each kind of node, and describes the scrape
+    limit, the Pushgateway's default, Grafana's cookie and downloads,
+    Prometheus's CORS answer and the TLS key;
+  - the Roadmap no longer lists a managed Grafana and Prometheus path.
+- `docs/public-access.md`: a gate in front of Grafana is a required step,
+  a security group for the load balancer that admits only your address
+  ranges, with a sign-in at the load balancer recommended on top. It says
+  what a load balancer that is open to the internet exposes, and how to
+  check the setup.
+- `iam/README.md` describes the three policies, what each allows and
+  doesn't, and their checks with IAM Access Analyzer and the IAM policy
+  simulator.
+- `cognito/README.md`, `docs/imds-secured-design.md`,
+  `docs/cost-estimates.md` and `docs/slurm-metrics.md` follow the changes
+  to the secrets' owners, the credentials file, the Pushgateway and the
+  scrape limit.
+- `docs/custom-ami.md` and `parallelcluster-setup/` name this release in
+  the AMI build component's address and in the example configuration.
+
+### Tests and CI
+
+#### Added
 
 - **An installer harness, `tests/installer/`.** It runs the real
   `post-install.sh` and `installer/install.sh` as root in containers of the
@@ -18,16 +1806,17 @@ action.
     configuration; an Amazon RES desktop.
   - **Scenarios.** A first boot and a re-run, with the OS bootstrap and on a
     node that has a container runtime; `latest`; `--compute-failure`;
-    `--prometheus-retention-size`; `--offline` and the AMI bake; Amazon RES
-    discovery; the Cluster Logs dashboard; the containers' AWS credentials;
-    and the change between the Slurm exporter and native Slurm metrics.
+    `--prometheus-retention-size`; `--pushgateway`; `--offline` and the AMI
+    bake; Amazon RES discovery; the Cluster Logs dashboard; the containers'
+    AWS credentials; and the change between the Slurm exporter and native
+    Slurm metrics.
   - **Operating systems.** Amazon Linux 2023 and 2, Ubuntu 22.04, 24.04 and
     26.04, RHEL 9 and 10 (UBI images), Rocky Linux 9 and 10, pinned by
     digest.
   - **What stands in.** Stub commands answer for GitHub, IMDS, the AWS CLI,
     Docker and systemd. No container of the stack starts and nothing calls
     AWS, so the harness doesn't replace a test on a cluster.
-  - `tests/installer/matrix.sh pr` runs the 50 runs that need no network:
+  - `tests/installer/matrix.sh pr` runs the 52 runs that need no network:
     their containers have none. `tests/installer/matrix.sh full` adds 24
     runs that install Docker, the Compose plugin and the NVIDIA Container
     Toolkit from package repositories.
@@ -59,7 +1848,7 @@ action.
 - **[tests/README.md](tests/README.md)** says how to run every check
   locally.
 
-### Fixed
+#### Fixed
 
 - **Four tests failed when the test runner ignores SIGHUP**, for example
   under `nohup`: two of `test_installer_restarts.py` and two of
@@ -68,7 +1857,7 @@ action.
   start their processes with the default action for SIGHUP, and run a second
   time with SIGHUP ignored.
 
-### Not covered
+#### Not covered
 
 - **The running stack.** No job starts the head node's containers, so
   Grafana's provisioning, the path from nginx to Grafana, and Prometheus's
@@ -86,10 +1875,433 @@ action.
   Enterprise Linux 9 image that has `curl-minimal` instead of `curl`.
 - **The installer's package fallbacks** on a node that has Docker but lacks
   jq or python3, and its wait loops.
-- **Upstream versions:** whether each pinned container image exists for both
-  architectures, and whether a newer version is out.
+- **Upstream versions.** Since this release, `pins.yml` checks every week
+  that each pinned container image exists for both architectures, and that
+  no pinned version is behind its upstream project: see "A watch on the
+  pinned versions" above. Nothing watches the operating system images that
+  the harness pins by digest in `tests/installer/images`, or what the
+  installer takes from package repositories without a version: Docker, the
+  NVIDIA Container Toolkit and the operating systems' packages.
 - **The docs' content:** external links, and the commands and version
-  numbers that the docs give, apart from the Prometheus reload command.
+  numbers that the docs give, apart from the Prometheus reload command
+  and, since this release, the release that the install snippets name and
+  the versions in the README's Components table.
+
+### Upgrade notes
+
+- **New clusters:** use the snippets of this release's README, which name
+  `vNEXT`. Give the head node `AmazonSSMManagedInstanceCore` and the
+  rendered policy, and an AWS PCS login node only its rendered policy.
+- **Running clusters:** run the upgrade under Security on the
+  ParallelCluster head node or the AWS PCS login node, then change the
+  role's policy as the Security entry on the node's role says. Nothing has
+  to be run on a compute node. It gets this release when it installs it:
+  when it is launched, where its queue or node group names `vNEXT` or
+  `latest`. Compute nodes that are running keep the release that they
+  installed until they are replaced.
+- **Clusters whose queues, node groups or user data name an earlier
+  release** keep it on every node that launches: earlier tags are not
+  changed. A node that installs v3.4.4, for example, still:
+  - downloads the Docker Compose binary without a check and runs it as
+    root, on Amazon Linux 2 and 2023;
+  - installs Docker's packages without signature checks when the import
+    of the key fails, on RHEL 9 and Rocky Linux 9;
+  - pulls every image but nginx and dcgm-exporter by its tag, without a
+    digest;
+  - runs its containers without log rotation;
+  - prints its install trace to standard output, where the script address
+    names v3.4.4 too.
+
+  The first two happen where the node installs Docker, which it does
+  unless its AMI holds Docker and the Compose plugin. On a running
+  cluster, nothing else brings those two fixes: the upgrade of the head or
+  login node doesn't install Docker again.
+
+  Move the version to `vNEXT`, in the script address and in its argument:
+  in each queue's `Script` and `Args` with `pcluster update-cluster`,
+  which needs a `QueueUpdateStrategy` or a stopped compute fleet for that
+  change, and on AWS PCS in the compute node groups' node lifecycle
+  action or user data. The same holds for Amazon RES desktops, in the
+  project's launch script. Nodes that are running keep their release
+  until they are replaced. The Check of the Security entry on the install
+  snippets prints the release that a node installed.
+- **The AWS PCS login node group is the exception.** A change of its
+  version or of its arguments is an update of the node group, for which
+  AWS PCS replaces the login node, and the new one starts without the
+  monitoring history: see "What a replaced login node loses" in the
+  README. So the upgrade under Security runs on the login node itself,
+  and the node group keeps what it names. Whenever AWS PCS replaces the
+  login node, the new one installs what the node group names, without
+  what an installer run saved on the old one:
+  - a node group that names an earlier release installs that release
+    again: run the upgrade on the new login node too;
+  - a node group without `--pushgateway=on` among its arguments, or in
+    its user data, leaves the new login node without the Pushgateway once
+    it runs this release. If you push metrics of your own, pass the
+    option to the upgrade again, or turn the Pushgateway on as the
+    Security entry on it says.
+
+  Or change the node group at a time when a new login node is acceptable:
+  its version to `vNEXT`, with `--pushgateway=on` among its arguments if
+  you push metrics of your own.
+- **Custom AMIs** hold the images of the release that their build
+  installed: for v2.12 to v3.4.4, node_exporter v1.13.1 and, on a GPU
+  AMI, dcgm-exporter 4.9.0. A GPU node on such an AMI that installs this
+  release pulls dcgm-exporter 4.10.0 when it is launched: rebuild the AMI
+  (`docs/custom-ami.md`) so that nodes don't pull the new image.
+  node_exporter's version is the same, and this release names it by its
+  digest. Compute nodes that held the image from v3.4.4's install, as such
+  an AMI does, didn't pull it again when they installed this release:
+  Compose started the container from the image on the disk, and on the GPU
+  node no DNS query for the registry was seen. A node of a custom AMI was
+  not tried. Queues in the offline boot mode stay on the release that their
+  AMI holds: to move them, rebuild the AMI and change the queue, as
+  "Upgrades" in `docs/custom-ami.md` says.
+- **The Pushgateway goes,** with its container, its scrape job and its
+  nginx route, unless you pass `--pushgateway=on`. `/pushgateway/` then
+  answers 404. v3.4.4's third Verify command no longer lists port 9091
+  unless the Pushgateway is on.
+- **Every container of the head or login node is recreated once.** The
+  landing page and Grafana pause, Prometheus misses some scrapes, and the
+  containers' old logs go.
+- **The upgrade removes the images that it replaces:** from v3.4.4,
+  Prometheus v3.16.0, Grafana 13.3.2 and the Pushgateway's. It keeps the
+  images that this release still runs under the same version. Images that
+  earlier upgrades left stay. To see them, with the images in use:
+
+  ```bash
+  sudo docker image ls --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}} {{.ID}} {{.Size}}' | grep -E '^(prom/(prometheus|pushgateway|cloudwatch-exporter)|grafana/grafana|quay.io/prometheus/node-exporter|nginx|nvcr.io/nvidia/k8s/dcgm-exporter):'
+  ```
+
+  A line whose digest is one that the first Verify command prints is an
+  image in use; this release's own pulls show `<none>` as their tag. Every
+  other line is an older image: `sudo docker image rm <ID>` removes it,
+  and Docker refuses when a container uses it.
+- **Container logs are rotated:** at most three files of 10 MB per
+  container.
+- **Grafana:**
+  - it sends no usage reports and checks for no updates, and of its apps
+    it loads only Metrics Drilldown, at version 3.4.0. It no longer loads
+    the Traces, Logs and Profiles Drilldown apps and Advisor; their files
+    stay in the data volume of a node that had them;
+  - its session cookie is `Secure`: it works over HTTPS only, which is how
+    nginx serves Grafana.
+- **Prometheus:**
+  - it sends no CORS header, so a web page of another origin can't read
+    its API. Grafana is not affected;
+  - it refuses a scrape of a compute node or RES desktop over 50,000
+    samples or 10 MB. If you export that much from one node through
+    node_exporter's textfile collector, the node shows as down and
+    `ComputeNodeNotMonitored` fires: export less from that node;
+  - its targets page has a new scrape pool on ParallelCluster,
+    `ec2_instances_head_node`. The series of the head node keep
+    `job="ec2_instances"`;
+  - if you maintain your own `prometheus.yml`, take over the two limits of
+    the `ec2_instances` and `res_instances` jobs, the head node's scrape
+    configuration, and the `# BEGIN pushgateway` and `# END pushgateway`
+    lines, between which the installer puts the Pushgateway's job.
+- **nginx's TLS key and certificate are kept** across installer runs and
+  upgrades, and belong to root. A browser that accepted the certificate
+  keeps it.
+- **`/run/grafana-secrets` belongs to root,** with the group 472 and the
+  modes 0750 and 0640. Besides root, only a process with the group 472 can
+  read it, as Grafana's container does; uid 472 alone no longer can.
+- **`/run/prometheus-ec2-creds/credentials` is gone.** The containers read
+  `process.json` since v3.4.2. A script of your own that read the old file
+  must use `process.json`, through `credential_process`, as
+  `/etc/aws-parallelcluster-monitoring/aws/config` does.
+- **The install trace is no longer on standard output:** not in
+  `cfn-init.log`, CloudWatch Logs, the AWS PCS lifecycle log or
+  `cloud-init-output.log`. It is in
+  `/var/log/parallelcluster-monitoring-install.log`, for root. A failed
+  install prints the last 80 lines of the installer's output, not of the
+  trace.
+- **On RHEL 9 and Rocky Linux 9, an install fails when the key of Docker's
+  repository can't be imported,** after three attempts. It used to go on
+  without signature checks. On compute nodes, `--compute-failure=continue`
+  keeps such a failure like any other.
+- **On Amazon Linux, a new node that installs this release gets the
+  Compose plugin v5.8.1,** checked against its SHA-256. A node that has
+  Docker and a working Compose plugin keeps it: a head or login node at
+  the upgrade, and a node on a custom AMI that holds both.
+- **The IAM policies changed.** The policies that existing roles have keep
+  working with this release. The new ones take rights away: see the
+  Security entry on the node's role for the commands. With a customer
+  managed key on the Cognito parameter, add `kms:Decrypt` on that key
+  first. On AWS PCS, the login node's role then has the rendered policy
+  and no `AmazonSSMManagedInstanceCore`, as on a new cluster. With the
+  rendered policy alone, Session Manager, port forwarding and Run Command
+  work on the login node. Other Systems Manager features, such as State
+  Manager, Patch Manager and Inventory, need actions of the managed policy
+  that the rendered policy doesn't have: a login node that uses them gets
+  those actions in a policy of your own, as step 2 of that entry says.
+- **The docs' snippets name a release.** A cluster created from them
+  installs that release at every boot, until you change the version. A
+  cluster created with `main` and `latest` keeps following the newest
+  release.
+- **`test-clusters/`:** `pc-create.sh`, its dry run included, creates the
+  IAM policy `PREFIX-pc-monitoring`, and `pcs-create.sh` creates
+  `PREFIX-pcs-login`. `teardown.sh` deletes both.
+
+### Validation
+
+This release was validated live on 2026-12-19 in us-east-1, on five
+clusters: three with Amazon Linux 2023 and two with RHEL 9.9. The
+ParallelCluster head nodes were c6i.large, with `Imds.Secured: true`:
+
+- ParallelCluster 3.16.3, Amazon Linux 2023, native Slurm metrics,
+  CloudWatch logs on, a static c6i.large compute node and a static
+  g4dn.xlarge GPU node with a Tesla T4: created with v3.4.4 and upgraded
+  in place;
+- AWS PCS, Slurm 26.05, standard configuration, the AWS PCS sample AMI for
+  Amazon Linux 2023, a login node and a static c6i.large compute node:
+  created with v3.4.4 and upgraded in place. Both node groups then got the
+  README's node lifecycle files with `update-compute-node-group`, and AWS
+  PCS replaced both nodes, which installed this release;
+- ParallelCluster 3.16.3, Amazon Linux 2023, native Slurm metrics,
+  CloudWatch logs on, a static c6i.large compute node and a static
+  g4dn.xlarge GPU node: created with this release from the README's
+  quickstart;
+- ParallelCluster 3.16.3, RHEL 9.9, native Slurm metrics, no compute node:
+  created with v3.4.4 and upgraded in place;
+- ParallelCluster 3.16.3, RHEL 9.9, native Slurm metrics, no compute node:
+  created with this release.
+
+The two RHEL 9.9 head nodes served the checks of the item "RHEL 9, and
+Docker's repository" below. Every other check ran on the three clusters
+with Amazon Linux 2023.
+
+The commands of this section, and those that this release adds or changes
+in the README and the docs, ran as printed, but for two, whose subjects
+the list at the end names: the launch script of an Amazon RES project in
+the README, and the load balancer's command in `docs/public-access.md`.
+They ran by the cluster's default user on the nodes, by root for the user
+data blocks, and from a workstation for the AWS CLI and `pcluster`
+commands, with the branch under test in place of vNEXT, the placeholders
+replaced, and the compute nodes' policy under another name. The test
+fixtures were a test exporter on port 9400 of the compute nodes without a
+GPU, where nothing of the stack listens, marker series pushed to the
+Pushgateway while it was on, and on one RHEL node the state that an
+earlier install left when the import of Docker's key failed. These checks
+passed:
+
+- **The upgrade from v3.4.4.** On the ParallelCluster head node and on the
+  AWS PCS login node, the upgrade command ended without an error and
+  recreated every container once. Probed every 0.2 seconds, the landing
+  page didn't answer for at most 0.5 seconds, and Grafana's health endpoint
+  for at most 9.8 seconds. The Pushgateway's container, image, scrape job
+  and nginx route were gone. Both nodes kept Prometheus's history,
+  Grafana's database, and nginx's key and certificate, with the same
+  fingerprint. The Verify commands printed what Security describes, on the
+  upgraded nodes, on the new cluster and on the new login node, and before
+  the upgrade what it says of v3.4.4. On the new cluster's head node, a
+  size cap set with `--prometheus-retention-size=20GB` was still in place
+  after the upgrade command ran again without the option, and that run
+  recreated no container.
+- **Scrape limits.** On each cluster, the test exporter served 49,000
+  samples, which Prometheus stored, and then 51,000: Prometheus refused the
+  scrape with `sample limit exceeded`, the target showed as down, and
+  nothing of that scrape was stored. On the new cluster a body of 12 MB got
+  `body size limit exceeded`. The head node's own scrape configuration had
+  no limit, and its series kept `job="ec2_instances"`.
+- **The node's role.** On the upgraded ParallelCluster cluster after the
+  commands of step 1, and on AWS PCS after those of step 2, the check of
+  step 3 printed `explicitDeny` twice, where it had printed `allowed`
+  twice. A real `put-parameter --overwrite` with the node's role, with the
+  value that the parameter already had, succeeded with the earlier policy
+  and failed with an explicit deny with the new one, and the role could not
+  create the Cognito parameter. On the new cluster and on the new login
+  node, whose roles had the new policy from the start, the installer
+  created the admin password: CloudTrail recorded one `PutParameter` by the
+  node's role, without overwrite. IAM Access Analyzer reported no finding
+  for either rendered policy. With the rendered policy alone on the AWS PCS
+  login node's role, Run Command, a Session Manager session and a port
+  forward to port 443 worked, on the upgraded login node, on the new one
+  and after its reboot. With the new policies the refresh timers ran
+  without an error, and so did the cost collector, on AWS PCS once the
+  policy had the fix described below. The Cluster Logs dashboard's queries
+  answered, and the head node's role read a Cognito parameter under the
+  default key, after which Grafana's sign-in page showed the Cognito link.
+- **The Pushgateway.** After the upgrade, port 9091 had no listener,
+  Prometheus no `pushgateway` job and nginx no route: `/pushgateway/`
+  answered 404 on the node and from a compute node. The upgrade command
+  with `--pushgateway=on`, and on AWS PCS `PUSHGATEWAY=on` with
+  `install.sh`, started only the Pushgateway's container, v1.11.5 by its
+  digest, and paused nothing else. `/pushgateway/` then answered 200 on the
+  node and 403 from a compute node. Of a push by the default user,
+  Prometheus kept the marker series under `node_*` and under names of their
+  own, and dropped those under the stack's names. A later installer run
+  kept the choice, and `PUSHGATEWAY=off` removed the container, its image,
+  the job and the route.
+- **The install snippets.** The cluster created from the README's
+  quickstart installed this release on its three nodes. The Check printed
+  this release's heading on every node that installed it, and v3.4.4's on a
+  node that had not. `pcluster update-cluster`, with a
+  `QueueUpdateStrategy`, moved one queue to this release: its node was
+  replaced and installed it, and the other queue's node kept v3.4.4.
+- **Downloads.** On Amazon Linux 2023, the six nodes that installed
+  Docker with this release logged
+  `Verified SHA-256 of docker-compose-linux-x86_64` and ran the Compose
+  plugin v5.8.1, and the upgraded head and login nodes kept their plugin,
+  v5.8.0. Every container of every node that installed this release ran an
+  image named by its version and its digest.
+- **RHEL 9, and Docker's repository.** The RHEL 9.9 head node created
+  with this release installed it without an error. Its install log showed
+  one import of the key of Docker's repository, before `dnf` installed
+  Docker's packages, and the RPM database held the key. On both RHEL
+  nodes the first command of the check under Security printed `0`, and
+  the second changed nothing in the repository file. On the node created
+  with v3.4.4, the line that the earlier installer ran when the import
+  failed then set `gpgcheck=0` in the file's four sections, and Docker's
+  key was taken out of the RPM database, as on a node where the import
+  had failed. The upgrade command ended without an error there, skipped
+  the step that installs Docker, and left the file as it was: the first
+  command printed `4`. In that state `dnf` reinstalled a package of the
+  repository without a key in the RPM database. The second command gave
+  the file the content that it had after the install, and the first
+  printed `0`. At the next reinstall of that package, `dnf` imported the
+  key from the address that the file names, and the RPM database held it
+  again. On that node the upgrade recreated every container once, the
+  landing page didn't answer for at most 0.9 seconds and Grafana's health
+  endpoint for at most 14.3 seconds, and the installer logged that it
+  kept nginx's key and certificate, which then belonged to root. The
+  Verify commands printed what Security describes on both nodes, and
+  before the upgrade what it says of v3.4.4.
+- **The trace and the secrets.** On the nodes that installed this release,
+  `cfn-init.log` and its CloudWatch Logs stream, `cloud-init-output.log`
+  and the AWS PCS lifecycle action's log held no line of the installer's
+  trace: with v3.4.4, the lifecycle action's log of the login node held 545
+  trace lines. The install log, with the trace, had mode 600 and belonged
+  to root. On the two nodes where the installer created the admin password,
+  and on the upgraded head node, the password's value was in none of these
+  logs, in the journal or in the containers' logs. A process with uid 472
+  and another group could not read the password file, and one with the
+  group 472 could. nginx's key and certificate belonged to root, and an
+  installer re-run logged that it kept them.
+- **Grafana.** The DNS queries of the new cluster's head node were captured
+  from before its install on. At its first start Grafana looked up
+  grafana.com and storage.googleapis.com, for the download of Metrics
+  Drilldown, and neither name in the 42 minutes after it, in which
+  installer runs recreated the Grafana container. On the upgraded head
+  node, a capture from 14 to 27 minutes after the upgrade saw no such
+  query. Grafana loaded one app, Metrics Drilldown 3.4.0, also on the
+  upgraded nodes, whose volumes keep the files of the five. Its two session
+  cookies had the `Secure` attribute, and the sign-in worked through SSM
+  port forwarding. Its log held none of the two errors of Fixed, and four
+  on v3.4.4, two for each start.
+- **Container logs and replaced images.** 120,000 requests to nginx left
+  three log files, the two full ones of 10 MB each, and `docker logs` kept
+  working. The upgrade's log named the three images that it removed and the
+  two that it kept, as the Check of Fixed prints them, and Docker refused
+  to remove an image that a container used. A compute node and a GPU node
+  that held v3.4.4's images, as a custom AMI of v3.4.4 does, installed this
+  release in place: Compose started node_exporter from the image on the
+  disk and pulled only dcgm-exporter 4.10.0.
+- **The AWS PCS settings and the password commands.** The README's settings
+  command ran on the AWS PCS cluster, whose settings held `MinJobAge` and
+  the two metrics settings. The cluster was active again within 4 minutes,
+  and the Check listed each of the three names once. On both platforms, the
+  README's command for the admin password printed the value of the node's
+  password file, compared by their SHA-256. After the README's
+  `delete-parameter` command, the new login node created the parameter
+  again.
+- **Component versions.** On the new cluster's GPU node, dcgm-exporter
+  4.10.0 exported the same 37 metric names as 4.9.0 on the upgraded
+  cluster's, and the GPU dashboards answered. Prometheus was v3.17.0 and
+  Grafana 13.3.3 on every head and login node that installed this release.
+- **The credentials' expiry.** On the upgraded head node and the upgraded
+  login node, with the refresh timer stopped, the containers' credentials
+  file got an expiry 5 minutes ahead, and 2 minutes later a made-up key.
+  Prometheus, Grafana and cloudwatch-exporter used the key that they had
+  loaded until it expired, and then read the file again without a restart:
+  each one's AWS calls began to fail between 290 and 309 seconds after the
+  start, with the made-up key. Prometheus's calls worked again once the
+  file held the role's key again, about 395 seconds after the start, and
+  cloudwatch-exporter's and Grafana's between 530 and 544 seconds, when the
+  made-up key had expired. No container restarted. v3.4.4 had behaved the
+  same on both nodes before the upgrade.
+- **A replaced AWS PCS login node, and its reboot.** The new login node
+  started as the README says: without Prometheus's history, with a new
+  Grafana database, with cost totals from zero, and without the
+  Pushgateway, which was on when the old node was replaced. After `sudo
+  "$(command -v scontrol)" reboot` with the node's name from `scontrol show
+  nodes`, the instance was the same and booted 13 seconds after the
+  command. Its five containers had started again 50 seconds after the
+  command, and its five timers were active. Prometheus's oldest data was
+  older than the reboot, Grafana's data volume was the same, and no install
+  ran again. Seven minutes later AWS PCS had not replaced the node.
+- **The docs.** The security group commands of `docs/public-access.md`
+  created a group that admits port 443 from the VPC's address range only,
+  its check printed `401` and `403` from a compute node against the head
+  node's private address, and its cleanup commands removed the group.
+  `test-clusters/pc-create.sh --dryrun` passed and gave the head node
+  `AmazonSSMManagedInstanceCore` and the rendered policy only, and
+  `teardown.sh` deleted its policies. `check-pins.py images` found the
+  seven images at their digests for both architectures, and `check-pins.py
+  upstream` no pin behind its upstream version.
+- **No regression.** v3.4.2's and v3.4.4's Verify commands, v3.4.3's Check
+  commands and v3.4.4's check of the queue policy printed what those notes
+  describe, on the upgraded nodes, on the new cluster and on the new login
+  node. v3.4.4's third Verify command listed port 9091 only while the
+  Pushgateway was on, and its check of Amazon RES discovery printed `0`: no
+  node had discovery on. Across the upgrade, the only metric names that
+  went were those of the Pushgateway's own target and of what had been
+  pushed to it, and the label sets of `up` differed only by that target.
+  Run through Grafana minutes before the upgrade and again after it, the
+  424 panel queries of the ParallelCluster cluster and the 337 of AWS PCS
+  failed in neither run and lost no series. Signed in as admin through
+  nginx with a session cookie, every dashboard rendered without an error
+  before and after the upgrade, on the new cluster and on the new login
+  node: 13 on ParallelCluster and 12 on AWS PCS. The landing page, the
+  redirect from `http://`, Grafana's health and login pages and
+  `/prometheus/` (200 on the node and through SSM port forwarding, 403
+  through the node's private address) answered as before.
+
+Validation found one defect in this release, in the new policy of the AWS
+PCS login node, and fixed it. The policy allowed
+`pcs:ListComputeNodeGroups` on the cluster, which is the resource that
+AWS's service reference names for the action. AWS PCS checks the action
+against the cluster's node groups, and denied the call. On the new login
+node, whose role had the rendered policy alone, the cost collector's `pcs`
+stage failed at every attempt, and Cluster Costs showed the node group's ID
+in place of its name. The upgraded login node had passed the same check
+minutes after its role got the policy: it still held the list of node
+groups, which the collector reads again once an hour. The policy now names
+the cluster and its node groups for that action. With it the call was
+allowed, at every attempt from 6 minutes after the change, the stage
+passed, and the checks of the role passed again. Two more changes came out
+of the validation. GitHub's code scanning flagged a regular expression of a
+new unit test, which the test now does without: no node runs it. And the
+README's line on Grafana's one download now names both hosts that the
+capture saw.
+
+Not validated live: Amazon Linux 2, Ubuntu, RHEL 10 and Rocky Linux, where
+the installer harness runs the installer in CI, with the import of Docker's
+key on Rocky Linux 9 in its full matrix; on RHEL 9, a compute node and
+every check other than those of its item above; arm64; ParallelCluster 3.14
+and 3.15, and with them the Slurm exporter path, which the unit tests and
+the harness's `slurm-metrics` scenario cover; a real Amazon RES environment
+with the launch script of its project, the limit of its `res_instances` job
+and RES discovery across the upgrade, which the unit tests and the harness
+cover; GPUs other than a Tesla T4, and GPU nodes on AWS PCS; a key of the
+instance role that expires at its own time; a sign-in through Amazon
+Cognito, whose settings were made up for the test; a customer managed key
+on the Cognito parameter; the load balancer, its certificate, its DNS
+record and its sign-in in `docs/public-access.md`; State Manager, Patch
+Manager and Inventory on a login node with a policy of your own; the AWS
+GovCloud (US) and China Regions, for which the unit tests render both
+policies; a boot from a custom AMI, the AMI build and the offline boot
+mode; a cluster configuration, a launch template or a node group created
+with the README's examples of `--compute-failure=continue`,
+`--prometheus-retention-size` and `--pushgateway=on`, whose options ran
+through the user data blocks and the upgrade command; a failed install, a
+Compose download that doesn't match its checksum, and a new key and
+certificate for nginx after 30 days or a change of the node's names, which
+the unit tests and the harness cover; the AWS PCS settings command on a
+cluster with other `CommunicationParameters` values, which a unit test
+covers; `test-clusters/pcs-create.sh`, and `pc-create.sh` beyond its dry
+run; and upgrades from releases other than v3.4.4.
+
 ## v3.4.4 — 2026-12-18
 
 Security fixes, and two bug fixes. Prometheus no longer keeps series under

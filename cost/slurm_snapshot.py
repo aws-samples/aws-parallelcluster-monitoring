@@ -28,9 +28,10 @@ It then writes:
         collector wrote it. Left as it is when squeue failed.
     /var/lib/prometheus/node-exporter/slurm_snapshot.prom
         each command's health and, with SLURM_METRICS_SOURCE=native, for the
-        commands that succeeded: the node states, CPUs and CPU load per
-        partition, the pending jobs per reason, the memory of the running
-        jobs per user and per account, and the RPC statistics.
+        commands that succeeded: the node states and CPUs of the cluster,
+        each node once; the node states, CPUs and CPU load per partition;
+        the pending jobs per reason; the memory of the running jobs per user
+        and per account; and the RPC statistics.
 
 Configuration comes from the environment (the unit's EnvironmentFile,
 /etc/aws-parallelcluster-monitoring/slurm-snapshot.env): PLATFORM
@@ -127,6 +128,11 @@ FAMILIES = (
      "Wall time of the Slurm command in the last snapshot."),
     ("slurm_snapshot_nodes", "count",
      "Nodes in at least one partition by sinfo state, each node once."),
+    ("slurm_snapshot_cpus", "count",
+     "CPUs of the nodes in at least one partition as sinfo counts them: allocated, idle, other and total, "
+     "each node once."),
+    ("slurm_snapshot_node_cpus", "count",
+     "CPUs of the nodes in at least one partition by sinfo state, each node once."),
     ("slurm_snapshot_partition_nodes", "count",
      "Nodes of the partition by sinfo state."),
     ("slurm_snapshot_partition_node_cpus", "count",
@@ -949,11 +955,16 @@ def node_cpu_load(value):
 def add_node_families(fam, records):
     """The node families from scontrol's node records (design D6): each
     node's sinfo state and CPUs, summed per partition and state, and each
-    node once, by state, for the cluster. Nodes without a partition and
+    node once for the cluster: the nodes and their CPUs by state, and the
+    CPUs as sinfo counts them. A node in several partitions counts once in
+    each partition and once in the cluster. Nodes without a partition and
     FUTURE nodes are left out, as sinfo leaves them out. The seven states of
-    v3.2 are always present."""
+    v3.2 and the four CPU states are always present."""
     for state in ALWAYS_NODE_STATES:
         fam["slurm_snapshot_nodes"][label_key({"state": state})] = 0
+        fam["slurm_snapshot_node_cpus"][label_key({"state": state})] = 0
+    for state in CPU_STATES:
+        fam["slurm_snapshot_cpus"][label_key({"state": state})] = 0
     names, partitions_seen = set(), set()
     for rec in records:
         if not isinstance(rec, dict) or not isinstance(rec.get("name"), str) or not rec["name"]:
@@ -976,6 +987,10 @@ def add_node_families(fam, records):
         free_state = "other" if "DRAIN" in states or base == "DOWN" else "idle"
         load = node_cpu_load(rec.get("cpu_load"))
         _add(fam, "slurm_snapshot_nodes", {"state": state}, 1)
+        _add(fam, "slurm_snapshot_node_cpus", {"state": state}, cpus)
+        _add(fam, "slurm_snapshot_cpus", {"state": "allocated"}, alloc)
+        _add(fam, "slurm_snapshot_cpus", {"state": free_state}, cpus - alloc)
+        _add(fam, "slurm_snapshot_cpus", {"state": "total"}, cpus)
         for p in partitions:
             if p not in partitions_seen:
                 partitions_seen.add(p)
