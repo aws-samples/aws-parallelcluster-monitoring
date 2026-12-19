@@ -83,6 +83,26 @@
 #              rest of the node keeps its memory. Any other value, here or
 #              in PROMETHEUS_MEMORY_LIMIT, exits 2 before anything is
 #              downloaded, on every node.
+#   --dcgm-exporter-image=IMAGE
+#              GPU compute nodes: the dcgm-exporter image to run in place of
+#              the one that compose/compute.gpu.yml pins, for example a copy
+#              in a private registry. It must be dcgm-exporter 4.9.0 or
+#              later: dcgm/counters.csv uses the DCGM 4.7 field names. It
+#              is saved in
+#              /etc/aws-parallelcluster-monitoring/dcgm-exporter.env and
+#              kept by later runs on the node. A value that is no image
+#              name, here or in DCGM_EXPORTER_IMAGE, exits 2 before
+#              anything is downloaded, on every node.
+#   --no-gpu-profiling
+#              GPU compute nodes: dcgm-exporter doesn't collect its ten
+#              profiling metrics (DCGM_FI_PROF_*). While it collects them,
+#              it holds each GPU's performance counters, and NVIDIA's
+#              profilers (Nsight Compute, and the GPU metrics of Nsight
+#              Systems) fail on the node. The panels of the GPU dashboards
+#              that show these metrics stay empty for the node. It is saved
+#              in the same file and kept by later runs. Also
+#              MONITORING_GPU_PROFILING=off in the environment, and =on to
+#              collect them again.
 #
 set -euo pipefail
 
@@ -134,8 +154,15 @@ while [[ $# -gt 0 ]]; do
             # Checked below, as the environment variable is;
             # installer/install.sh saves it.
             export PROMETHEUS_MEMORY_LIMIT="${arg#*=}" ;;
+        --dcgm-exporter-image=?*)
+            # Checked below, as the environment variable is;
+            # installer/install.sh saves it, on GPU compute nodes.
+            export DCGM_EXPORTER_IMAGE="${arg#*=}" ;;
+        --no-gpu-profiling)
+            # installer/install.sh saves it, on GPU compute nodes.
+            export MONITORING_GPU_PROFILING=off ;;
         -*)
-            echo "ERROR: unknown option '${arg}'. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE" >&2
+            echo "ERROR: unknown option '${arg}'. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE, --dcgm-exporter-image=IMAGE, --no-gpu-profiling" >&2
             exit 2 ;;
         *)
             npos=$((npos + 1))
@@ -153,7 +180,7 @@ if [[ "${role_given}" == 1 ]]; then
         login|compute) export MONITORING_ROLE="${role}" ;;
         *)
             echo "ERROR: --role must be login or compute, not '${role}'" >&2
-            echo "Usage: post-install.sh [ref] [repo_slug] [options]. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE" >&2
+            echo "Usage: post-install.sh [ref] [repo_slug] [options]. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE, --dcgm-exporter-image=IMAGE, --no-gpu-profiling" >&2
             exit 2
             ;;
     esac
@@ -176,6 +203,21 @@ if [[ -n "${PROMETHEUS_MEMORY_LIMIT:-}" && ! "${PROMETHEUS_MEMORY_LIMIT}" =~ ${m
     echo "ERROR: Invalid Prometheus memory limit '${PROMETHEUS_MEMORY_LIMIT}': use a whole number followed by MB or GB, for example 6GB" >&2
     exit 2
 fi
+# The dcgm-exporter image of GPU compute nodes and the switch for its
+# profiling metrics, from the options or the environment, checked here for
+# the same reason. Same pattern and messages as dcgm_exporter_settings in
+# installer/common.sh.
+dcgm_image_re='^[A-Za-z0-9][A-Za-z0-9_./:@-]{0,254}$'
+if [[ -n "${DCGM_EXPORTER_IMAGE:-}" && ! "${DCGM_EXPORTER_IMAGE}" =~ ${dcgm_image_re} ]]; then
+    echo "ERROR: Invalid dcgm-exporter image '${DCGM_EXPORTER_IMAGE}': use an image name of letters, digits and . _ / : @ -, 255 characters at most, for example nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0" >&2
+    exit 2
+fi
+case "${MONITORING_GPU_PROFILING:-}" in
+    ""|on|off) ;;
+    *)
+        echo "ERROR: MONITORING_GPU_PROFILING must be on or off, not '${MONITORING_GPU_PROFILING}'" >&2
+        exit 2 ;;
+esac
 # --proxy=URL: the proxy of this run's downloads and of the installer, in
 # the four variables that curl, the package managers and the AWS CLI read.
 # installer/install.sh completes NO_PROXY and saves the proxy

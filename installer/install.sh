@@ -508,12 +508,16 @@ case "${PLATFORM_NODE_TYPE}" in
             # __MONITORING_HOME__ substitution (node-local /opt path).
             sed -i "s|__MONITORING_HOME__|${MONITORING_HOME}|g" \
                 "${MONITORING_HOME}/compose/compute.gpu.yml"
-            # Allow the dcgm-exporter image to be overridden. dcgm/counters.csv
-            # uses the DCGM 4.7 field names, so an override must be
-            # dcgm-exporter 4.9.0 or later. When this is unset or empty,
-            # compute.gpu.yml uses its default, 4.10.0 (DCGM 4.8.0), which
-            # covers B300. See #50.
-            export DCGM_EXPORTER_IMAGE="${DCGM_EXPORTER_IMAGE:-}"
+            # The dcgm-exporter image and its counters file, which
+            # compute.gpu.yml reads from the environment: those that this
+            # run was given (post-install.sh --dcgm-exporter-image and
+            # --no-gpu-profiling), or that an earlier run saved
+            # (dcgm_exporter_settings). An image must be dcgm-exporter 4.9.0
+            # or later, because dcgm/counters.csv uses the DCGM 4.7 field
+            # names. Without one, compute.gpu.yml uses its default, 4.9.0,
+            # which covers B300. See #50.
+            installing_component dcgm-exporter
+            dcgm_exporter_settings
             compose_up_compute "${MONITORING_HOME}/compose/compute.gpu.yml"
         else
             compose_up_compute "${MONITORING_HOME}/compose/compute.yml"

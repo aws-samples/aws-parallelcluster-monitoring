@@ -30,7 +30,8 @@ SLUG = "aws-samples/aws-parallelcluster-monitoring"
 ROOTS = ("/etc/parallelcluster", "/etc/aws-parallelcluster-monitoring", "/var/log", "/var/lib/prometheus", "/opt",
          "/home/ubuntu")
 OPTIONS = ("Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, "
-           "--offline, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE")
+           "--offline, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE, --dcgm-exporter-image=IMAGE, "
+           "--no-gpu-profiling")
 USAGE = "Usage: post-install.sh [ref] [repo_slug] [options]. " + OPTIONS
 RULE = "============================================================="
 # The line above the tail that a failed install prints.
@@ -123,6 +124,7 @@ offline="${MONITORING_OFFLINE:-0}" role="${MONITORING_ROLE:-}" size="${PROMETHEU
 echo "stand-in installer: offline=${offline} role=${role} size=${size}"
 echo "imds-root-only: ${MONITORING_IMDS_ROOT_ONLY:-not set}"
 echo "memory: ${PROMETHEUS_MEMORY_LIMIT:-not set}"
+echo "dcgm: image=${DCGM_EXPORTER_IMAGE:-not set} profiling=${MONITORING_GPU_PROFILING:-not set}"
 echo "proxy: HTTPS_PROXY=${HTTPS_PROXY-} https_proxy=${https_proxy-} HTTP_PROXY=${HTTP_PROXY-} http_proxy=${http_proxy-}"
 echo "no proxy: NO_PROXY=${NO_PROXY-} no_proxy=${no_proxy-} source=${MONITORING_PROXY_SOURCE-}"
 echo "other: EXTRA=${EXTRA-} INJECTED=${INJECTED-}"
@@ -374,7 +376,8 @@ class ArgumentsTest(PostInstallCase):
     def test_unknown_options_are_refused(self):
         for option in ("--bogus", "--compute-failure=maybe", "--compute-failure", "--prometheus-retention-size=",
                        "--prometheus-retention-size", "--offline=yes", "-x", "--prometheus-memory-limit=",
-                       "--prometheus-memory-limit", "--prometheus-memory=6GB"):
+                       "--prometheus-memory-limit", "--prometheus-memory=6GB", "--dcgm-exporter-image=",
+                       "--dcgm-exporter-image", "--no-gpu-profiling=yes", "--no-gpu-profiling=", "--gpu-profiling"):
             for args in ((option, "localtest"), ("localtest", option)):
                 with self.subTest(args=args):
                     self.assert_refused(self.run_script(*args),
@@ -439,6 +442,47 @@ class ArgumentsTest(PostInstallCase):
         result = self.run_script("localtest", PROMETHEUS_MEMORY_LIMIT="")
         self.assert_installed(result)
         self.assertIn("memory: not set\n", result.stdout)
+
+    def test_the_gpu_options_reach_the_installer(self):
+        # installer/install.sh saves them, on GPU compute nodes.
+        image = "registry.example.com/monitoring/dcgm-exporter:4.7.0-4.9.0"
+        cases = (
+            (("localtest", "--dcgm-exporter-image=" + image), {}, "image=%s profiling=not set" % image),
+            (("--no-gpu-profiling", "localtest"), {}, "image=not set profiling=off"),
+            (("--no-gpu-profiling", "localtest", "example/fork", "--dcgm-exporter-image=" + image), {},
+             "image=%s profiling=off" % image),
+            (("localtest",), {"DCGM_EXPORTER_IMAGE": image}, "image=%s profiling=not set" % image),
+            (("localtest",), {"MONITORING_GPU_PROFILING": "off"}, "image=not set profiling=off"),
+            (("localtest",), {"MONITORING_GPU_PROFILING": "on"}, "image=not set profiling=on"),
+            (("localtest",), {"DCGM_EXPORTER_IMAGE": "", "MONITORING_GPU_PROFILING": ""},
+             "image=not set profiling=not set"),
+            (("localtest",), {}, "image=not set profiling=not set"),
+            # The options win over the environment.
+            (("localtest", "--dcgm-exporter-image=" + image, "--no-gpu-profiling"),
+             {"DCGM_EXPORTER_IMAGE": "other.example.com/dcgm-exporter:1", "MONITORING_GPU_PROFILING": "on"},
+             "image=%s profiling=off" % image),
+        )
+        for args, env, handed in cases:
+            with self.subTest(args=args, env=env):
+                result = self.run_script(*args, **env)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertIn("dcgm: %s\n" % handed, result.stdout)
+
+    def test_a_value_that_is_no_image_name_is_refused_before_any_download(self):
+        for image in ("bad image", "image;id", "$(id)", "-image", "image'quote", "A" * 256):
+            message = ("ERROR: Invalid dcgm-exporter image '%s': use an image name of letters, digits and . _ / : @ "
+                       "-, 255 characters at most, for example nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0\n"
+                       % image)
+            with self.subTest(option=image):
+                self.assert_refused(self.run_script("localtest", "--dcgm-exporter-image=" + image), message)
+            with self.subTest(environment=image):
+                self.assert_refused(self.run_script("localtest", DCGM_EXPORTER_IMAGE=image), message)
+
+    def test_a_profiling_value_that_is_neither_on_nor_off_is_refused_before_any_download(self):
+        for value in ("of", "OFF", "0", "false", "off;id"):
+            with self.subTest(value=value):
+                self.assert_refused(self.run_script("localtest", MONITORING_GPU_PROFILING=value),
+                                    "ERROR: MONITORING_GPU_PROFILING must be on or off, not '%s'\n" % value)
 
 
 class ResolveLatestTest(PostInstallCase):
