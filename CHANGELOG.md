@@ -359,7 +359,7 @@ nothing.
   where it read 0 %.
 - **Slurm Detail.** The Partitions table has the columns Nodes Busy, Nodes
   Idle, Powered down, Nodes Down/Drain and Reserved/other. The columns "Avg
-  Time (μs)" and "Total Time (μs)" of the RPC table are "Avg Time" and
+  Time (μs)" and "Total Time (μs)" of the two RPC tables are "Avg Time" and
   "Total Time", and each cell carries its unit.
 - **GPU Health.** Besides the Fleet selector and the XID panels under
   Fixed: the five throttling panels show the share of time that the GPUs
