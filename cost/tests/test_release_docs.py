@@ -25,12 +25,21 @@
     metadata rule, the GPU exporter and the versions are the same blocks
     wherever the docs print them, and the release notes that print the
     verify commands name their own release in the upgrade command.
+  - The downloads that the README and the release notes say are tried
+    again are the files that the installer fetches with download.
+  - The README says what each component of a kept failure stands for: an
+    exporter also for an image that couldn't be pulled, and dcgm-exporter
+    also for its settings.
+  - The release notes count the processes of the EFA collector of earlier
+    releases as its script and its test do.
 """
+import glob
 import os
 import re
 import unittest
 
 from . import test_queries as q
+from .test_efa_metrics import COUNTERS as EFA_COUNTERS
 from .test_manual_reload import OPEN_FENCE, docs_in_scope, fenced_blocks, read
 from .test_units import shell_function
 
@@ -47,6 +56,11 @@ COMPUTE_POLICY_FILE = os.path.join(q.REPO, "iam", "monitoring-compute-node-polic
 SLURM_METRICS_DOC = os.path.join(q.REPO, "docs", "slurm-metrics.md")
 SNAPSHOT = os.path.join(q.REPO, "cost", "slurm_snapshot.py")
 SNAPSHOT_UNIT = os.path.join(q.REPO, "systemd", "slurm-snapshot.service")
+AMI_COMPONENT = os.path.join(q.REPO, "parallelcluster-setup", "build-custom-ami-component.sh")
+OS_SCRIPTS = os.path.join(q.REPO, "installer", "os")
+COMPOSE_DIR = os.path.join(q.REPO, "compose")
+EFA_SCRIPT = os.path.join(q.REPO, "custom-metrics", "efa-metrics.sh")
+EFA_TIMER = os.path.join(q.REPO, "systemd", "efa-metrics.timer")
 MANAGED_POLICY = "AmazonSSMManagedInstanceCore"
 COMPUTE_POLICY_ARN = "arn:aws:iam::<account-id>:policy/pcluster-monitoring-compute-nodes"
 
@@ -207,6 +221,15 @@ def list_item(text, lead):
     while end < len(lines) and (lines[end].startswith(" ") or not lines[end]):
         end += 1
     return "\n".join(lines[starts[0]:end])
+
+
+def paragraph(text, start):
+    """The paragraph of a Markdown text that starts with these words, on
+    one line."""
+    found = [part for part in text.split("\n\n") if part.startswith(start)]
+    if len(found) != 1:
+        raise AssertionError("%d paragraphs start with %r" % (len(found), start))
+    return " ".join(found[0].split())
 
 
 class QueuePolicyTest(unittest.TestCase):
@@ -499,6 +522,120 @@ class CommandBlocksTest(unittest.TestCase):
                 config = q.without_comments(read(os.path.join(q.PROMETHEUS, name)))
                 self.assertEqual(config.count("refresh_interval: 60s"), 2)
                 self.assertEqual(config.count("refresh_interval:"), 2)
+
+
+class RetriedDownloadsDocsTest(unittest.TestCase):
+    """The downloads that the docs say are tried again, against the calls of
+    download."""
+
+    # A word of a call's two arguments, and what the docs call the file.
+    CALLS = (("${TARBALL}", "the monitoring tree"),
+             ("${COMPOSE_PLUGIN_PATH}", "the Docker Compose plugin"),
+             ("${tmpdir}/${asset}", "the Slurm exporter"),
+             ("https://download.docker.com/linux/", "the key of Docker's package repository"),
+             ("${nvidia}/", "the key and the repository definitions of the NVIDIA Container Toolkit"))
+    CALL_RE = re.compile(r'(?:^|[ !;(])download ("[^"]*"|https\S+) ("[^"]*"|\S+)')
+
+    def calls(self):
+        """(file, address, destination) of every call of download in the
+        scripts that install."""
+        paths = [POST_INSTALL, COMMON_SH, INSTALL_SH, AMI_COMPONENT]
+        paths += sorted(glob.glob(os.path.join(OS_SCRIPTS, "*.sh")))
+        found = []
+        for path in paths:
+            for line in read(path).split("\n"):
+                m = self.CALL_RE.search(line)
+                if m and not line.lstrip().startswith("#"):
+                    found.append((os.path.relpath(path, q.REPO), m.group(1).strip('"'), m.group(2).strip('"')))
+        return found
+
+    def test_the_docs_list_what_download_fetches(self):
+        subjects = []
+        for name, address, destination in self.calls():
+            matches = [subject for word, subject in self.CALLS if word in address + " " + destination]
+            with self.subTest(file=name, address=address):
+                self.assertEqual(len(matches), 1)
+                # Of Docker's repository the installer downloads the key. Its
+                # definition is not a download of the installer's: the
+                # Ubuntu script writes it, and dnf fetches it.
+                if "download.docker.com" in address:
+                    self.assertTrue(address.endswith("/gpg"))
+            subjects += matches
+        # Twelve calls, and each of the five kinds of file is among them.
+        self.assertEqual(len(subjects), 12)
+        self.assertEqual(set(subjects), {subject for _, subject in self.CALLS})
+        definition = "https://download.docker.com/linux/centos/docker-ce.repo"
+        for name in ("rhel9.sh", "rhel10.sh"):
+            with self.subTest(script=name):
+                self.assertIn("\ndnf config-manager --add-repo %s\n" % definition,
+                              read(os.path.join(OS_SCRIPTS, name)))
+        # The README and the release notes list these five, and no other.
+        listed = "%s, %s, %s, %s, and %s" % tuple(subject for _, subject in self.CALLS)
+        item = list_item(section(read(README), "Failed installs on compute nodes"), "Downloads:")
+        self.assertIn("**Downloads:** %s. Four attempts" % listed, " ".join(item.split()))
+        notes = " ".join(read(CHANGELOG).split())
+        self.assertEqual(notes.count("300 s per attempt: %s. The installer tries again" % listed), 1)
+
+
+class FailedComponentsDocsTest(unittest.TestCase):
+    """README.md, "Failed installs on compute nodes": what the component of
+    a kept failure stands for."""
+
+    def setUp(self):
+        self.text = paragraph(section(read(README), "Failed installs on compute nodes"),
+                              "The component is the part of the install that failed")
+        self.common = read(COMMON_SH)
+
+    def test_every_component_is_named(self):
+        # Before the installer runs, post-install.sh names the failure.
+        early = set(re.findall(r"(?<![A-Z_])COMPONENT=([a-z-]+)", read(POST_INSTALL)))
+        self.assertEqual(early, {"download", "baked-tree"})
+        # Then the installer does, step by step.
+        steps = set(re.findall(r"^ *installing_component ([a-z-]+)$", self.common + read(INSTALL_SH), re.M))
+        self.assertEqual(steps, {"installer", "container-runtime", "efa-collector", "nvidia-container-toolkit",
+                                 "dcgm-exporter", "exporters"})
+        # And compose_up_compute names the exporters whose containers don't
+        # run: node-exporter, and dcgm-exporter for nvidia-dcgm.
+        containers = set()
+        for name in ("compute.yml", "compute.gpu.yml"):
+            containers.update(re.findall(r"^ *container_name: *(\S+)$", read(os.path.join(COMPOSE_DIR, name)), re.M))
+        self.assertEqual(containers, {"node-exporter", "nvidia-dcgm"})
+        self.assertIn('nvidia-dcgm) down="${down} dcgm-exporter" ;;', shell_function(self.common, "compose_up_compute"))
+        for name in sorted(early | steps | {"node-exporter"}):
+            with self.subTest(component=name):
+                self.assertIn("`%s`" % name, self.text)
+
+    def test_an_exporter_also_stands_for_an_image_that_could_not_be_pulled(self):
+        # Compose is not run then, and the exporters whose containers don't
+        # run are the components, as when Compose fails.
+        self.assertIn('    elif pull_missing_images -f "$1" -p monitoring-compute; then\n',
+                      shell_function(self.common, "compose_up_compute"))
+        self.assertIn("`node-exporter` or `dcgm-exporter` (an exporter whose container doesn't run, because its "
+                      "image couldn't be pulled or Compose couldn't start it;", self.text)
+
+    def test_dcgm_exporter_also_stands_for_its_settings(self):
+        # installer/install.sh names dcgm-exporter before it reads, saves
+        # and applies the exporter's image and its profiling switch.
+        self.assertRegex(read(INSTALL_SH), r"\n +installing_component dcgm-exporter\n +dcgm_exporter_settings\n")
+        self.assertIn("`dcgm-exporter` also when its settings couldn't be applied)", self.text)
+
+
+class EfaCollectorNotesTest(unittest.TestCase):
+
+    def test_the_notes_count_the_processes_as_the_script_and_its_test_do(self):
+        # An instance with 32 EFA devices, each with one port and the
+        # counters of an EFA device. Earlier releases ran basename for each
+        # device, port and counter, and cat for each counter:
+        # test_efa_metrics.py counts those calls on such a tree.
+        started = 32 * (2 + 2 * len(EFA_COUNTERS))
+        self.assertEqual(started, 1536)
+        rounded = "{:,}".format(started // 100 * 100)
+        comment = " ".join(line.lstrip("# ") for line in read(EFA_SCRIPT).split("\n") if line.startswith("#"))
+        self.assertIn("32 EFA devices started some %s processes at every run of the timer" % rounded, comment)
+        self.assertIn("\nOnUnitActiveSec=30s\n", read(EFA_TIMER))
+        notes = list_item(read(CHANGELOG), "The EFA collector no longer starts a process per counter.")
+        self.assertIn("with 32 EFA devices it started about %s processes every 30 seconds" % rounded,
+                      " ".join(notes.split()))
 
 
 if __name__ == "__main__":

@@ -33,8 +33,9 @@ readonly COMPOSE_PLUGIN_PATH="/usr/libexec/docker/cli-plugins/docker-compose"
 readonly CREDS_GROUP="monitoring-creds"
 
 # Where the installer keeps what later runs, the containers and the units
-# read: the settings that a run saved (prometheus.env, res.env, proxy.env),
-# the containers' AWS configuration and the units' environment files. Not
+# read: the settings that a run saved (prometheus.env,
+# prometheus-memory.env, res.env, proxy.env, dcgm-exporter.env), the
+# containers' AWS configuration and the units' environment files. Not
 # readonly: the unit tests point it at a temporary directory.
 MONITORING_ETC_DIR=/etc/aws-parallelcluster-monitoring
 

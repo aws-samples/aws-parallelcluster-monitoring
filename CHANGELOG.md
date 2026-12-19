@@ -158,13 +158,14 @@ ended with `Done.` before.
   fails is replaced, repeated failures put the cluster in protected mode,
   and a failure on the head node rolls the cluster's creation back.
   - **Affected releases.** Every release before this one.
-  - **The fix.** Every download gets four attempts, 5, 15 and 30 s apart,
-    with 15 s to connect and 300 s per attempt: the monitoring tree, the
-    Docker Compose plugin, the Slurm exporter, and the repository keys and
-    definitions of Docker and of the NVIDIA Container Toolkit. The
-    installer tries again after a network error, a timeout and the HTTP
-    statuses 408, 429 and 5xx. Any other status ends the download at
-    once, so a branch name in place of a tag still costs one request.
+  - **The fix.** Every download that the installer makes itself gets four
+    attempts, 5, 15 and 30 s apart, with 15 s to connect and 300 s per
+    attempt: the monitoring tree, the Docker Compose plugin, the Slurm
+    exporter, the key of Docker's package repository, and the key and the
+    repository definitions of the NVIDIA Container Toolkit. The installer
+    tries again after a network error, a timeout and the HTTP statuses
+    408, 429 and 5xx. Any other status ends the download at once, so a
+    branch name in place of a tag still costs one request.
     Before Compose starts the containers, the installer pulls each image
     that the node doesn't have, with three attempts, 15 and 45 s apart.
     The last failure names the address or the image, the attempts and the
@@ -417,8 +418,8 @@ ended with `Done.` before.
   A new compute node shows up, and one that is gone drops out, within a
   minute.
 - **The EFA collector no longer starts a process per counter.** On an
-  instance with 32 EFA devices it started about 2,300 processes every
-  30 seconds, about a fifth of a core. It now reads the counters with the
+  instance with 32 EFA devices it started about 1,500 processes every
+  30 seconds, about a tenth of a core. It now reads the counters with the
   shell's own means. Its output is the same. Affected: v2.7, which added
   the collector, and every later release before this one.
 - **One copy where there were several.** The three Ubuntu scripts are
