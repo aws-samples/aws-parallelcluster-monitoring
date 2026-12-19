@@ -149,9 +149,13 @@ scrape_configs:
       # target and scrapes nothing. It is the discovery's own setting:
       # scrapes never go through the proxy. Without a proxy it changes
       # nothing.
+      # refresh_interval: Prometheus asks the EC2 API for the instances
+      # once a minute, for each entry. Earlier releases asked every 10 s,
+      # which made six times the calls to find a new node, or drop one
+      # that is gone, at most 50 s sooner.
       - port: 9100
         region: __AWS_REGION__
-        refresh_interval: 10s
+        refresh_interval: 60s
         proxy_from_environment: true
         filters:
           - name: tag:aws:pcs:cluster-id
@@ -160,7 +164,7 @@ scrape_configs:
             values: [running]
       - port: 9400
         region: __AWS_REGION__
-        refresh_interval: 10s
+        refresh_interval: 60s
         proxy_from_environment: true
         filters:
           - name: tag:aws:pcs:cluster-id
