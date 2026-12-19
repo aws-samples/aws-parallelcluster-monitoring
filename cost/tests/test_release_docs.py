@@ -55,6 +55,13 @@
     post-install.sh, for a pinned version and for latest.
   - The upgrade note on the check of the containers says what an upgrade
     that fails there has replaced, by the order of installer/install.sh.
+  - The README gives the two commands that set and remove the saved proxy
+    a second time for an Amazon RES desktop, with the name of the
+    environment, by which the installer knows a desktop.
+  - The README and the upgrade note say where a failed install shows on an
+    AWS PCS node with a launch template, which joins the cluster all the
+    same, and name the log that has the output of user data on a node of
+    a PCS node group.
 """
 import glob
 import os
@@ -145,6 +152,11 @@ curl -s http://127.0.0.1:9090/api/v1/targets | grep -o '"health":"[a-z]*"' | sor
 PROXY_SET = "sudo HTTPS_PROXY=http://<proxy>:<port> bash /opt/aws-parallelcluster-monitoring/installer/install.sh"
 PROXY_OFF = """sudo rm -f /etc/aws-parallelcluster-monitoring/proxy.env
 sudo bash /opt/aws-parallelcluster-monitoring/installer/install.sh"""
+# The same two on an Amazon RES desktop, which the installer knows by the
+# name of its environment.
+RES_NAME = "RES_ENVIRONMENT_NAME=<your-res-env-name>"
+PROXY_SET_RES = PROXY_SET.replace("sudo HTTPS_PROXY=", "sudo %s HTTPS_PROXY=" % RES_NAME)
+PROXY_OFF_RES = PROXY_OFF.replace("sudo bash ", "sudo %s bash " % RES_NAME)
 IMDS_CHECK = r"""curl -s -o /dev/null -w '%{http_code}\n' --max-time 5 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token
 sudo curl -s -o /dev/null -w '%{http_code}\n' --max-time 5 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token"""
 IMDS_OFF = "sudo systemctl disable --now aws-parallelcluster-monitoring-imds.service"
@@ -161,8 +173,9 @@ grep -v '^#' /var/lib/prometheus/node-exporter/monitoring_version.prom"""
 NAMED_BLOCKS = (
     ("PROMETHEUS_MEMORY_LIMIT=", (MEMORY_SET,)),
     (".State.OOMKilled", (MEMORY_CHECK,)),
-    ("proxy.env", (PROXY_CHECK, PROXY_OFF)),
+    ("proxy.env", (PROXY_CHECK, PROXY_OFF, PROXY_OFF_RES)),
     ("sudo HTTPS_PROXY=", (PROXY_SET,)),
+    (" HTTPS_PROXY=http://<proxy>:<port> bash ", (PROXY_SET, PROXY_SET_RES)),
     ("169.254.169.254/latest/api/token", (IMDS_CHECK,)),
     ("aws-parallelcluster-monitoring-imds.service", (IMDS_OFF,)),
     ("DCGM_FI_PROF_", (GPU_CHECK,)),
@@ -1117,6 +1130,59 @@ class ProxyDocsTest(unittest.TestCase):
         self.assertIn("`--proxy=URL`", text)
         self.assertIn("(#network-requirements)", text)
 
+    def test_the_two_commands_for_a_running_node_name_the_environment_on_a_desktop(self):
+        # installer/install.sh, which both commands run, knows a desktop by
+        # RES_ENVIRONMENT_NAME, or by an instance tag that the launch
+        # templates of Amazon RES don't give. Nothing is saved for a
+        # desktop, as the identity of an AWS PCS node is. Without the
+        # variable the installer ends there, after it took the proxy.
+        platform = read(os.path.join(q.REPO, "installer", "platform", "platform.sh"))
+        detect = shell_function(platform, "detect_platform")
+        self.assertIn('if [[ -n "${RES_ENVIRONMENT_NAME:-}" ]] || [[ -n "$(imds_res_environment_name)" ]]; then',
+                      detect)
+        self.assertIn('die "Cannot detect platform: ', detect)
+        install = read(INSTALL_SH)
+        self.assertLess(install.index("\nmonitoring_proxy\n"), install.index("\ndetect_platform\n"))
+        text = section(read(README), "Clusters behind a proxy")
+        blocks = fenced_blocks(text)
+        for block in (PROXY_SET, PROXY_OFF, PROXY_SET_RES, PROXY_OFF_RES):
+            with self.subTest(block=block.split("\n")[-1]):
+                self.assertEqual(blocks.count(block), 1)
+        # The desktop's commands come after the node's, with the reason.
+        self.assertLess(text.index(PROXY_OFF), text.index(PROXY_SET_RES))
+        between = " ".join(text[text.index(PROXY_OFF) + len(PROXY_OFF):text.index(PROXY_SET_RES)].split())
+        self.assertIn("On an [Amazon RES desktop](#2-run-the-exporters-on-the-res-desktops), name the environment "
+                      "in both", between)
+        self.assertIn("end with `Cannot detect platform` and exit status 1", between)
+        # The placeholder is the one of the desktop's install command.
+        self.assertIn('    %s bash "${tmp}" latest' % RES_NAME,
+                      section(read(README), "2. Run the exporters on the RES desktops"))
+
+    def test_the_docs_say_where_a_failed_install_shows_with_a_pcs_launch_template(self):
+        # AWS PCS doesn't act on the exit status of a user data script, and
+        # its bootstrap sends the script's output to its own log and to the
+        # journal. The alert that names such a node is the one for a compute
+        # node whose node_exporter doesn't answer.
+        rules = read(os.path.join(q.PROMETHEUS, "rules", "monitoring-health.yml"))
+        self.assertIn("      - alert: ComputeNodeNotMonitored\n"
+                      '        expr: up{job="ec2_instances", instance_name="Compute", instance=~".+:9100"} == 0\n'
+                      "        for: 15m\n", rules)
+        failed = " ".join(section(read(README), "Failed installs on compute nodes").split())
+        note = " ".join(list_item(release_notes(), "Three installs fail that ended with `Done.` before,").split())
+        for name, text in (("README.md", failed), ("the upgrade note", note)):
+            with self.subTest(doc=name):
+                self.assertIn("AWS PCS doesn't act on", text)
+                self.assertIn("`cloud-init status --long` names the failed `scripts-user` module", text)
+                self.assertIn("`/var/log/amazon/pcs/bootstrap.log` and in `journalctl -t user-data`", text)
+                self.assertIn("port 9100 target is down", text)
+                self.assertRegex(text, r"`ComputeNodeNotMonitored` names the node after 15 minutes")
+        # A node of a PCS node group, and one launched outside PCS.
+        check = " ".join(release_notes().split())
+        for text in (failed, check):
+            self.assertRegex(text, r"[Oo]n a node launched outside PCS (it is )?in `/var/log/cloud-init-output.log`")
+        self.assertNotIn("With PCS user data, that output is in the node's `/var/log/cloud-init-output.log`", failed)
+        self.assertNotIn("so the platform shows it", failed)
+
     def test_the_sources_are_listed_in_the_order_of_the_code(self):
         # --proxy=URL sets the proxy variables, over those that the
         # environment has, and the saved file is read only when no variable
@@ -1236,8 +1302,8 @@ class CommandBlocksTest(unittest.TestCase):
 
     def test_the_readme_prints_each_block_once(self):
         blocks = fenced_blocks(read(README))
-        for block in (MEMORY_SET, MEMORY_CHECK, PROXY_CHECK, PROXY_SET, PROXY_OFF, IMDS_CHECK, IMDS_OFF, GPU_CHECK,
-                      VERSIONS):
+        for block in (MEMORY_SET, MEMORY_CHECK, PROXY_CHECK, PROXY_SET, PROXY_OFF, PROXY_SET_RES, PROXY_OFF_RES,
+                      IMDS_CHECK, IMDS_OFF, GPU_CHECK, VERSIONS):
             with self.subTest(block=block.split("\n")[0]):
                 self.assertEqual(blocks.count(block), 1)
 

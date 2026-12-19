@@ -2095,8 +2095,12 @@ ended with `Done.` before.
   - **Check:** a node whose tag is `none` logs
     `[monitoring-install] The monitoring-role tag of this node is none: nothing is installed`,
     and its install log has no `Done.` line. A node whose tag is `Login`
-    fails its user data script, and `/var/log/cloud-init-output.log` has
+    fails its user data script, with
     `[monitoring-install][ERROR] The monitoring-role tag of this node is 'Login': it must be login, compute or none`.
+    On a node of a PCS node group that line is in
+    `/var/log/amazon/pcs/bootstrap.log` and in `journalctl -t user-data`,
+    and on a node launched outside PCS in
+    `/var/log/cloud-init-output.log`.
 - **The install didn't check that its containers stay up.** With another
   node_exporter on port 9100, as some images ship one, the install ended
   with `Done.` while the stack's `node-exporter` container restarted in a
@@ -2394,7 +2398,13 @@ ended with `Done.` before.
   - `The monitoring-role tag of this node is '<value>': it must be login, compute or none`,
     on an AWS PCS node with a launch template, compute nodes included.
     Correct the tag. `--compute-failure=continue` doesn't keep this
-    failure.
+    failure. AWS PCS doesn't act on a user data script that fails: the
+    node still joins the cluster and takes jobs, without monitoring. The
+    failure shows on the node, where `cloud-init status --long` names the
+    failed `scripts-user` module and the line is in
+    `/var/log/amazon/pcs/bootstrap.log` and in `journalctl -t user-data`,
+    and on the login node, where the node's port 9100 target is down and
+    the alert `ComputeNodeNotMonitored` names the node after 15 minutes.
 
   On a compute node and on a RES desktop, a container that doesn't stay
   up is one warning, in the install log and in the journal, and the

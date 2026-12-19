@@ -470,7 +470,10 @@ The tag takes three values:
 Any other value, such as `Login` or `head`, and an empty one, fails the
 install before anything is installed, with
 `The monitoring-role tag of this node is '<value>': it must be login, compute or none`.
-Correct the tag in the launch template. Releases before vNEXT reported
+Correct the tag in the launch template. AWS PCS doesn't act on a user data
+script that fails, so such a node still joins the cluster:
+[Failed installs on compute nodes](#failed-installs-on-compute-nodes) says
+where the failure shows. Releases before vNEXT reported
 success for such a value and installed no stack or, for `head`, a stack
 that scraped no Slurm metrics.
 
@@ -914,8 +917,13 @@ metrics without GPU metrics. The failure still shows:
   `monitoring install FAILED with exit <n>` banner, the last 80 lines of the
   installer's output when the installer ran, and a line that starts with
   `WARN: monitoring install failed with exit <n> on this compute node (component: <component>); continuing because of --compute-failure=continue`.
-  With PCS user data, that output is in the node's
-  `/var/log/cloud-init-output.log`, and with a PCS node lifecycle action in
+  On a node of an AWS PCS node group with launch-template user data, that
+  output is in the node's `/var/log/amazon/pcs/bootstrap.log` and in its
+  journal, `journalctl -t user-data`: the PCS bootstrap sends the output
+  of user data there, and `/var/log/cloud-init-output.log` doesn't have
+  it. On a node launched outside PCS it is in
+  `/var/log/cloud-init-output.log`. With a PCS node lifecycle action it is
+  in
   `/var/log/amazon/pcs/lifecycle/actions/nodeBootstrapped/aws-parallelcluster-monitoring.log`.
   ParallelCluster keeps an `OnNodeConfigured` script's error output only
   when the script fails, so there the WARN line is only in the journal
@@ -968,23 +976,41 @@ scrapes in the `res_instances` job, so a failure kept on a desktop whose
 node_exporter doesn't answer would show nowhere in monitoring.
 
 Three installs fail since vNEXT that reported success before, while the
-stack didn't work. Each fails the node's bootstrap, so the platform shows
-it. The line starts with `[monitoring-install][ERROR]`:
+stack didn't work. Each ends `post-install.sh` with a non-zero exit status.
+ParallelCluster and an AWS PCS node lifecycle action act on that status, so
+there the platform shows the failure. With AWS PCS launch-template user
+data the node joins the cluster all the same: the paragraph after the
+table says where the failure shows. The line starts with
+`[monitoring-install][ERROR]`:
 
 | The install log ends with | Where | What to do |
 |---|---|---|
 | `These containers of the monitoring stack don't stay up: <containers>. See the listeners on their ports and their last log lines above. When another process holds a container's port, stop it or take it out of the image, and run the installer again` | head and login nodes | Each entry names a container, its status and restarts, and what holds its port, for example `node-exporter (status restarting, 2 restarts in 10 s; port 9100 is held by node_exporter[1234])`. Stop that process, or take it out of the AMI, and run the installer again. Without node-exporter the node has no cost and no Slurm snapshot series. An entry for `prometheus` also names the memory limit of its container, as the other possible cause: see [Prometheus memory use](#prometheus-memory-use) |
 | `The PCS API gave no address for the Slurm controller of cluster <cluster-id>: privateIpAddress is '<answer>' and ipv6Address is '<answer>'. Prometheus on this login node scrapes Slurm's metrics at that address. Check that the cluster is ACTIVE and that this node's role allows pcs:GetCluster` | AWS PCS login nodes | Nothing is installed. Wait until the cluster is `ACTIVE`, then run the installer again or replace the node. Before, Prometheus scraped port 6817 of the login node itself, and the job panels read 0 |
-| `The monitoring-role tag of this node is '<value>': it must be login, compute or none` | AWS PCS nodes with a launch template | Nothing is installed. Correct the tag in the launch template. `--compute-failure=continue` doesn't keep this failure: the node's role is not known |
+| `The monitoring-role tag of this node is '<value>': it must be login, compute or none` | AWS PCS nodes with a launch template | Nothing is installed, and the node still joins the cluster (below). Correct the tag in the launch template. `--compute-failure=continue` doesn't keep this failure: the node's role is not known |
 
 On AWS PCS with a node lifecycle action, the error handling behavior
 `TERMINATE` that [standard configuration](#standard-configuration-node-lifecycle-actions)
 sets makes PCS terminate and replace a node whose install fails. With
 `--compute-failure=continue`, the action exits 0 on a compute node whose
 install failed, so PCS keeps the node, without monitoring or with part of
-it. With launch-template user data, a node whose user data script fails
-stays in the cluster in either case. There the option changes the script's
-exit status, and adds the WARN line and `monitoring_install.prom`.
+it. With launch-template user data, AWS PCS doesn't act on the exit status
+of the user data script: a node whose install fails joins the cluster in
+either case and takes jobs, without monitoring or with part of it. There
+the option changes the script's exit status, and adds the WARN line and
+`monitoring_install.prom`. Without the option, the failure shows in three
+places:
+
+- on the node: `cloud-init status --long` names the failed `scripts-user`
+  module under `detail`, and the installer's error line is in
+  `/var/log/amazon/pcs/bootstrap.log` and in `journalctl -t user-data`. The
+  first line, `status: error`, is no sign by itself: on some images another
+  cloud-init module fails on every node;
+- on the login node: the node's port 9100 target is down in
+  `https://localhost:8443/prometheus/targets`, through the SSM port
+  forward;
+- in the alerts: `ComputeNodeNotMonitored` names the node after 15
+  minutes.
 
 On PCS, the option applies once the installer has identified the node as a
 compute node. A failure before that, such as a failed `latest` lookup or
@@ -1427,7 +1453,7 @@ curl -s http://127.0.0.1:9090/api/v1/targets | grep -o '"health":"[a-z]*"' | sor
    nodes next to the node's own services. Without it, Prometheus finds no
    compute node.
 
-To set or change the proxy on a running node:
+To set or change the proxy on a running ParallelCluster or AWS PCS node:
 
 ```bash
 sudo HTTPS_PROXY=http://<proxy>:<port> bash /opt/aws-parallelcluster-monitoring/installer/install.sh
@@ -1438,6 +1464,23 @@ To stop using a proxy:
 ```bash
 sudo rm -f /etc/aws-parallelcluster-monitoring/proxy.env
 sudo bash /opt/aws-parallelcluster-monitoring/installer/install.sh
+```
+
+On an [Amazon RES desktop](#2-run-the-exporters-on-the-res-desktops), name
+the environment in both, as the desktop's install does. The installer knows
+a desktop by it: without it, the two commands above save or remove the
+file and then end with `Cannot detect platform` and exit status 1. To set
+or change the proxy on a desktop:
+
+```bash
+sudo RES_ENVIRONMENT_NAME=<your-res-env-name> HTTPS_PROXY=http://<proxy>:<port> bash /opt/aws-parallelcluster-monitoring/installer/install.sh
+```
+
+To stop using a proxy on a desktop:
+
+```bash
+sudo rm -f /etc/aws-parallelcluster-monitoring/proxy.env
+sudo RES_ENVIRONMENT_NAME=<your-res-env-name> bash /opt/aws-parallelcluster-monitoring/installer/install.sh
 ```
 
 The Docker daemon keeps its drop-in until you delete that file and restart
