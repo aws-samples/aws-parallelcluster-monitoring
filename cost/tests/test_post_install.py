@@ -9,10 +9,11 @@ put the cluster in protected mode.
 These tests run the whole script with bash, as an ordinary user, from a copy
 whose absolute paths point into a temp root (shell_sandbox.py). Stubs stand
 in for curl (GitHub: the releases/latest redirect and the tag and branch
-tarballs, with requests that fail first), sleep, logger, chown and id. The tree that the stub curl serves
-holds a stand-in installer/install.sh, which prints what post-install.sh
-hands it, writes the node-type and component files when told to, and exits
-with the status it is given.
+tarballs, with requests that fail first, and the proxy that each request
+would go through), sleep, logger, chown and id. The tree that the stub curl
+serves holds a stand-in installer/install.sh, which prints what
+post-install.sh hands it, writes the node-type and component files when told
+to, and exits with the status it is given.
 """
 import io
 import os
@@ -26,7 +27,8 @@ from .shell_sandbox import Sandbox
 
 SLUG = "aws-samples/aws-parallelcluster-monitoring"
 # The absolute paths of post-install.sh that the sandbox moves.
-ROOTS = ("/etc/parallelcluster", "/var/log", "/var/lib/prometheus", "/opt", "/home/ubuntu")
+ROOTS = ("/etc/parallelcluster", "/etc/aws-parallelcluster-monitoring", "/var/log", "/var/lib/prometheus", "/opt",
+         "/home/ubuntu")
 OPTIONS = ("Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, "
            "--offline, --imds-root-only")
 USAGE = "Usage: post-install.sh [ref] [repo_slug] [options]. " + OPTIONS
@@ -38,7 +40,10 @@ RECORD_HEAD = ("# HELP aws_parallelcluster_monitoring_install_failed The monitor
                "component, and post-install.sh --compute-failure=continue kept the node.\n"
                "# TYPE aws_parallelcluster_monitoring_install_failed gauge\n")
 
-# GitHub. Records "<url> rc=<exit status>" in $STUB/curl.log.
+# GitHub. Records "<url> rc=<exit status>" in $STUB/curl.log, and in
+# $STUB/curl-proxy.log "<url> proxy=<address>": the proxy that curl takes
+# from its environment for an https:// address (https_proxy, then
+# HTTPS_PROXY), or none.
 #   .../releases/latest   the first N calls exit 7, N being the number in
 #                         $STUB/latest-failures. Then -w prints the redirect:
 #                         the URL in $STUB/redirect, or the release page of
@@ -68,6 +73,7 @@ finish() { # finish <exit status> [<HTTP status>]
     wfmt="${wfmt//%\{http_code\}/${2:-200}}"
     printf '%s' "${wfmt//%\{redirect_url\}/${redirect}}"
     echo "${url} rc=$1" >> "${STUB}/curl.log"
+    echo "${url} proxy=${https_proxy:-${HTTPS_PROXY:-none}}" >> "${STUB}/curl-proxy.log"
     exit "$1"
 }
 fail() { # fail <exit status> <HTTP status>
@@ -116,6 +122,9 @@ INSTALLER = r'''#!/bin/bash
 offline="${MONITORING_OFFLINE:-0}" role="${MONITORING_ROLE:-}" size="${PROMETHEUS_RETENTION_SIZE:-}"
 echo "stand-in installer: offline=${offline} role=${role} size=${size}"
 echo "imds-root-only: ${MONITORING_IMDS_ROOT_ONLY:-not set}"
+echo "proxy: HTTPS_PROXY=${HTTPS_PROXY-} https_proxy=${https_proxy-} HTTP_PROXY=${HTTP_PROXY-} http_proxy=${http_proxy-}"
+echo "no proxy: NO_PROXY=${NO_PROXY-} no_proxy=${no_proxy-} source=${MONITORING_PROXY_SOURCE-}"
+echo "other: EXTRA=${EXTRA-} INJECTED=${INJECTED-}"
 echo "files: ${MONITORING_NODE_TYPE_FILE:-none} ${MONITORING_COMPONENT_FILE:-none}"
 for ((i = 1; i <= ${FAKE_LINES:-0}; i++)); do echo "line ${i}"; done
 if [[ -n "${FAKE_NODE_TYPE:-}" ]]; then printf '%s\n' "${FAKE_NODE_TYPE}" > "${MONITORING_NODE_TYPE_FILE}"; fi
@@ -155,6 +164,22 @@ def latest_url(slug=SLUG):
 def retry_line(url, error, attempt, wait):
     """What download prints before it waits and tries again."""
     return "WARN: could not download %s (%s): attempt %d of 4 in %d s" % (url, error, attempt, wait)
+
+
+PROXY = "http://proxy.example.com:3128"
+OTHER_PROXY = "http://other.example.com:8080"
+THREE_HOSTS = "localhost,127.0.0.1,169.254.169.254"
+# A proxy that needs credentials. The installer never saves one, and a saved
+# file that holds one is not used.
+PROXY_PASSWORD = "secret"
+PROXY_WITH_PASSWORD = "http://user:%s@proxy.example.com:3128" % PROXY_PASSWORD
+
+
+def proxy_env(proxy=PROXY, no_proxy=THREE_HOSTS, http=None):
+    """proxy.env as installer/install.sh saves it (monitoring_proxy)."""
+    http = http or proxy
+    return ("HTTPS_PROXY=%s\nhttps_proxy=%s\nHTTP_PROXY=%s\nhttp_proxy=%s\nNO_PROXY=%s\nno_proxy=%s\n"
+            % (proxy, proxy, http, http, no_proxy, no_proxy))
 
 
 class PostInstallCase(unittest.TestCase):
@@ -585,6 +610,140 @@ class DownloadTest(PostInstallCase):
         # The download doesn't touch it.
         self.assertEqual(q.read(key), "the key of an earlier run\n")
         self.assertEqual(stat.S_IMODE(os.stat(key).st_mode), 0o600)
+
+
+class SavedProxyTest(PostInstallCase):
+    """load_saved_proxy: the proxy that an earlier install saved. sudo and
+    Systems Manager start a re-run or an upgrade without the environment of
+    the first boot, and on a cluster whose only way out is a proxy the
+    downloads would then reach nothing."""
+
+    USING = "Using the proxy %s, which an earlier install saved in %s"
+    NOTHING = ("",) * 7
+
+    def setUp(self):
+        super().setUp()
+        self.file = self.box.path("/etc/aws-parallelcluster-monitoring/proxy.env")
+
+    def handed(self, result):
+        """What the installer got: HTTPS_PROXY, https_proxy, HTTP_PROXY,
+        http_proxy, NO_PROXY, no_proxy and MONITORING_PROXY_SOURCE."""
+        # The installer's trace is between its two lines.
+        proxy = re.search(r"^proxy: HTTPS_PROXY=(.*) https_proxy=(.*) HTTP_PROXY=(.*) http_proxy=(.*)$",
+                          result.stdout, re.M)
+        no_proxy = re.search(r"^no proxy: NO_PROXY=(.*) no_proxy=(.*) source=(.*)$", result.stdout, re.M)
+        self.assertIsNotNone(proxy, result.stdout)
+        self.assertIsNotNone(no_proxy, result.stdout)
+        return proxy.groups() + no_proxy.groups()
+
+    def proxies(self):
+        """The proxy of each request, in the order of the requests."""
+        return [call.rpartition(" proxy=")[2] for call in self.box.calls("curl-proxy")]
+
+    def test_a_saved_proxy_is_used_for_the_downloads_and_handed_to_the_installer(self):
+        no_proxy = "10.0.0.11," + THREE_HOSTS
+        self.box.write(self.file, proxy_env(no_proxy=no_proxy))
+        result = self.run_script("latest")
+        self.assert_installed(result)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(result.stdout.split("\n")[0], self.USING % (PROXY, self.file))
+        # The lookup of latest and the tarball both go through it.
+        self.assertEqual(self.urls(), [latest_url() + " rc=0", tag_url("v9.9") + " rc=0"])
+        self.assertEqual(self.proxies(), [PROXY, PROXY])
+        self.assertEqual(self.handed(result), (PROXY, PROXY, PROXY, PROXY, no_proxy, no_proxy, "saved"))
+        self.assertEqual(q.read(self.file), proxy_env(no_proxy=no_proxy))
+
+    def test_a_proxy_in_the_environment_wins(self):
+        # The file is not read. installer/install.sh completes and saves
+        # what the environment has.
+        self.box.write(self.file, proxy_env(OTHER_PROXY))
+        for name in ("HTTPS_PROXY", "https_proxy"):
+            with self.subTest(variable=name):
+                self.forget("curl.log", "curl-proxy.log")
+                result = self.run_script("localtest", **{name: PROXY})
+                self.assert_installed(result)
+                self.assertNotIn("Using the proxy", result.stdout)
+                self.assertEqual(self.proxies(), [PROXY])
+                given = tuple(PROXY if n == name else "" for n in ("HTTPS_PROXY", "https_proxy"))
+                self.assertEqual(self.handed(result), given + ("",) * 5)
+        self.assertEqual(q.read(self.file), proxy_env(OTHER_PROXY))
+
+    def test_without_a_saved_proxy_nothing_is_set(self):
+        # A head or login node without a proxy has the file, empty.
+        for label, text in (("no file", None), ("an empty file", ""), ("a comment", "# no proxy\n")):
+            with self.subTest(saved=label):
+                self.forget("curl.log", "curl-proxy.log")
+                if text is not None:
+                    self.box.write(self.file, text)
+                result = self.run_script("localtest")
+                self.assert_installed(result)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(result.stdout.split("\n")[0], "fetched tag: " + tag_url("localtest"))
+                self.assertEqual(self.proxies(), ["none"])
+                self.assertEqual(self.handed(result), self.NOTHING)
+
+    def test_a_file_with_another_line_is_read_for_its_six_names_only(self):
+        # The file is never sourced: no other variable, and no command.
+        marker = os.path.join(self.box.dir, "marker")
+        self.box.write(self.file, "# the proxy of this cluster\n" + proxy_env() + "EXTRA=1\nexport INJECTED=1\n"
+                       "MONITORING_ROLE=login\nPROMETHEUS_RETENTION_SIZE=1B\nPATH=/nonexistent\n"
+                       "$(touch %s)\n`touch %s`\ntouch %s\n" % (marker, marker, marker))
+        result = self.run_script("localtest")
+        self.assert_installed(result)
+        self.assertEqual(self.handed(result), (PROXY, PROXY, PROXY, PROXY, THREE_HOSTS, THREE_HOSTS, "saved"))
+        self.assertIn("\nother: EXTRA= INJECTED=\n", result.stdout)
+        self.assertFalse(os.path.exists(marker))
+
+    def test_the_other_values_of_the_file(self):
+        no_proxy = "10.0.0.11,.example.com," + THREE_HOSTS
+        cases = (
+            ("another proxy for http:// addresses", proxy_env(http=OTHER_PROXY, no_proxy=no_proxy),
+             (PROXY, PROXY, OTHER_PROXY, OTHER_PROXY, no_proxy, no_proxy)),
+            # installer/install.sh completes the hosts.
+            ("the HTTPS proxy alone", "HTTPS_PROXY=%s\n" % PROXY, (PROXY,) * 4 + ("", "")),
+            ("no newline at the end", "HTTPS_PROXY=%s" % PROXY, (PROXY,) * 4 + ("", "")),
+            ("lowercase lines alone", "https_proxy=%s\nhttp_proxy=%s\nno_proxy=%s\n" % (PROXY, OTHER_PROXY, no_proxy),
+             (PROXY, PROXY, OTHER_PROXY, OTHER_PROXY, no_proxy, no_proxy)),
+            ("the uppercase line wins", "https_proxy=%s\nHTTPS_PROXY=%s\nhttps_proxy=%s\n"
+             % (OTHER_PROXY, PROXY, OTHER_PROXY), (PROXY,) * 4 + ("", "")),
+            ("an HTTP proxy with credentials, and hosts that are none",
+             "HTTPS_PROXY=%s\nHTTP_PROXY=%s\nNO_PROXY=a b;$(id)\n" % (PROXY, PROXY_WITH_PASSWORD),
+             (PROXY,) * 4 + ("", "")),
+        )
+        for label, text, want in cases:
+            with self.subTest(saved=label):
+                self.forget("curl.log", "curl-proxy.log")
+                self.box.write(self.file, text)
+                result = self.run_script("localtest")
+                self.assert_installed(result)
+                self.assertEqual(result.stdout.split("\n")[0], self.USING % (PROXY, self.file))
+                self.assertEqual(self.proxies(), [PROXY])
+                self.assertEqual(self.handed(result), want + ("saved",))
+                self.assertNotIn(PROXY_PASSWORD, result.stdout + result.stderr)
+
+    def test_a_saved_address_that_is_no_proxy_address_is_not_used(self):
+        for value in (PROXY_WITH_PASSWORD, "http://user@proxy.example.com:3128", "proxy.example.com:3128",
+                      "socks5://proxy.example.com:1080", "http://proxy.example.com:3128/path",
+                      "http://proxy.example.com:3128;id", "http://$(id):3128", "http://proxy example.com", ""):
+            with self.subTest(saved=value):
+                self.forget("curl.log", "curl-proxy.log")
+                self.box.write(self.file, proxy_env(value))
+                result = self.run_script("localtest")
+                self.assert_installed(result)
+                self.assertNotIn("Using the proxy", result.stdout)
+                self.assertEqual(self.proxies(), ["none"])
+                self.assertEqual(self.handed(result), self.NOTHING)
+                self.assertNotIn(PROXY_PASSWORD, result.stdout + result.stderr)
+
+    def test_offline_downloads_nothing_and_leaves_the_file_to_the_installer(self):
+        self.box.write(os.path.join(self.home, ".ami-bake"), "MONITORING_REF=v9.9\nMONITORING_REPO_SLUG=%s\n" % SLUG)
+        self.box.write(os.path.join(self.home, "installer", "install.sh"), INSTALLER, 0o755)
+        self.box.write(self.file, proxy_env())
+        result = self.run_script("--offline")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.urls(), [])
+        self.assertNotIn("Using the proxy", result.stdout)
+        self.assertEqual(self.handed(result), self.NOTHING)
 
 
 class ClusterUserTest(PostInstallCase):

@@ -20,6 +20,8 @@
   install_nvidia_container_toolkit
                                 the toolkit of a GPU node, once
   add_user_to_docker_group      a step that must not stop the install
+  monitoring_proxy              the proxy of a cluster whose only way out is
+                                one: its sources, the saved file, NO_PROXY
   xtrace_suspend, xtrace_restore
                                 what keeps secrets out of the install trace
 
@@ -41,7 +43,8 @@ from . import test_queries as q
 from .shell_sandbox import Sandbox
 
 COMMON_SH = os.path.join(q.REPO, "installer", "common.sh")
-CI_YML = os.path.join(q.REPO, ".github", "workflows", "ci.yml")
+INSTALL_SH = os.path.join(q.REPO, "installer", "install.sh")
+POST_INSTALL = os.path.join(q.REPO, "post-install.sh")
 OS_DIR = os.path.join(q.REPO, "installer", "os")
 SOURCE = '. "$1/installer/common.sh"\n'
 
@@ -2195,6 +2198,384 @@ class ComposePluginTest(CommonCase):
         # Not a truncated binary in the plugin's place.
         self.assertEqual(q.read(self.plugin), "an older plugin\n")
         self.assertEqual(os.listdir(os.path.dirname(self.plugin)), ["docker-compose"])
+
+
+PROXY = "http://proxy.example.com:3128"
+OTHER_PROXY = "http://other.example.com:8080"
+THREE_HOSTS = "localhost,127.0.0.1,169.254.169.254"
+PROXY_NAMES = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy")
+# A proxy that needs credentials, which the installer neither saves nor
+# passes on, and its password.
+PROXY_PASSWORD = "secret"
+PROXY_WITH_PASSWORD = "http://user:%s@proxy.example.com:3128" % PROXY_PASSWORD
+# After monitoring_proxy: the proxy that the installer knows, then the proxy
+# variables that its commands get, and two that the saved file must not set.
+SHOW_PROXY = ('MONITORING_ETC_DIR="$2"\nmonitoring_proxy\n{ set +x; } 2>/dev/null\n'
+              'echo "known=${MONITORING_PROXY:-}"\n'
+              "{ env | grep -E '^(HTTPS?_PROXY|https?_proxy|NO_PROXY|no_proxy|EXTRA|INJECTED)=' || true; }"
+              " | LC_ALL=C sort\n")
+QUIET_PROXY = 'MONITORING_ETC_DIR="$2"\nmonitoring_proxy\necho after\n'
+WITH_CREDENTIALS = ("[monitoring-install][WARN] %s holds a proxy address with a user name or a password. Such an "
+                    "address is not saved in %s and not given to the Docker daemon or to the monitoring stack, where "
+                    "local accounts could read it. The environment stays as it is, so this install uses it for its "
+                    "own downloads\n")
+ANOTHER_FORM = ("[monitoring-install][WARN] %s is not a proxy address of the form http://<host>[:<port>] or "
+                "https://<host>[:<port>]. It is not saved in %s and not given to the Docker daemon or to the "
+                "monitoring stack. The environment stays as it is, so this install uses it for its own downloads\n")
+
+
+def proxy_values(proxy=PROXY, no_proxy=THREE_HOSTS, http=None):
+    """The six proxy variables, by name. http: the proxy for http://
+    addresses, when it is another one."""
+    return dict(zip(PROXY_NAMES, (proxy, proxy, http or proxy, http or proxy, no_proxy, no_proxy)))
+
+
+def proxy_env(proxy=PROXY, no_proxy=THREE_HOSTS, http=None):
+    """proxy.env as monitoring_proxy saves it."""
+    values = proxy_values(proxy, no_proxy, http)
+    return "".join("%s=%s\n" % (name, values[name]) for name in PROXY_NAMES)
+
+
+class ProxyTest(CommonCase):
+    """monitoring_proxy, with MONITORING_ETC_DIR in the sandbox."""
+
+    def setUp(self):
+        super().setUp()
+        self.etc = os.path.join(self.box.dir, "etc")
+        self.file = os.path.join(self.etc, "proxy.env")
+
+    def proxy(self, **env):
+        """Returns (the result, the installer's lines on stdout, the proxy
+        that it knows, the proxy variables that its commands get)."""
+        result = self.bash(SHOW_PROXY, self.etc, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.split("\n")[:-1]
+        at = [i for i, line in enumerate(lines) if line.startswith("known=")]
+        self.assertEqual(len(at), 1, result.stdout)
+        exported = dict(line.split("=", 1) for line in lines[at[0] + 1:])
+        return result, lines[:at[0]], lines[at[0]][len("known="):], exported
+
+    def line(self, source, proxy=PROXY, no_proxy=THREE_HOSTS, http=None):
+        """The line that names the proxy and where it comes from."""
+        also = ", and %s for http:// addresses" % http if http else ""
+        return "[monitoring-install] Proxy: %s%s (%s). No proxy for: %s" % (proxy, also, source, no_proxy)
+
+    def from_environment(self, name="HTTPS_PROXY"):
+        return "from %s in the environment, saved in %s" % (name, self.file)
+
+    def saved(self):
+        return "saved by an earlier run in %s" % self.file
+
+    def test_the_proxy_of_the_environment_is_exported_and_saved(self):
+        result, log, known, env = self.proxy(HTTPS_PROXY=PROXY)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(log, [self.line(self.from_environment())])
+        self.assertEqual((known, env), (PROXY, proxy_values()))
+        self.assertEqual(q.read(self.file), proxy_env())
+        # Compose and systemd read it for containers and units, and it
+        # holds no secret.
+        self.assertEqual(stat.S_IMODE(os.stat(self.file).st_mode), 0o644)
+        self.assertEqual(os.listdir(self.etc), ["proxy.env"])
+        self.assertEqual(stat.S_IMODE(os.stat(self.etc).st_mode), 0o755)
+
+    def test_the_environment_wins_over_the_saved_proxy_and_replaces_it(self):
+        self.box.write(self.file, proxy_env(OTHER_PROXY, "10.0.0.12," + THREE_HOSTS))
+        _, log, known, env = self.proxy(HTTPS_PROXY=PROXY)
+        self.assertEqual((log, known, env), ([self.line(self.from_environment())], PROXY, proxy_values()))
+        self.assertEqual(q.read(self.file), proxy_env())
+
+    def test_a_later_run_without_it_uses_the_saved_one(self):
+        # sudo and Systems Manager drop the environment of the first boot.
+        no_proxy = "10.0.0.11," + THREE_HOSTS
+        self.proxy(HTTPS_PROXY=PROXY, NO_PROXY="10.0.0.11")
+        first = os.stat(self.file)
+        result, log, known, env = self.proxy()
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(log, [self.line(self.saved(), no_proxy=no_proxy)])
+        self.assertEqual((known, env), (PROXY, proxy_values(no_proxy=no_proxy)))
+        # The file is as the first run left it, and not written again.
+        self.assertEqual(q.read(self.file), proxy_env(no_proxy=no_proxy))
+        again = os.stat(self.file)
+        self.assertEqual((again.st_ino, again.st_mtime_ns), (first.st_ino, first.st_mtime_ns))
+
+    def test_the_file_is_written_only_when_it_changed(self):
+        self.proxy(HTTPS_PROXY=PROXY)
+        first = os.stat(self.file)
+        self.proxy(HTTPS_PROXY=PROXY)
+        again = os.stat(self.file)
+        self.assertEqual((again.st_ino, again.st_mtime_ns), (first.st_ino, first.st_mtime_ns))
+        # Another value: a new file takes its place, through a temporary
+        # file, which is gone.
+        self.proxy(HTTPS_PROXY=PROXY, NO_PROXY="10.0.0.11")
+        self.assertNotEqual(os.stat(self.file).st_ino, first.st_ino)
+        self.assertEqual(q.read(self.file), proxy_env(no_proxy="10.0.0.11," + THREE_HOSTS))
+        self.assertEqual(os.listdir(self.etc), ["proxy.env"])
+        # Another mode: the containers' and the units' file is 0644 again.
+        os.chmod(self.file, 0o600)
+        self.proxy(HTTPS_PROXY=PROXY, NO_PROXY="10.0.0.11")
+        self.assertEqual(stat.S_IMODE(os.stat(self.file).st_mode), 0o644)
+
+    def test_no_proxy_gets_the_three_hosts_once(self):
+        # The installer's own requests to the stack and to the instance
+        # metadata service must stay direct.
+        cases = (
+            (None, THREE_HOSTS),
+            ("", THREE_HOSTS),
+            ("10.0.0.11", "10.0.0.11," + THREE_HOSTS),
+            # What ParallelCluster sets for a cluster with a proxy.
+            (THREE_HOSTS, THREE_HOSTS),
+            ("169.254.169.254,.example.com", "169.254.169.254,.example.com,localhost,127.0.0.1"),
+            ("127.0.0.1,192.0.2.0/24,localhost", "127.0.0.1,192.0.2.0/24,localhost,169.254.169.254"),
+            # Spaces, empty entries and an entry that is there twice.
+            ("localhost, 10.0.0.11 ,,10.0.0.11", "localhost,10.0.0.11,127.0.0.1,169.254.169.254"),
+            ("*.example.com,[2001:db8::10],example.com:8443",
+             "*.example.com,[2001:db8::10],example.com:8443," + THREE_HOSTS),
+        )
+        for given, want in cases:
+            with self.subTest(NO_PROXY=given):
+                env = {"HTTPS_PROXY": PROXY}
+                if given is not None:
+                    env["NO_PROXY"] = given
+                result, log, _, got = self.proxy(**env)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(got, proxy_values(no_proxy=want))
+                self.assertEqual(q.read(self.file), proxy_env(no_proxy=want))
+                self.assertEqual(log, [self.line(self.from_environment(), no_proxy=want)])
+
+    def test_entries_of_no_proxy_that_are_no_hosts_are_left_out(self):
+        # The file is an environment file of Compose and of systemd: a
+        # quote, a space or a $ in it would change what they read.
+        result, log, _, env = self.proxy(HTTPS_PROXY=PROXY,
+                                         NO_PROXY='10.0.0.11,"quoted",$(id),10.0.0.12;10.0.0.13,ok.example.com')
+        want = "10.0.0.11,ok.example.com," + THREE_HOSTS
+        self.assertEqual(result.stderr, "[monitoring-install][WARN] NO_PROXY: left out 3 of its entries, which hold "
+                                        "characters other than letters, digits and . : * / _ - [ ]\n")
+        self.assertEqual((log, env), ([self.line(self.from_environment(), no_proxy=want)],
+                                      proxy_values(no_proxy=want)))
+        self.assertEqual(q.read(self.file), proxy_env(no_proxy=want))
+
+    def test_the_lowercase_names_are_read_too(self):
+        no_proxy = "10.0.0.11," + THREE_HOSTS
+        _, log, known, env = self.proxy(https_proxy=PROXY, http_proxy=OTHER_PROXY, no_proxy="10.0.0.11")
+        self.assertEqual(log, [self.line(self.from_environment("https_proxy"), no_proxy=no_proxy, http=OTHER_PROXY)])
+        self.assertEqual((known, env), (PROXY, proxy_values(no_proxy=no_proxy, http=OTHER_PROXY)))
+        self.assertEqual(q.read(self.file), proxy_env(no_proxy=no_proxy, http=OTHER_PROXY))
+
+    def test_the_uppercase_names_win(self):
+        _, _, known, env = self.proxy(HTTPS_PROXY=PROXY, https_proxy=OTHER_PROXY, NO_PROXY="10.0.0.11",
+                                      no_proxy="10.0.0.12")
+        self.assertEqual((known, env), (PROXY, proxy_values(no_proxy="10.0.0.11," + THREE_HOSTS)))
+
+    def test_http_proxy_is_the_environments_own_or_the_https_proxy(self):
+        # cloudwatch-exporter reads HTTP_PROXY for its calls to AWS.
+        _, log, _, env = self.proxy(HTTPS_PROXY=PROXY, HTTP_PROXY=OTHER_PROXY)
+        self.assertEqual(env, proxy_values(http=OTHER_PROXY))
+        self.assertEqual(q.read(self.file), proxy_env(http=OTHER_PROXY))
+        self.assertEqual(log, [self.line(self.from_environment(), http=OTHER_PROXY)])
+        # The same proxy for both: the line names it once.
+        _, log, _, env = self.proxy(HTTPS_PROXY=PROXY, HTTP_PROXY=PROXY)
+        self.assertEqual((log, env), ([self.line(self.from_environment())], proxy_values()))
+        self.assertEqual(q.read(self.file), proxy_env())
+
+    def test_an_http_proxy_with_credentials_is_not_saved_either(self):
+        for name in ("HTTP_PROXY", "http_proxy"):
+            with self.subTest(variable=name):
+                result, log, known, env = self.proxy(**{"HTTPS_PROXY": PROXY, name: PROXY_WITH_PASSWORD})
+                self.assertEqual(result.stderr, (
+                    "[monitoring-install][WARN] %s is not an address that can be saved: it holds a user name or a "
+                    "password, or has another form than http://<host>[:<port>]. The monitoring stack gets %s for "
+                    "http:// addresses too. The environment's %s stays as it is\n" % (name, PROXY, name)))
+                self.assertEqual((log, known), ([self.line(self.from_environment())], PROXY))
+                self.assertEqual(q.read(self.file), proxy_env())
+                # The installer's own commands keep what the environment has.
+                want = dict(proxy_values(), **{name: PROXY_WITH_PASSWORD})
+                del want["http_proxy" if name == "HTTP_PROXY" else "HTTP_PROXY"]
+                self.assertEqual(env, want)
+                self.assertNotIn(PROXY_PASSWORD, "\n".join(log) + result.stderr)
+
+    def test_what_is_accepted(self):
+        for given, proxy in ((PROXY, PROXY), ("https://proxy.example.com", "https://proxy.example.com"),
+                             ("http://10.0.0.10:3128", "http://10.0.0.10:3128"),
+                             ("http://[2001:db8::10]:3128", "http://[2001:db8::10]:3128"),
+                             ("http://proxy:8080", "http://proxy:8080"), ("http://p", "http://p"),
+                             # A slash at the end is not part of the address.
+                             (PROXY + "/", PROXY)):
+            with self.subTest(HTTPS_PROXY=given):
+                result, log, known, env = self.proxy(HTTPS_PROXY=given)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual((log, known, env), ([self.line(self.from_environment(), proxy=proxy)], proxy,
+                                                     proxy_values(proxy)))
+                self.assertEqual(q.read(self.file), proxy_env(proxy))
+
+    def test_an_address_with_a_user_name_or_a_password_warns_and_saves_nothing(self):
+        # Every place it would go is readable by local accounts: the saved
+        # file, the Docker daemon's unit and the containers' environment.
+        for value in (PROXY_WITH_PASSWORD, "http://user@proxy.example.com:3128",
+                      "https://user:%s@proxy.example.com" % PROXY_PASSWORD,
+                      "http://:%s@proxy.example.com:3128" % PROXY_PASSWORD):
+            for name in ("HTTPS_PROXY", "https_proxy"):
+                with self.subTest(variable=name, value=value):
+                    result, log, known, env = self.proxy(**{name: value, "NO_PROXY": "10.0.0.11"})
+                    self.assertEqual(result.stderr, WITH_CREDENTIALS % (name, self.file))
+                    self.assertEqual((log, known), ([], ""))
+                    # The environment is as it was.
+                    self.assertEqual(env, {name: value, "NO_PROXY": "10.0.0.11"})
+                    self.assertFalse(os.path.exists(self.etc))
+
+    def test_an_address_with_credentials_leaves_the_saved_proxy_as_it_is(self):
+        self.box.write(self.file, proxy_env(OTHER_PROXY))
+        before = os.stat(self.file)
+        result, log, known, env = self.proxy(HTTPS_PROXY=PROXY_WITH_PASSWORD)
+        self.assertEqual(result.stderr, WITH_CREDENTIALS % ("HTTPS_PROXY", self.file))
+        self.assertEqual((log, known, env), ([], "", {"HTTPS_PROXY": PROXY_WITH_PASSWORD}))
+        self.assertEqual(q.read(self.file), proxy_env(OTHER_PROXY))
+        self.assertEqual(os.stat(self.file).st_ino, before.st_ino)
+
+    def test_the_address_stays_out_of_the_shell_trace(self):
+        # post-install.sh runs the installer under bash -x. The trace goes
+        # to the install log and, on ParallelCluster, to CloudWatch Logs.
+        result = self.bash(QUIET_PROXY, self.etc, env={"HTTPS_PROXY": PROXY_WITH_PASSWORD}, options=["-x"])
+        self.assertEqual((result.returncode, result.stdout), (0, "after\n"))
+        self.assertNotIn(PROXY_PASSWORD, result.stderr)
+        self.assertIn("\n+ monitoring_proxy\n", result.stderr)
+        self.assertIn(WITH_CREDENTIALS % ("HTTPS_PROXY", self.file), result.stderr)
+        # The trace is on again after the function.
+        self.assertTrue(result.stderr.endswith("\n+ echo after\n"), result.stderr[-300:])
+
+    def test_without_the_suspension_the_trace_would_hold_the_address(self):
+        # The control: bash -x does print the address of a function that
+        # runs traced.
+        result = self.bash("xtrace_suspend() { :; }\n" + QUIET_PROXY, self.etc,
+                           env={"HTTPS_PROXY": PROXY_WITH_PASSWORD}, options=["-x"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(PROXY_WITH_PASSWORD, result.stderr)
+
+    def test_an_address_of_another_form_warns_and_saves_nothing(self):
+        for value in ("proxy.example.com:3128", "socks5://proxy.example.com:1080", "ftp://proxy.example.com",
+                      "HTTP://proxy.example.com:3128", "http://proxy.example.com:3128/path",
+                      "http://proxy.example.com:3128//", "http://proxy.example.com:3128?x=1", "http://",
+                      "http://:3128", "http://-proxy.example.com", "http://proxy example.com:3128",
+                      "http://proxy.example.com:port", "http://proxy.example.com:3128;id", "http://$(id):3128",
+                      " " + PROXY, PROXY + "\nHTTP_PROXY=http://other.example.com:8080"):
+            with self.subTest(HTTPS_PROXY=value):
+                result, log, known, env = self.proxy(HTTPS_PROXY=value)
+                self.assertEqual(result.stderr, ANOTHER_FORM % ("HTTPS_PROXY", self.file))
+                self.assertEqual((log, known), ([], ""))
+                self.assertFalse(os.path.exists(self.etc))
+
+    def test_a_saved_file_with_another_line_is_read_for_its_six_names_only(self):
+        # The file is never sourced: no other variable, and no command.
+        marker = os.path.join(self.box.dir, "marker")
+        no_proxy = "10.0.0.11," + THREE_HOSTS
+        self.box.write(self.file, "# the proxy of this cluster\n" + proxy_env(no_proxy=no_proxy)
+                       + "EXTRA=1\nexport INJECTED=1\nPATH=/nonexistent\n"
+                       "$(touch %s)\n`touch %s`\ntouch %s\n" % (marker, marker, marker))
+        result, log, known, env = self.proxy()
+        self.assertEqual(result.stderr, "")
+        self.assertEqual((log, known, env), ([self.line(self.saved(), no_proxy=no_proxy)], PROXY,
+                                             proxy_values(no_proxy=no_proxy)))
+        self.assertFalse(os.path.exists(marker))
+        # A run with a proxy leaves the six lines, and nothing else.
+        self.assertEqual(q.read(self.file), proxy_env(no_proxy=no_proxy))
+
+    def test_a_saved_file_is_completed(self):
+        # A file that someone shortened: the hosts that must stay direct
+        # are back, for this run and for the containers and the units.
+        cases = (("HTTPS_PROXY=%s\n" % PROXY, proxy_values()),
+                 ("https_proxy=%s\nno_proxy=10.0.0.11\n" % PROXY, proxy_values(no_proxy="10.0.0.11," + THREE_HOSTS)),
+                 ("https_proxy=%s\nHTTPS_PROXY=%s\nHTTP_PROXY=%s" % (OTHER_PROXY, PROXY, OTHER_PROXY),
+                  proxy_values(http=OTHER_PROXY)),
+                 # An HTTP proxy that is no address of the form: the HTTPS
+                 # proxy takes its place.
+                 ("HTTPS_PROXY=%s\nHTTP_PROXY=%s\n" % (PROXY, PROXY_WITH_PASSWORD), proxy_values()))
+        for text, want in cases:
+            with self.subTest(saved=text):
+                self.box.write(self.file, text)
+                result, _, known, env = self.proxy()
+                self.assertEqual((result.stderr, known, env), ("", PROXY, want))
+                self.assertEqual(q.read(self.file), "".join("%s=%s\n" % (name, want[name]) for name in PROXY_NAMES))
+                self.assertNotIn(PROXY_PASSWORD, result.stdout)
+
+    def test_a_saved_file_without_a_valid_https_proxy_is_ignored(self):
+        for text in ("HTTPS_PROXY=%s\n" % PROXY_WITH_PASSWORD, "HTTPS_PROXY=proxy.example.com:3128\n",
+                     "HTTP_PROXY=%s\nNO_PROXY=10.0.0.11\n" % PROXY, "HTTPS_PROXY=\n", "no proxy\n"):
+            with self.subTest(saved=text):
+                self.box.write(self.file, text)
+                result, log, known, env = self.proxy()
+                self.assertEqual(result.stderr, "[monitoring-install][WARN] Ignoring %s: no valid HTTPS_PROXY "
+                                                "line\n" % self.file)
+                self.assertEqual((log, known, env), ([], "", {}))
+                self.assertEqual(q.read(self.file), text)
+                self.assertNotIn(PROXY_PASSWORD, result.stdout + result.stderr)
+
+    def test_an_empty_saved_file_is_no_proxy(self):
+        # What a head or login node without a proxy has: Compose refuses an
+        # env_file that doesn't exist. Also a file that someone emptied to
+        # stop using a proxy, with or without a comment.
+        for text in ("", "\n", "# no proxy\n\n  # since the NAT gateway\n"):
+            with self.subTest(saved=text):
+                self.box.write(self.file, text)
+                result, log, known, env = self.proxy()
+                self.assertEqual((result.stderr, log, known, env), ("", [], "", {}))
+                self.assertEqual(q.read(self.file), text)
+
+    def test_without_a_proxy_nothing_changes(self):
+        for env in ({}, {"NO_PROXY": "10.0.0.11"}, {"HTTP_PROXY": PROXY, "no_proxy": "10.0.0.11"},
+                    {"HTTPS_PROXY": "", "https_proxy": ""}):
+            with self.subTest(environment=env):
+                result, log, known, got = self.proxy(**env)
+                self.assertEqual((result.stderr, log, known, got), ("", [], "", env))
+                self.assertFalse(os.path.exists(self.etc))
+
+    def test_the_source_that_post_install_names(self):
+        # post-install.sh sets the same variables for --proxy=URL and for
+        # the proxy that it read from the saved file, and says which.
+        _, log, _, _ = self.proxy(HTTPS_PROXY=PROXY, MONITORING_PROXY_SOURCE="option")
+        self.assertEqual(log, [self.line("from --proxy, saved in %s" % self.file)])
+        _, log, _, _ = self.proxy(HTTPS_PROXY=PROXY, MONITORING_PROXY_SOURCE="saved")
+        self.assertEqual(log, [self.line(self.saved())])
+        _, log, _, _ = self.proxy(HTTPS_PROXY=PROXY, MONITORING_PROXY_SOURCE="anything else")
+        self.assertEqual(log, [self.line(self.from_environment())])
+
+    def test_a_proxy_that_cannot_be_saved_warns_and_is_used_for_this_run(self):
+        # A file where the directory would be.
+        self.box.write(self.etc, "")
+        result, log, known, env = self.proxy(HTTPS_PROXY=PROXY)
+        self.assertIn("[monitoring-install][WARN] Could not save the proxy to %s: later runs of the installer and "
+                      "the monitoring stack don't have it\n" % self.file, result.stderr)
+        self.assertEqual(log, [self.line("from HTTPS_PROXY in the environment")])
+        self.assertEqual((known, env), (PROXY, proxy_values()))
+
+    def test_post_install_has_the_same_patterns(self):
+        # post-install.sh checks --proxy=URL and the saved file before the
+        # tree, and installer/common.sh with it, is there.
+        common, post_install = q.read(COMMON_SH), q.read(POST_INSTALL)
+        for name, variable in (("MONITORING_PROXY_RE", "proxy_re"), ("MONITORING_NO_PROXY_RE", "no_proxy_re")):
+            with self.subTest(pattern=name):
+                here = re.findall(r"^readonly %s='([^']+)'$" % name, common, re.M)
+                there = re.findall(r"^%s='([^']+)'$" % variable, post_install, re.M)
+                self.assertEqual(len(here), 1)
+                self.assertEqual(there, here)
+
+    def test_install_sh_calls_it_before_its_first_request(self):
+        # detect_platform asks the instance metadata service, with curl:
+        # NO_PROXY must hold its address by then.
+        lines = [line.strip() for line in q.read(INSTALL_SH).split("\n")]
+        call = lines.index("monitoring_proxy")
+        self.assertLess(lines.index('. "${SCRIPT_DIR}/common.sh"'), call)
+        self.assertLess(call, lines.index('. "${SCRIPT_DIR}/platform/platform.sh"'))
+        self.assertLess(call, lines.index("detect_platform"))
+
+    def test_a_head_or_login_node_has_the_file_before_the_first_compose_call(self):
+        # compose/head.yml names it as an env_file, and Compose refuses a
+        # file that doesn't exist: without a proxy, an empty one.
+        lines = [line.strip() for line in q.read(INSTALL_SH).split("\n")]
+        create = [i for i, line in enumerate(lines)
+                  if line.startswith('install -m 0644 /dev/null "${MONITORING_ETC_DIR}/proxy.env"')]
+        compose = [i for i, line in enumerate(lines) if line.startswith(("docker compose", "pull_missing_images"))]
+        self.assertEqual(len(create), 1)
+        self.assertLess(lines.index("head|login)"), create[0])
+        self.assertLess(create[0], compose[0])
 
 
 TRACED = r'''
