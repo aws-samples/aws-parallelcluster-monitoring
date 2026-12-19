@@ -29,6 +29,11 @@
 #                    gets the image. The pulls are counted in
 #                    /w/state/pull-attempts.
 #   pull-down        every pull prints a registry error and exits 1
+#   pull-needs-proxy the Docker daemon reaches no registry without a proxy:
+#                    every pull prints a registry error and exits 1 until
+#                    the drop-in exists that the installer writes to give
+#                    the daemon one,
+#                    /etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf
 #   crash-loop       holds the name of a container that doesn't stay up, as
 #                    when another process holds its port: Docker starts it
 #                    again and again. See inspect and logs.
@@ -37,7 +42,10 @@
 # the real CLI (/usr/bin/docker), so install.sh runs the bootstrap. Then:
 #   --version                   the real CLI (fake-runtime: a stub line)
 #   info                        a stub server line; with --format or -f
-#                               '{{.DockerRootDir}}', /var/lib/docker
+#                               '{{.DockerRootDir}}', /var/lib/docker; with
+#                               '{{.HTTPSProxy}}', the daemon's proxy: the
+#                               HTTPS_PROXY of the drop-in above, or an
+#                               empty line without it
 #   compose ... version|config  the real CLI (fake-runtime: a stub version
 #                               line, and the pinned Compose binary for
 #                               config)
@@ -53,8 +61,8 @@
 #                               offline-network (the AMI build's pre-pull)
 #   image inspect <image>       exit 0: the node has the image, unless
 #                               images-missing
-#   pull [-q] <image>           prints the image, unless flaky-pull or
-#                               pull-down
+#   pull [-q] <image>           prints the image, unless flaky-pull,
+#                               pull-down or pull-needs-proxy
 #   exec -i                     consumes stdin
 #   inspect -f FORMAT prometheus
 #                               once the stand-in runs: its PID for
@@ -130,16 +138,20 @@ started() { cat "${S}"/containers-* 2>/dev/null | grep -qxF -- "$1"; }
 # crash_looping <container>: the switch crash-loop names it.
 crash_looping() { [[ -f "${S}/crash-loop" && "$(cat "${S}/crash-loop")" == "$1" ]]; }
 PULL_ERROR='Error response from daemon: Get "https://registry-1.docker.io/v2/": net/http: request canceled while waiting for connection (Client.Timeout exceeded while awaiting headers) (stub)'
+# The drop-in that the installer writes to give the Docker daemon a proxy.
+PROXY_DROPIN=/etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf
 # has_image <image>: the node has the image.
 has_image() { [[ ! -f "${S}/images-missing" ]] || grep -qxF -- "$1" "${S}/pulled-images" 2>/dev/null; }
 # pull_image <image>: the registry gives the image, which is then on the
-# node; or, with flaky-pull or pull-down, Docker's error and status 1.
+# node; or, with flaky-pull, pull-down or pull-needs-proxy, Docker's error
+# and status 1.
 pull_image() {
     local attempts
     echo "$1" >> "${S}/pull-attempts"
     attempts="$(grep -c -xF -- "$1" "${S}/pull-attempts")"
     if [[ -f "${S}/pull-down" ]] \
-        || { [[ -f "${S}/flaky-pull" ]] && [[ "${attempts}" -le "$(cat "${S}/flaky-pull")" ]]; }; then
+        || { [[ -f "${S}/flaky-pull" ]] && [[ "${attempts}" -le "$(cat "${S}/flaky-pull")" ]]; } \
+        || { [[ -f "${S}/pull-needs-proxy" ]] && [[ ! -f "${PROXY_DROPIN}" ]]; }; then
         echo "${PULL_ERROR}" >&2
         return 1
     fi
@@ -156,6 +168,8 @@ case "${1:-}" in
         fi
         if [[ " $* " == *"{{.DockerRootDir}}"* ]]; then
             echo /var/lib/docker
+        elif [[ " $* " == *"{{.HTTPSProxy}}"* ]]; then
+            sed -n 's/^Environment="HTTPS_PROXY=\(.*\)"$/\1/p' "${PROXY_DROPIN}" 2>/dev/null | grep . || echo
         else
             echo "Server Version: 25.0.14 (stub, no daemon in the harness)"
         fi ;;

@@ -7,6 +7,13 @@
 # services of the stack on 127.0.0.1. Every call is recorded in
 # /w/state/curl-calls as
 #   curl <METHOD> <URL> rc=<exit status>
+# and every request to 127.0.0.1 and to IMDS also in
+# /w/state/curl-no-proxy as
+#   <host> <no_proxy>
+# with the list of hosts that curl takes from its environment (no_proxy,
+# then NO_PROXY), or - without one. Behind a proxy these requests must stay
+# direct, so the list must hold the host: curl would send them to the
+# proxy otherwise.
 #
 # Switches (files in /w/state):
 #   offline-network        every URL that isn't http(s)://127.0.0.1 or IMDS
@@ -134,7 +141,9 @@ no_route() {
 real_curl() { /usr/bin/curl "${orig[@]}"; exit $?; }
 
 case "${url}" in
-    http://127.0.0.1[:/]*|https://127.0.0.1[:/]*|http://169.254.169.254/*) ;;
+    http://127.0.0.1[:/]*|https://127.0.0.1[:/]*|http://169.254.169.254/*)
+        host="${url#*://}"
+        echo "${host%%[:/]*} ${no_proxy:-${NO_PROXY:--}}" >> "${S}/curl-no-proxy" ;;
     *) [[ -f "${S}/offline-network" ]] && no_route ;;
 esac
 
