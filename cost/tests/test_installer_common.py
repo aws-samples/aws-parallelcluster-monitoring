@@ -16,6 +16,7 @@
   install_slurm_exporter        the checksum of the download that root runs
   install_compose_plugin_binary, compose_plugin_sha256
                                 the same for the Docker Compose plugin
+  installer/os/rhel9.sh         the key of Docker's repository
   xtrace_suspend, xtrace_restore
                                 what keeps secrets out of the install trace
 
@@ -1469,6 +1470,89 @@ class ComposePluginTest(CommonCase):
         ci = dict(re.findall(r"^  (COMPOSE_VERSION|COMPOSE_SHA256): (\S+)$", q.read(CI_YML), re.M))
         self.assertEqual(ci, {"COMPOSE_VERSION": pinned("COMPOSE_PLUGIN_VERSION"),
                               "COMPOSE_SHA256": pinned("COMPOSE_PLUGIN_SHA256_X86_64")})
+
+
+# rpm --import fails for the first N calls, N being the number in
+# $STUB/rpm-failures (default: every call). Records its arguments.
+RPM = r'''#!/bin/bash
+echo "rpm $*" >> "${STUB}/rpm.log"
+calls="$(wc -l < "${STUB}/rpm.log")"
+if [[ "${calls}" -le "$(cat "${STUB}/rpm-failures" 2>/dev/null || echo 99)" ]]; then
+    echo "error: https://download.docker.com/linux/centos/gpg: import read failed(2)." >&2
+    exit 1
+fi
+'''
+DOCKER_KEY = "rpm --import https://download.docker.com/linux/centos/gpg"
+RHEL9_SETUP = ["dnf -y install dnf-plugins-core",
+               "dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo"]
+RHEL9_INSTALL = ("dnf -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin "
+                 "jq bc curl tar")
+NO_KEY = ("[monitoring-install][ERROR] Could not import the key of Docker's repository; the install stops instead "
+          "of installing Docker without signature checks\n")
+
+
+class Rhel9DockerKeyTest(CommonCase):
+    """installer/os/rhel9.sh, sourced as install.sh sources it, with stubs
+    of rpm, dnf, sed, sleep, systemctl and usermod. Up to v3.4.4, a failed
+    import of the key of Docker's repository turned gpgcheck off there, and
+    dnf installed Docker without checking the packages' signatures."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.stub("rpm", RPM)
+        self.box.record("dnf", "sed", "sleep", "systemctl", "usermod")
+
+    def bootstrap(self, failures=None):
+        self.forget("rpm.log", "dnf.log", "sed.log", "sleep.log", "systemctl.log", "usermod.log", "rpm-failures")
+        if failures is not None:
+            self.state("rpm-failures", "%d\n" % failures)
+        return self.bash('OS_ID=rhel OS_VERSION_ID=9.4 PLATFORM_USER=ec2-user\n. "$1/installer/os/rhel9.sh"\n'
+                         'echo "bootstrap done"\n')
+
+    def test_a_key_that_cannot_be_imported_stops_the_install(self):
+        result = self.bootstrap()
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.stderr.endswith(NO_KEY), result.stderr)
+        self.assertEqual(result.stdout, "[monitoring-install] Installing docker on rhel 9.4\n")
+        # Three attempts, 5 s apart.
+        self.assertEqual(self.box.calls("rpm"), [DOCKER_KEY] * 3)
+        self.assertEqual(self.box.calls("sleep"), ["sleep 5", "sleep 5"])
+        # The repository file is not edited, and nothing is installed from
+        # the repository.
+        self.assertEqual(self.box.calls("sed"), [])
+        self.assertEqual(self.box.calls("dnf"), RHEL9_SETUP)
+        self.assertEqual(self.box.calls("systemctl") + self.box.calls("usermod"), [])
+
+    def test_the_key_is_imported_before_the_packages_are_installed(self):
+        result = self.bootstrap(failures=0)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout, "[monitoring-install] Installing docker on rhel 9.4\nbootstrap done\n")
+        self.assertEqual(self.box.calls("rpm"), [DOCKER_KEY])
+        self.assertEqual(self.box.calls("sleep"), [])
+        self.assertEqual(self.box.calls("dnf"), RHEL9_SETUP + [RHEL9_INSTALL])
+        self.assertEqual(self.box.calls("systemctl"), ["systemctl enable docker", "systemctl start docker"])
+        self.assertEqual(self.box.calls("usermod"), ["usermod -a -G docker ec2-user"])
+        self.assertEqual(self.box.calls("sed"), [])
+
+    def test_a_later_attempt_can_succeed(self):
+        for failures, sleeps in ((1, 1), (2, 2)):
+            with self.subTest(failures=failures):
+                result = self.bootstrap(failures=failures)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.box.calls("rpm"), [DOCKER_KEY] * (failures + 1))
+                self.assertEqual(self.box.calls("sleep"), ["sleep 5"] * sleeps)
+                self.assertEqual(self.box.calls("dnf")[-1], RHEL9_INSTALL)
+
+    def test_no_os_script_turns_the_signature_check_off(self):
+        for name in sorted(os.listdir(OS_DIR)):
+            with self.subTest(script=name):
+                text = q.read(os.path.join(OS_DIR, name))
+                self.assertNotRegex(text, r"gpgcheck\s*=\s*0|--nogpgcheck|--no-gpg-check|--allow-unauthenticated|"
+                                          r"trusted=yes|--force-yes")
+        # Enterprise Linux 10 imports the same key, and stops the same way:
+        # under set -e, without a fallback.
+        self.assertIn("\nrpm --import https://download.docker.com/linux/centos/gpg\n",
+                      q.read(os.path.join(OS_DIR, "rhel10.sh")))
 
 
 TRACED = r'''
