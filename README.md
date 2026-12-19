@@ -31,23 +31,27 @@ cluster for rightsizing.
 
 | Dashboard | Platform | Description |
 |-----------|----------|-------------|
-| **Cluster Summary** | Both | Cluster overview: Slurm states, CPU/memory aggregates, idle node-hours, top users / partitions |
-| **Slurm Detail** | Both | Per-partition / per-user / per-account breakdown, queue health, scheduler RPC stats, license usage |
-| **Compute Node List** | Both | Fleet table with CPU/Mem/Disk/Network gauges, Queue column, job info, click-through |
-| **Compute Node Details** | Both | Per-node deep-dive (CPU, memory, disk, network, EFA bandwidth/RDMA/retransmits/errors) |
+| **Cluster Summary** | Both | Cluster overview: whether the Slurm data is current, node states (allocated, idle, powered down, down or drained, reserved or other), CPUs allocated and idle, jobs, GPUs, idle node-hours and CPU-hours, top users / partitions |
+| **Slurm Detail** | Both | Per-partition / per-user / per-account breakdown, account usage, queue health, scheduler RPC stats |
+| **Compute Node List** | Both | Fleet table with CPU/Mem/Disk/Network gauges, Queue column, the number of jobs and users on each node, click-through; a second table lists the jobs on each node |
+| **Compute Node Details** | Both | Per-node deep-dive, with a unit on every panel (CPU, memory, disk, file systems, network, EFA bandwidth/RDMA/retransmits/errors) |
 | **RES Node List** | RES | Amazon RES desktop fleet: Project, Desktop, instance type, CPU/Mem/GPU/Disk gauges, network, uptime — click-through to details |
-| **RES Node Details** | RES | Per-desktop deep-dive (CPU, memory, disk, network), mirroring Compute Node Details |
+| **RES Node Details** | RES | Per-desktop deep-dive, with the panels of Compute Node Details (CPU, memory, disk, file systems, network) |
 | **GPU Node List** | Both | GPU fleet table: model, utilization, temp, power, memory — click-through by hostname |
-| **GPU Node Details** | Both | Per-GPU workload metrics + Compute Pipeline activity (SM, tensor, FP64/32/16) + system metrics (CPU/mem/disk/net) |
-| **GPU Health** | Both | Cluster-wide GPU faults: XID errors, throttle reasons, ECC, NVLink + PCIe errors, retired pages |
-| **HeadNode Details** | ParallelCluster | Head node metrics |
-| **Login Node List** | PCS | Login nodes table with click-through to node details |
+| **GPU Node Details** | Both | One GPU node, with a unit on every panel: overview figures, each GPU's utilization, memory, temperature, power, clocks, PCIe and NVLink traffic + Compute Pipeline activity (SM, tensor, FP64/32/16) + the host's CPU/mem/disk/net |
+| **GPU Health** | Both | GPU faults of one fleet, chosen with the Fleet selector (the cluster's compute nodes by default, or Amazon RES desktops): XID errors, throttling, ECC, NVLink + PCIe errors, retired pages |
+| **HeadNode Details** | ParallelCluster | Head node deep-dive, with the panels of Compute Node Details without EFA |
+| **Login Node List** | PCS | The login node that runs the monitoring stack, with click-through to node details. Prometheus scrapes no other login node, so none is listed |
 | **Cluster Costs** | Both | Estimated cost per hour, this month and projected, by component, queue, instance type and Spot vs On-Demand. Idle cost, and per-user and per-account estimates |
-| **Storage (FSx + EFS)** | Both | FSx Lustre throughput, IOPS, capacity, CPU/disk utilization; EFS throughput, IO limit, connections, storage |
-| **Cluster Logs** | ParallelCluster, with CloudWatch logs on | Searchable CloudWatch Logs (slurmctld, slurmd, clustermgtd, computemgtd, cfn-init, cloud-init) with log-group picker and text filter |
+| **Storage (FSx + EFS)** | Both | Every FSx for Lustre and EFS file system with CloudWatch data in the Region, each value named by its file system ID. FSx Lustre throughput, IOPS, capacity, CPU/disk utilization; EFS throughput, IO limit, connections, storage. [Its exporter's requests cost CloudWatch charges](#what-the-stack-costs-in-cloudwatch) |
+| **Cluster Logs** | ParallelCluster, with CloudWatch logs on | Searchable CloudWatch Logs (slurmctld, slurmd, clustermgtd, computemgtd, cfn-init, cloud-init) with a text filter. It opens on the last hour and doesn't refresh on its own, because [every load costs CloudWatch charges](#what-the-stack-costs-in-cloudwatch) |
 
 
 ## Screenshots
+
+[test-clusters/screenshots.js](test-clusters/README.md#screenshots-for-the-readme)
+takes these images from a test cluster. It replaces instance IDs, addresses
+and names in the page before each shot.
 
 ### Landing page
 Entry point served at `https://<host>/` with links to Grafana, Prometheus, and
@@ -64,7 +68,8 @@ platforms. On ParallelCluster with CloudWatch logs off, there is no
 ![Dashboard list](docs/screenshots/dashboard-list.png)
 
 ### Cluster Summary
-High-level cluster view: Slurm node states, CPU allocation, running/pending/
+High-level cluster view: whether the Slurm data is current, Slurm node states
+with powered-down nodes on their own, CPU allocation, running/pending/
 completed/failed jobs, total GPUs, and average GPU utilization. Works on both
 ParallelCluster and PCS (PCS metrics are translated via Prometheus recording
 rules).
@@ -73,20 +78,24 @@ rules).
 
 ### Compute Node List
 Sortable table of every compute node with live gauges for CPU, memory, disk,
-load, and uptime. Click any row to drill down into per-node details.
+load, and uptime, and the number of jobs and users on the node. Click any row
+to drill down into per-node details. A second table lists the jobs on each
+node.
 
 ![Compute Node List](docs/screenshots/compute-node-list.png)
 
 ### Compute Node Details
-Per-node deep dive: CPU breakdown (user/system/iowait), memory, load average,
-disk I/O, network throughput, file descriptors, context switches, and more.
-EFA panels auto-populate on EFA-enabled hardware.
+Per-node deep dive: CPU time by mode, memory by use, load average, disk
+traffic, file systems, network traffic, file descriptors, context switches,
+and more, each with its unit. The EFA row has data on instances with an
+Elastic Fabric Adapter.
 
 ![Compute Node Details](docs/screenshots/compute-node-details.png)
 
 ### GPU Node List
-Fleet view of GPU nodes with model, utilization, temperature, power, and
-memory gauges. Click any row to open the detailed per-GPU dashboard.
+Fleet view of the cluster's GPU compute nodes with model, utilization,
+temperature, power, and memory gauges. Click any row to open the detailed
+per-GPU dashboard.
 
 ![GPU Node List](docs/screenshots/gpu-node-list.png)
 
@@ -111,9 +120,9 @@ SSM:
 HeadNode:
   CustomActions:
     OnNodeConfigured:
-      Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.4.5/post-install.sh
+      Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
       Args:
-        - v3.4.5
+        - vNEXT
   Iam:
     AdditionalIamPolicies:
       - Policy: arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
@@ -123,9 +132,9 @@ Scheduling:
     - Name: <queue-name>
       CustomActions:
         OnNodeConfigured:
-          Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.4.5/post-install.sh
+          Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
           Args:
-            - v3.4.5
+            - vNEXT
       Iam:
         AdditionalIamPolicies:
           - Policy: arn:aws:iam::<account-id>:policy/pcluster-monitoring-compute-nodes
@@ -156,7 +165,7 @@ Scheduling:
 > also need `Iam/S3Access` to the bucket that holds their `post-install.sh`.
 
 > **The version in these snippets.** Every snippet of this README names
-> one release, `v3.4.5`, in two places: in the address of `post-install.sh`
+> one release, `vNEXT`, in two places: in the address of `post-install.sh`
 > and as its argument. The script and the tree that it installs then come
 > from that release, and every node installs it at every boot. A release
 > tag can't be moved, and the tag and the files of a release are locked
@@ -237,16 +246,16 @@ Scheduling:
       - MetricsType: metrics/openmetrics
 ```
 
-- **What you gain:** the job panels show data. With the Slurm exporter, they
-  read 0: Cluster Summary **Jobs Running**, **Jobs Pending**, **Jobs
-  Completed**, **Jobs Failed** and **Jobs Over Time**, and Slurm Detail
-  **Total Pending Now**, **Total Running Now**, **Failed (recent)** and
-  **Suspended**.
+- **What you gain:** the counts of completed and failed jobs. With the Slurm
+  exporter, Cluster Summary **Jobs Completed** and **Jobs Failed** and Slurm
+  Detail **Failed (recent)** read 0, because the exporter has no such
+  counts. The panels of running, pending and suspended jobs show data with
+  both.
 - **Nothing lost:** native metrics have no data for Slurm Detail **Pending
   Jobs by Reason**, **Top Pending Reasons (now)**, **Top RPC Message Types
   (avg time)** and **Top Users by RPC Count**, for the CPU Load column of
   **Partitions**, or for the memory columns of **Top Users**, **Top
-  Accounts** and **Account Quota Utilization**. The Slurm snapshot fills
+  Accounts** and **Account Usage**. The Slurm snapshot fills
   them, as on AWS PCS, and makes the node states exact
   ([details](docs/slurm-metrics.md#the-slurm-snapshot)).
 - **Never on ParallelCluster 3.14.** Its Slurm 24.11 rejects `MetricsType`,
@@ -309,9 +318,9 @@ actions**, choose **Add script**, then **Add via HTTPS**:
 | Field | Login node group | Compute node groups |
 |---|---|---|
 | Node stage | `nodeBootstrapped` | `nodeBootstrapped` |
-| Script location | `https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.4.5/post-install.sh` | the same |
+| Script location | `https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh` | the same |
 | Name | `aws-parallelcluster-monitoring` | the same |
-| Arguments | `--role`, `login`, `v3.4.5` | `v3.4.5` |
+| Arguments | `--role`, `login`, `vNEXT` | `vNEXT` |
 | Error handling behavior | `TERMINATE` | `TERMINATE` |
 | Execution policy | `FIRST_BOOT_ONLY` | `FIRST_BOOT_ONLY` |
 
@@ -331,9 +340,9 @@ With the AWS CLI, save the login node group's settings as
       {
         "name": "aws-parallelcluster-monitoring",
         "scriptSource": {
-          "scriptLocation": "https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.4.5/post-install.sh"
+          "scriptLocation": "https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh"
         },
-        "arguments": ["--role", "login", "v3.4.5"],
+        "arguments": ["--role", "login", "vNEXT"],
         "onError": "TERMINATE",
         "executionPolicy": "FIRST_BOOT_ONLY"
       }
@@ -351,9 +360,9 @@ and the compute node groups' settings as `monitoring-compute.json`:
       {
         "name": "aws-parallelcluster-monitoring",
         "scriptSource": {
-          "scriptLocation": "https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.4.5/post-install.sh"
+          "scriptLocation": "https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh"
         },
-        "arguments": ["v3.4.5"],
+        "arguments": ["vNEXT"],
         "onError": "TERMINATE",
         "executionPolicy": "FIRST_BOOT_ONLY"
       }
@@ -393,6 +402,9 @@ aws pcs update-compute-node-group --region <region> \
   node group show in Compute Node List, and in Cluster Costs as idle compute
   nodes in their node group's queue line. Their cost is in the total either
   way. With a launch template, tag such instances `monitoring-role=login`.
+- **Limitation: one login node is monitored.** Prometheus scrapes only the
+  login node on which it runs, so Login Node List shows that node and no
+  other login node of the cluster.
 - **Logs.** The script's output goes to
   `/var/log/amazon/pcs/lifecycle/actions/nodeBootstrapped/aws-parallelcluster-monitoring.log`:
   the installer's messages, without its command trace. The PCS agent's
@@ -429,8 +441,8 @@ node is reported as `instance_name=Compute`.
 ```bash
 #!/bin/bash
 tmp="$(mktemp)" &&
-    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.4.5/post-install.sh -o "${tmp}" &&
-    bash "${tmp}" v3.4.5
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" vNEXT
 ```
 
 **Compute node** launch template (runs node_exporter + dcgm-exporter):
@@ -822,9 +834,9 @@ ParallelCluster, in each `SlurmQueue`:
 ```yaml
 CustomActions:
   OnNodeConfigured:
-    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.4.5/post-install.sh
+    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
     Args:
-      - v3.4.5
+      - vNEXT
       - --compute-failure=continue
 ```
 
@@ -833,7 +845,7 @@ AWS PCS, in the compute node groups' node lifecycle action
 [standard configuration](#standard-configuration-node-lifecycle-actions)):
 
 ```json
-"arguments": ["v3.4.5", "--compute-failure=continue"]
+"arguments": ["vNEXT", "--compute-failure=continue"]
 ```
 
 AWS PCS, compute node user data:
@@ -841,8 +853,8 @@ AWS PCS, compute node user data:
 ```bash
 #!/bin/bash
 tmp="$(mktemp)" &&
-    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.4.5/post-install.sh -o "${tmp}" &&
-    bash "${tmp}" v3.4.5 --compute-failure=continue
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" vNEXT --compute-failure=continue
 ```
 
 ### Prometheus disk use
@@ -867,9 +879,9 @@ ParallelCluster, under `HeadNode`:
 ```yaml
 CustomActions:
   OnNodeConfigured:
-    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.4.5/post-install.sh
+    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
     Args:
-      - v3.4.5
+      - vNEXT
       - --prometheus-retention-size=20GB
 ```
 
@@ -878,8 +890,8 @@ AWS PCS, login node user data:
 ```bash
 #!/bin/bash
 tmp="$(mktemp)" &&
-    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.4.5/post-install.sh -o "${tmp}" &&
-    bash "${tmp}" v3.4.5 --prometheus-retention-size=20GB
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" vNEXT --prometheus-retention-size=20GB
 ```
 
 To change it on a running head or login node:
@@ -1025,6 +1037,89 @@ repository. The queue reads `post-install.sh` from your S3 bucket; see
 [Offline boot mode](docs/custom-ami.md#offline-boot-mode) for the
 requirements, the queue configuration and the failure messages.
 
+## What the stack costs in CloudWatch
+
+Two parts of the stack call Amazon CloudWatch, and AWS bills these calls.
+Cluster Costs doesn't count them.
+
+### Cluster Logs
+
+On ParallelCluster with CloudWatch logs on, each logs panel of the Cluster
+Logs dashboard runs one CloudWatch Logs Insights query when it loads. Grafana
+loads the panels that are in view, at the opening of the dashboard, at each
+manual refresh, and when the time range or the filter text changes. The
+dashboard has seven logs panels.
+
+Each query scans the cluster's whole log group over the dashboard's time
+range, also for a panel that shows only some of the log streams. CloudWatch
+Logs bills a query by the GB of log data that it scans. So the dashboard opens
+on the last hour and doesn't refresh on its own. Up to v3.4.4 it opened on
+the last 12 hours and refreshed every 30 seconds while its tab was visible.
+A longer time range, or an automatic refresh that you set in Grafana, scans
+more.
+
+To see what the queries scanned, list them from a workstation. `<group>` is
+the cluster's log group, which the CloudWatch console lists as
+`/aws/parallelcluster/<cluster-name>-<creation time>`:
+
+```bash
+aws logs describe-queries --region <region> --log-group-name <group> --max-results 20
+aws logs get-query-results --region <region> --query-id <query-id> --query statistics
+```
+
+The first command lists the latest queries on the log group with their IDs.
+The second prints the statistics of one of them, `bytesScanned` among them.
+
+### The CloudWatch exporter
+
+cloudwatch-exporter feeds the Storage dashboard. It runs on every
+ParallelCluster head node and every AWS PCS login node that runs the stack,
+and it sends its requests whether or not anyone opens the dashboard. It asks
+for every FSx for Lustre and Amazon EFS file system that has CloudWatch data
+in the account and Region: the file systems of other clusters are among
+them, and a deleted file system stays for up to three hours. So the number of
+requests grows with the Region's file systems, and each cluster's monitoring
+node sends them again.
+
+Requests of one monitoring node:
+
+| Request | How often | How many |
+|---|---|---|
+| `ListMetrics` | every 10 minutes | 17, one for each metric of `cloudwatch-exporter/config.yml`. More when a listing has more than one page |
+| `GetMetricStatistics` for an FSx for Lustre file system | every minute | 7, plus 1 for each metadata server, 1 for each object storage server, and 1 for each storage target where the file system publishes `DiskIopsUtilization` |
+| `GetMetricStatistics` for an EFS file system | every minute | up to 9: 3 for its connections, I/O limit and permitted throughput, up to 3 for its read, write and metadata bytes, which count only when the file system had such traffic in the last three hours, and up to 3 for its size by storage class |
+
+For example, a Region with one FSx for Lustre file system that has one
+metadata server, one object storage server and three storage targets, and one
+EFS file system in use, makes 12 + 9 = 21 `GetMetricStatistics` requests a
+minute and 1.7 `ListMetrics` requests a minute. That is about 980,000
+requests in 30 days for each monitoring node. Up to v3.4.4 the exporter sent
+18 `ListMetrics` requests every minute, and asked for one more EFS metric and
+three more EFS storage classes.
+
+To measure the requests, read the exporter's own counter on the head or
+login node, twice, 10 minutes apart:
+
+```bash
+curl -s http://127.0.0.1:9106/metrics | grep cloudwatch_requests_total
+```
+
+It prints the counter's two comment lines, and one line for each kind of
+request and namespace, such as
+`cloudwatch_requests_total{action="getMetricStatistics",namespace="AWS/FSx",} 189.0`.
+The difference between the two readings is the number of requests in 10
+minutes.
+
+### Prices
+
+CloudWatch bills `GetMetricStatistics` and `ListMetrics` by the number of API
+requests, and CloudWatch Logs bills Logs Insights queries by the GB of data
+scanned. [Amazon CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/)
+lists both prices for each Region, with the free tier.
+
+The exporter's replacement is planned for a later major release, so that
+CloudWatch is queried only while someone looks at the Storage dashboard.
+
 ## Monitoring Amazon RES desktops
 
 If you run [Amazon Research and Engineering Studio
@@ -1105,8 +1200,8 @@ dcgm-exporter on GPU desktops):
 
 ```bash
 tmp="$(mktemp)" &&
-    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.4.5/post-install.sh -o "${tmp}" &&
-    RES_ENVIRONMENT_NAME=<your-res-env-name> bash "${tmp}" v3.4.5
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+    RES_ENVIRONMENT_NAME=<your-res-env-name> bash "${tmp}" vNEXT
 ```
 
 Always pass `RES_ENVIRONMENT_NAME` on RES desktops, as above: the installer

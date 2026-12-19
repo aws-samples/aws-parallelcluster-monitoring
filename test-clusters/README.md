@@ -51,6 +51,8 @@ they run**, plus the EBS volumes and the data stored on EFS. Delete them with
 - `connect.sh`: prints the SSM commands that open Grafana and read its admin
   password.
 - `teardown.sh`: deletes everything, in reverse dependency order.
+- `screenshots.js`: takes the README's screenshots from a running cluster.
+  See [Screenshots for the README](#screenshots-for-the-readme).
 
 `.state/`, which git ignores, holds the generated configuration and the IDs
 that `connect.sh` and `teardown.sh` read.
@@ -69,6 +71,92 @@ bash connect.sh                    # prints the connection commands
 # When done:
 bash teardown.sh                   # blocks until everything is deleted
 ```
+
+## Screenshots for the README
+
+`screenshots.js` takes the seven images of `docs/screenshots/`, which the
+README shows, from a cluster that runs the monitoring stack. Run it again
+when a release changes one of these pages, so that the images show the
+release.
+
+It needs Node.js 18 or later, the `puppeteer-core` module, Chrome or
+Chromium, and the AWS CLI with credentials that may read the Grafana admin
+password. It was written for `puppeteer-core` 25. Install the module outside
+the checkout:
+
+```bash
+npm install --prefix "$HOME/monitoring-screenshots" puppeteer-core@25
+export NODE_PATH="$HOME/monitoring-screenshots/node_modules"
+```
+
+The script looks for Chrome in the usual places. Set `CHROME_PATH` to the
+binary when it finds none.
+
+1. Give the cluster something to show: jobs that run on a CPU node and on
+   the GPU node, and pending jobs.
+2. Open the SSM port forward that `connect.sh` prints, and leave it open.
+   Its local port is 8443 for the ParallelCluster cluster and 8444 for the
+   AWS PCS cluster.
+3. From the top of the checkout, run the script with that port and with the
+   name of the password's parameter, which `connect.sh` also prints:
+
+   ```bash
+   node test-clusters/screenshots.js --port 8443 \
+       --password-parameter /parallelcluster/<cluster-name>/grafana/admin-password \
+       --region <region> --out <dir> --replace <cluster-name>=demo
+   ```
+
+4. Look at each image in `<dir>`, then copy the seven files to
+   `docs/screenshots/`. They keep their names, so the README needs no
+   change.
+
+What the script does:
+
+- **It reads the admin password from Parameter Store into memory,** with
+  the AWS CLI. It never prints the password and never writes it to a file.
+  It signs in with a POST to `/grafana/login`, and accepts nginx's
+  self-signed certificate.
+- **It opens each page in headless Chrome,** 1920 px wide. The Grafana pages
+  are in kiosk mode, without Grafana's menus. Each dashboard gets a fixed
+  time range that ends when the script starts, and its image ends below its
+  last panel.
+
+  | File | Page | Time range |
+  |---|---|---|
+  | `landing-page.png` | `/` | |
+  | `dashboard-list.png` | `/grafana/dashboards` | |
+  | `cluster-summary.png` | Cluster Summary | 1 hour |
+  | `compute-node-list.png` | Compute Node List | 15 minutes |
+  | `compute-node-details.png` | Compute Node Details, for the first compute node by host name | 15 minutes |
+  | `gpu-node-list.png` | GPU Node List | 1 hour |
+  | `cluster-costs.png` | Cluster Costs | 24 hours |
+
+  A GPU node is a compute node too. With `--gpu-node <host name>`, Compute
+  Node Details is shot for the first compute node other than that one.
+- **It replaces identifiers in the page before each shot.** It rewrites the
+  page's text, and rewrites it again whenever the page changes:
+  - instance IDs become `i-0123456789abcdef0` and the IDs that follow it;
+  - IPv4 addresses become `10.0.0.10`, `10.0.0.11` and so on, and a host
+    name such as `ip-10-0-0-10` follows its address. 127.0.0.1 and 0.0.0.0
+    stay;
+  - file system, VPC and subnet IDs get the same 17 digits after their
+    prefix;
+  - every 12-digit number, as an AWS account ID is one, becomes
+    `123456789012` and the numbers that follow it;
+  - each `--replace OLD=NEW` replaces the text OLD with NEW. Use it for the
+    cluster's name, and for user, account, job and queue names that should
+    not show. The option may be given several times.
+
+  A value gets the same placeholder on every page.
+- **It fails when a page's text still holds an identifier afterwards,** and
+  keeps no image of that page. An identifier that is split over two
+  elements of a page is such a case.
+- **It prints,** for each file, the number of replacements of each kind,
+  and at the end the number of distinct values of each kind.
+
+The script can't rewrite text that a page draws in a canvas, such as the
+axis of a graph, and it doesn't know names. So look at each image before you
+publish it.
 
 ## Notes
 
