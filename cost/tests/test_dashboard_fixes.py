@@ -30,14 +30,46 @@ F10_QUERY = ('query_result(sort_desc(max by (instance_id) (max_over_time('
 F10_REGEX = '/instance_id="([^"]+)"/'
 LIST_LINK = ('/grafana/d/compute-node-details/?var-node=${__data.fields["Node Name"]}'
              '&var-node_instance_id=${__data.fields["Instance ID"]}')
+# The same form for the two other dashboards whose node can get a new
+# instance: a RES desktop's node_exporter series, and a GPU node's
+# dcgm-exporter series.
+F10_RES_QUERY = ('query_result(sort_desc(max by (instance_id) (max_over_time('
+                 'timestamp(node_uname_info{instance_name="RES",nodename="$node"})[$__range:15s]))))')
+F10_GPU_QUERY = ('query_result(sort_desc(max by (instance_id) (max_over_time('
+                 'timestamp(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute",hostname="$gpu_node"})'
+                 '[$__range:15s]))))')
 GPU_LIST_LINK = ('/grafana/d/hpcsyl6zhqk/?var-gpu_node=${__data.fields.hostname}'
                  '&var-instance_id=${__data.fields["Instance ID"]}')
+RES_LIST_LINK = ('/grafana/d/res-node-details/?var-node=${__data.fields["Node Name"]}'
+                 '&var-node_instance_id=${__data.fields["Instance ID"]}')
 # (dashboard, its tables, their row link, {field: the name that the link reads it by}).
 LISTS = (
     (("compute-node-list.json",), 2, LIST_LINK, {"nodename": "Node Name", "instance_id": "Instance ID"}),
     (("pcs", "login-node-list.json"), 1, LIST_LINK, {"nodename": "Node Name", "instance_id": "Instance ID"}),
     (("gpu-node-list.json",), 1, GPU_LIST_LINK, {"hostname": "hostname", "instance_id": "Instance ID"}),
+    (("res-node-list.json",), 1, RES_LIST_LINK, {"nodename": "Node Name", "instance_id": "Instance ID"}),
 )
+# The four dashboards that were written anew. Links and bookmarks carry
+# their uids and their template variables' names (/grafana/d/<uid>/?var-<name>=),
+# so these stay: {file: (uid, title, the variables, the last being the hidden
+# one that holds the instance ID)}.
+REBUILT = {
+    ("compute-node-details.json",): ("compute-node-details", "Compute Node Details", ["node", "node_instance_id"]),
+    ("res-node-details.json",): ("res-node-details", "RES Node Details", ["node", "node_instance_id"]),
+    ("pcluster", "head-node-details.json"): ("head-node-details", "HeadNode Details", ["instance_id"]),
+    ("gpu.json",): ("hpcsyl6zhqk", "GPU Node Details", ["gpu_node", "instance_id"]),
+}
+NODE_DASHBOARDS = [parts for parts in sorted(REBUILT) if parts != ("gpu.json",)]
+LINK_TITLES = ["Cluster Summary", "Slurm Detail", "Compute Node List", "GPU Node List", "GPU Health", "Cluster Costs",
+               "Storage"]
+# The keys of a dashboard that was imported from grafana.com, and the key
+# that names a data source: the dashboards read the default one.
+IMPORT_KEYS = ("gnetId", "iteration", "__inputs", "__requires", "datasource")
+# The series that their sources update every 30 seconds, while Prometheus
+# scrapes every 5 seconds: the EFA counters and dcgm-exporter's.
+SLOW_SOURCE_RE = re.compile(r"node_amazonefa_|DCGM_")
+RATE_RE = re.compile(r"\b(irate|rate|increase)\(([A-Za-z_:][A-Za-z0-9_:]*)\{[^}]*\}\[([^\]]*)\]\)")
+SWAP_PROMTOOL = os.path.join(HERE, "promtool", "dashboard_fixes_test.yml")
 # The idle nodes are those in the sinfo states idle and plnd, without the
 # powered-down nodes (idle~). The idle CPUs are those of Cluster Summary's
 # CPUs Idle, which a recording rule counts once for each node.
@@ -156,6 +188,27 @@ def queries(dashboard):
     return [t["expr"] for p in panels(dashboard) for t in p.get("targets") or [] if t.get("expr")]
 
 
+def key_count(node, name):
+    """How often a key occurs in a JSON document, at any depth."""
+    if isinstance(node, dict):
+        return sum((key == name) + key_count(value, name) for key, value in node.items())
+    if isinstance(node, list):
+        return sum(key_count(value, name) for value in node)
+    return 0
+
+
+def all_dashboards():
+    """(name, dashboard) for every dashboard of the repository."""
+    found = []
+    for folder, _, files in sorted(os.walk(DASHBOARDS)):
+        for name in sorted(files):
+            if name.endswith(".json"):
+                path = os.path.join(folder, name)
+                with open(path) as f:
+                    found.append((os.path.relpath(path, DASHBOARDS), json.load(f)))
+    return found
+
+
 def dcgm_selectors(expr):
     """The matcher block of every DCGM series of an expression ("" for none)."""
     return [block for _, block in DCGM_SELECTOR_RE.findall(expr)]
@@ -195,6 +248,146 @@ class ComputeNodeDetailsTest(unittest.TestCase):
         v = variable(load("compute-node-details.json"), "node_instance_id")
         self.assertEqual((v["query"], v["definition"], v["regex"]), (F10_QUERY, F10_QUERY, F10_REGEX))
         self.assertEqual((v["sort"], v["refresh"], v["type"], v["hide"]), (0, 2, "query", 2))
+
+
+class NewestInstanceTest(unittest.TestCase):
+    """RES Node Details and GPU Node Details choose the newest instance of
+    their node, as Compute Node Details does. A list of label values has the
+    instance IDs in their own order, and names a terminated instance for
+    hours."""
+
+    def test_instance_variable_lists_the_newest_instance_first(self):
+        for parts, name, query in ((("res-node-details.json",), "node_instance_id", F10_RES_QUERY),
+                                   (("gpu.json",), "instance_id", F10_GPU_QUERY)):
+            with self.subTest(dashboard="/".join(parts)):
+                v = variable(load(*parts), name)
+                self.assertEqual((v["query"], v["definition"], v["regex"]), (query, query, F10_REGEX))
+                self.assertEqual((v["sort"], v["refresh"], v["type"], v["hide"]), (0, 2, "query", 2))
+
+    def test_node_pickers_list_their_fleet(self):
+        for parts, name, query in (
+                (("compute-node-details.json",), "node",
+                 'label_values(node_uname_info{instance_name="Compute"}, nodename)'),
+                (("res-node-details.json",), "node",
+                 'label_values(node_uname_info{instance_name="RES"}, nodename)'),
+                (("gpu.json",), "gpu_node",
+                 'label_values(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"}, hostname)')):
+            with self.subTest(dashboard="/".join(parts)):
+                v = variable(load(*parts), name)
+                self.assertEqual((v["query"], v["type"], v["hide"], v["multi"], v["includeAll"]),
+                                 (query, "query", 0, False, False))
+
+
+class RebuiltDashboardsTest(unittest.TestCase):
+    """Compute Node Details, RES Node Details, HeadNode Details and GPU Node
+    Details: their addresses, and what every panel of them has."""
+
+    def test_addresses_are_kept(self):
+        for parts, (uid, title, names) in sorted(REBUILT.items()):
+            with self.subTest(dashboard="/".join(parts)):
+                dashboard = load(*parts)
+                self.assertEqual((dashboard["uid"], dashboard["title"]), (uid, title))
+                variables = dashboard["templating"]["list"]
+                self.assertEqual([v["name"] for v in variables], names)
+                self.assertEqual([v["hide"] for v in variables], [0] * (len(names) - 1) + [2])
+                links = [link["title"] for link in dashboard["links"]]
+                self.assertEqual([t for t in links if t != "RES Node List"], LINK_TITLES)
+                self.assertEqual("RES Node List" in links, parts == ("res-node-details.json",))
+
+    def test_no_key_of_an_imported_dashboard(self):
+        for parts in sorted(REBUILT):
+            dashboard = load(*parts)
+            for key in IMPORT_KEYS:
+                with self.subTest(dashboard="/".join(parts), key=key):
+                    self.assertEqual(key_count(dashboard, key), 0)
+
+    def test_every_query_reads_the_dashboards_instance(self):
+        for parts, (_, _, names) in sorted(REBUILT.items()):
+            instance = 'instance_id="$%s"' % names[-1]
+            exprs = queries(load(*parts))
+            self.assertGreater(len(exprs), 30)
+            for expr in exprs:
+                with self.subTest(dashboard="/".join(parts), expr=expr):
+                    blocks = re.findall(r"\{[^}]*\}", expr)
+                    self.assertTrue(blocks)
+                    for block in blocks:
+                        self.assertTrue(block.startswith("{" + instance), block)
+
+    def test_every_panel_says_what_it_shows(self):
+        for parts in sorted(REBUILT):
+            for p in panels(load(*parts)):
+                if p["type"] != "row":
+                    with self.subTest(dashboard="/".join(parts), panel=p["title"]):
+                        self.assertGreater(len(p["description"]), 20)
+
+    def test_node_dashboards_have_the_same_panels(self):
+        titles = {parts: [(p["type"], p["title"], p["gridPos"]) for p in panels(load(*parts))]
+                  for parts in NODE_DASHBOARDS}
+        compute = titles[("compute-node-details.json",)]
+        self.assertEqual(titles[("res-node-details.json",)], compute)
+        # The head node has no Elastic Fabric Adapter.
+        efa = [n for n, (kind, title, _) in enumerate(compute) if kind == "row" and title.startswith("EFA ")]
+        self.assertEqual(len(efa), 1)
+        self.assertEqual(titles[("pcluster", "head-node-details.json")], compute[:efa[0]])
+        self.assertEqual(len(compute) - efa[0], 6)
+
+    def test_rates_span_their_sources_updates(self):
+        # No dashboard reads the last two samples of a long window.
+        rates = []
+        for name, dashboard in all_dashboards():
+            for expr in queries(dashboard):
+                with self.subTest(dashboard=name, expr=expr):
+                    self.assertNotIn("irate(", expr)
+                    self.assertNotIn("[30m]", expr)
+                if name in [os.path.join(*parts) for parts in REBUILT]:
+                    self.assertEqual(expr.count("rate("), len(RATE_RE.findall(expr)), expr)
+                    rates += [(name, metric, window) for _, metric, window in RATE_RE.findall(expr)]
+        self.assertGreater(len(rates), 60)
+        slow = [(name, metric, window) for name, metric, window in rates if SLOW_SOURCE_RE.match(metric)]
+        self.assertGreater(len(slow), 15)
+        for name, metric, window in rates:
+            with self.subTest(dashboard=name, metric=metric):
+                self.assertEqual(window, "5m" if SLOW_SOURCE_RE.match(metric) else "$__rate_interval")
+
+    def test_swap_in_use_has_no_value_without_swap(self):
+        with open(SWAP_PROMTOOL) as f:
+            tested = set(re.findall(r"^      - expr: (.*)$", f.read(), re.M))
+        for parts in NODE_DASHBOARDS:
+            with self.subTest(dashboard="/".join(parts)):
+                p = panel(load(*parts), "Swap in use")
+                instance = '{instance_id="$%s"}' % REBUILT[parts][2][-1]
+                expr = ("100 * (1 - node_memory_SwapFree_bytes%s / (node_memory_SwapTotal_bytes%s > 0))"
+                        % (instance, instance))
+                self.assertEqual([t["expr"] for t in p["targets"]], [expr])
+                self.assertEqual(p["fieldConfig"]["defaults"]["noValue"], "No swap")
+                self.assertEqual(p["fieldConfig"]["defaults"]["unit"], "percent")
+                # promtool runs the query for a node without swap and for one with swap.
+                for instance_id in ("i-0123456789abcdef0", "i-0fedcba9876543210"):
+                    self.assertIn(expr.replace("$" + REBUILT[parts][2][-1], instance_id), tested)
+
+    def test_panels_that_can_be_empty_say_why(self):
+        notes = {}
+        for parts in sorted(REBUILT):
+            for p in panels(load(*parts)):
+                config = p.get("fieldConfig") or {}
+                note = config.get("defaults", {}).get("noValue")
+                if note:
+                    notes.setdefault(note.split(":")[0], set()).add(p["title"])
+                if p["type"] == "timeseries":
+                    # A graph draws the missing values of a field whose
+                    # note is "" as 0: no override sets a field's note.
+                    for override in config.get("overrides") or []:
+                        with self.subTest(dashboard="/".join(parts), panel=p["title"]):
+                            self.assertNotIn("noValue", [prop["id"] for prop in override["properties"]])
+        self.assertEqual(sorted(notes), ["No EFA data", "No NVLink data", "No profiling data", "No swap"])
+        self.assertEqual(len(notes["No EFA data"]), 5)
+        self.assertEqual(notes["No NVLink data"], {"NVLink traffic by GPU", "NVLink errors by GPU"})
+        self.assertEqual(len(notes["No profiling data"]), 8)
+
+    def test_gpu_node_details_reads_no_placeholder(self):
+        self.assertNotIn("dcgm_nv", read("gpu.json"))
+        for expr in queries(load("gpu.json")):
+            self.assertRegex(expr, r"\b(DCGM_FI_|node_)")
 
 
 class ListLinksTest(unittest.TestCase):

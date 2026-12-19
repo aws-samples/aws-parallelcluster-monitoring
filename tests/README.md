@@ -204,11 +204,12 @@ on five kinds of mistake:
 - **rate**: `rate()`, `irate()` or `increase()` over a series that isn't a
   counter.
 
-Its baseline, `.github/ci/check-dashboard-panels.baseline`, lists the
-violations that the dashboards had when the check was added, one per line.
-The check fails on a violation that the baseline doesn't list and on a line
-that no longer occurs, so a fix deletes the lines of what it fixes.
-`--no-baseline` reports every violation.
+The dashboards have no violation, so the repository has no baseline file.
+A baseline, `.github/ci/check-dashboard-panels.baseline`, lists violations
+that are known and not fixed yet, one per line, and `--write-baseline`
+writes it. With one, the check fails on a violation that the baseline
+doesn't list and on a line that no longer occurs, so a fix deletes the lines
+of what it fixes. `--no-baseline` reports every violation.
 
 ## Lint
 
