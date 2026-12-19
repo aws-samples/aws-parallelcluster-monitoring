@@ -498,6 +498,11 @@ ended with `Done.` before.
   sudo PROMETHEUS_MEMORY_LIMIT=6GB bash /opt/aws-parallelcluster-monitoring/installer/install.sh
   ```
 
+  When the limit stops Prometheus while the installer waits for it, for
+  example if it needs more memory to replay its write-ahead log than it
+  used before, the upgrade fails, and its last line names the limit next
+  to the other possible cause, a process that holds port 9090. Run the
+  installer again with a higher limit, with the command above.
 - **New compute nodes show up within about a minute,** and a node that is
   gone leaves the targets within a minute. Both took up to 10 seconds.
 - **Three installs fail that ended with `Done.` before,** on the nodes

@@ -175,6 +175,27 @@ def release_section():
     return re.match(r"## (\S+) ", lines[start]).group(1), "\n".join(lines[start:end])
 
 
+def installer_release():
+    """(version, text) of the CHANGELOG section of the release that brought
+    the memory limit, the proxy and the installed version: the one section
+    that prints their verify commands."""
+    lines = read(CHANGELOG).split("\n")
+    starts = [i for i, line in enumerate(lines) if line.startswith("## ")] + [len(lines)]
+    found = []
+    for start, end in zip(starts, starts[1:]):
+        text = "\n".join(lines[start:end])
+        if VERIFY_INSTALLER in fenced_blocks(text):
+            found.append((re.match(r"## (\S+)", lines[start]).group(1), text))
+    if len(found) != 1:
+        raise AssertionError("%d sections of CHANGELOG.md print the verify commands" % len(found))
+    return found[0]
+
+
+def release_notes():
+    """The text of that section."""
+    return installer_release()[1]
+
+
 def blocks_with(marker):
     """(doc, block) for every fenced block of the docs that holds marker."""
     return [(name, block) for name, text in docs_in_scope() for block in fenced_blocks(text) if marker in block]
@@ -491,20 +512,8 @@ class CommandBlocksTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(q.REPO, "systemd", "aws-parallelcluster-monitoring-imds.service")))
         self.assertIn("container_name: nvidia-dcgm", read(os.path.join(q.REPO, "compose", "compute.gpu.yml")))
 
-    def release_with_the_verify_commands(self):
-        """(version, text) of the CHANGELOG section that prints them."""
-        lines = read(CHANGELOG).split("\n")
-        starts = [i for i, line in enumerate(lines) if line.startswith("## ")] + [len(lines)]
-        found = []
-        for start, end in zip(starts, starts[1:]):
-            text = "\n".join(lines[start:end])
-            if VERIFY_INSTALLER in fenced_blocks(text):
-                found.append((re.match(r"## (\S+)", lines[start]).group(1), text))
-        self.assertEqual(len(found), 1)
-        return found[0]
-
     def test_the_release_notes_upgrade_to_their_own_release(self):
-        version, text = self.release_with_the_verify_commands()
+        version, text = installer_release()
         blocks = fenced_blocks(text)
         # The upgrade command names the release in the URL and in the
         # argument, and comes before the verify commands.
@@ -516,8 +525,7 @@ class CommandBlocksTest(unittest.TestCase):
                 self.assertIn(block, readme)
 
     def test_the_third_verify_command_counts_two_discoveries(self):
-        _, text = self.release_with_the_verify_commands()
-        prose = " ".join(text.split())
+        prose = " ".join(release_notes().split())
         self.assertIn("`2 refresh_interval: 1m`, or `4` with Amazon RES discovery on", prose)
         for name in ("prometheus.yml", "prometheus-pcs.yml", "prometheus-res.yml"):
             with self.subTest(config=name):
@@ -639,6 +647,53 @@ class DockerKeyNoteTest(unittest.TestCase):
         self.assertEqual(notes.count("**On Enterprise Linux 9, a GPG key of Docker's repository that can't be "
                                      "downloaded fails the install,** after four attempts. Before, the install "
                                      "went on without checking the packages' signatures."), 1)
+
+
+class MemoryLimitFailureDocsTest(unittest.TestCase):
+    """An install that ends because the memory limit stops Prometheus: the
+    README and the upgrade note quote what the installer then prints, and
+    say what to do."""
+
+    def setUp(self):
+        self.common = read(COMMON_SH)
+        # What the installer adds to a message when the prometheus container
+        # has a limit, with <n> for the limit in MiB.
+        m = re.search(r'^        echo "(the kernel may have stopped Prometheus at the memory limit of its container, )'
+                      r"\$\(\(bytes / 1048576\)\) (MiB: see 'Prometheus memory use' in README\.md)\"$",
+                      shell_function(self.common, "prometheus_memory_hint"), re.M)
+        self.assertIsNotNone(m)
+        self.hint = m.group(1) + "<n> " + m.group(2)
+
+    def test_the_readme_quotes_both_messages_and_says_what_to_do(self):
+        text = " ".join(section(read(README), "Prometheus memory use").split())
+        # The wait for Prometheus, and the entry of the prometheus container
+        # in the check of the containers.
+        self.assertIn('another process may hold port 9090${hint:+, or ${hint}}"',
+                      shell_function(self.common, "wait_for_prometheus"))
+        self.assertIn("`Prometheus is not serving on 127.0.0.1:9090 (container <status>, <n> restarts in 60 s); "
+                      "another process may hold port 9090, or %s`" % self.hint, text)
+        self.assertIn('entry="${entry}${hint:+; ${hint}}"', shell_function(self.common, "containers_stay_up"))
+        self.assertIn("`These containers of the monitoring stack don't stay up: prometheus (status <status>, <n> "
+                      "restarts in 10 s; …; %s). …`" % self.hint, text)
+        self.assertIn("containers_stay_up monitoring-head 10 \\\n", read(INSTALL_SH))
+        # The way out: a higher limit, at the next run of the installer.
+        self.assertIn("Prometheus logs nothing when the kernel stops it", text)
+        self.assertIn("run the installer again with a higher limit", text)
+        self.assertIn("`PROMETHEUS_MEMORY_LIMIT`", text)
+        self.assertIn("`--prometheus-memory-limit=SIZE`", text)
+
+    def test_the_failed_installs_table_points_to_the_limit(self):
+        rows = [line for line in section(read(README), "Failed installs on compute nodes").split("\n")
+                if line.startswith("| `These containers of the monitoring stack don't stay up: ")]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("An entry for `prometheus` also names the memory limit of its container, as the other "
+                      "possible cause: see [Prometheus memory use](#prometheus-memory-use)", rows[0])
+
+    def test_the_upgrade_note_says_that_an_upgrade_can_end_this_way(self):
+        note = " ".join(list_item(release_notes(), "Prometheus has a memory limit:").split())
+        self.assertIn("the upgrade fails, and its last line names the limit", note)
+        self.assertIn("Run the installer again with a higher limit", note)
+        self.assertIn(MEMORY_SET, fenced_blocks(list_item(release_notes(), "Prometheus has a memory limit:")))
 
 
 class EfaCollectorNotesTest(unittest.TestCase):
