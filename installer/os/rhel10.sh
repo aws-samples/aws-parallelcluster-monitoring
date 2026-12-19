@@ -43,4 +43,3 @@ dnf -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker
 
 systemctl enable docker
 systemctl start docker
-usermod -a -G docker "${PLATFORM_USER}"

@@ -75,7 +75,6 @@ systemctl start docker >/dev/null 2>&1 || true
 if docker_runtime_ready; then
     log "Container runtime already present (pre-baked AMI) — skipping OS bootstrap (${os_script##*/})"
     systemctl enable docker >/dev/null 2>&1 || true
-    usermod -a -G docker "${PLATFORM_USER}" 2>/dev/null || true
     # The skipped OS bootstrap is what installs jq and bc on head/login nodes.
     case "${PLATFORM_NODE_TYPE}" in head|login) ensure_jq_and_bc ;; esac
 elif [[ "${MONITORING_OFFLINE:-0}" == 1 ]]; then
@@ -85,6 +84,8 @@ else
     # shellcheck disable=SC1090
     . "${os_script}"
 fi
+# After the bootstrap or the fast path: a failure here only warns.
+add_user_to_docker_group
 
 verify_docker
 

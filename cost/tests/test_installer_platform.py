@@ -533,6 +533,21 @@ class ResTest(PlatformCase):
         os.makedirs(self.box.path("/home/ubuntu"))
         self.assertEqual(self.detected(self.detect(RES_ENVIRONMENT_NAME="res-a"))["PLATFORM_USER"], "ubuntu")
 
+    def test_a_rocky_linux_desktop(self):
+        # Rocky Linux images have the user rocky, and no ec2-user: with
+        # ec2-user here, the install failed when it added the user to the
+        # docker group.
+        self.users("rocky")
+        self.assertEqual(self.detected(self.detect(RES_ENVIRONMENT_NAME="res-a"))["PLATFORM_USER"], "rocky")
+
+    def test_the_users_of_a_desktop(self):
+        # As on AWS PCS (PcsUserTest): one lookup for both platforms.
+        for users, user in ((["ec2-user"], "ec2-user"), (["ec2-user", "rocky"], "ec2-user"), ([], "ec2-user"),
+                            (["ec2-user", "ubuntu"], "ec2-user")):
+            with self.subTest(users=users):
+                self.users(*users)
+                self.assertEqual(self.detected(self.detect(RES_ENVIRONMENT_NAME="res-a"))["PLATFORM_USER"], user)
+
     def test_pcs_wins_over_res(self):
         self.tags(**{"aws:pcs:cluster-id": "pcs_tagged", "res:EnvironmentName": "res-b"})
         self.assertEqual(self.detected(self.detect(RES_ENVIRONMENT_NAME="res-a"))["PLATFORM"], "pcs")

@@ -530,6 +530,26 @@ class ClusterUserTest(PostInstallCase):
         self.box.write(self.cfnconfig, "cfn_node_type=HeadNode\ncfn_cluster_user=centos\n")
         self.assertEqual(self.user(["ec2-user", "ubuntu"], home_ubuntu=True), "centos")
 
+    def test_the_installer_finds_the_same_user(self):
+        # post-install.sh runs before the tree exists, so it has its own
+        # lookup, and the installer has default_cluster_user in
+        # installer/common.sh, for AWS PCS, Amazon RES and the AMI build.
+        # When the two differed, the tree went to one user and the docker
+        # group to another, who didn't exist on a Rocky Linux desktop.
+        self.box.relocate(["installer/common.sh"], ["/home/ubuntu"])
+        cases = ((["ec2-user"], False, "ec2-user"), (["rocky"], False, "rocky"), ([], False, "ec2-user"),
+                 (["ec2-user", "rocky"], False, "ec2-user"), (["ec2-user", "ubuntu"], False, "ec2-user"),
+                 (["rocky", "ubuntu"], False, "rocky"), (["ubuntu"], False, "ec2-user"),
+                 (["ubuntu"], True, "ubuntu"), (["ec2-user", "ubuntu"], True, "ubuntu"),
+                 (["rocky", "ubuntu"], True, "ubuntu"), (["ec2-user"], True, "ec2-user"), ([], True, "ec2-user"))
+        for users, home_ubuntu, want in cases:
+            with self.subTest(users=users, home_ubuntu=home_ubuntu):
+                from_post_install = self.user(users, home_ubuntu)
+                result = self.box.run(["bash", "-c", '. "$1/installer/common.sh"\ndefault_cluster_user\n', "_",
+                                       self.box.tree])
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertEqual((from_post_install, result.stdout), (want, want + "\n"))
+
 
 class HandoffTest(PostInstallCase):
 

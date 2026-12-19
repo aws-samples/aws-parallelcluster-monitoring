@@ -1,5 +1,5 @@
 #!/bin/bash
-: "${OS_VERSION_ID:?}" "${PLATFORM_USER:?}"  # from detect_os (installer/common.sh) and installer/platform/
+: "${OS_VERSION_ID:?}"  # from detect_os (installer/common.sh)
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 # Ubuntu 22.04, 24.04 and 26.04 LTS: Docker CE and the Compose plugin from
@@ -32,4 +32,3 @@ apt_get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin do
 
 systemctl enable docker
 systemctl start docker
-usermod -a -G docker "${PLATFORM_USER}"
