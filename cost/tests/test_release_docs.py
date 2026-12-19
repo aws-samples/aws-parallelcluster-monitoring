@@ -62,6 +62,7 @@ import re
 import shutil
 import subprocess
 import unittest
+from urllib.parse import urlsplit
 
 from . import test_queries as q
 from .test_efa_metrics import COUNTERS as EFA_COUNTERS
@@ -1313,7 +1314,7 @@ class RetriedDownloadsDocsTest(unittest.TestCase):
                 # Of Docker's repository the installer downloads the key. Its
                 # definition is not a download of the installer's: the
                 # Ubuntu script writes it, and dnf fetches it.
-                if "download.docker.com" in address:
+                if urlsplit(address).hostname == "download.docker.com":
                     self.assertTrue(address.endswith("/gpg"))
             subjects += matches
         # Twelve calls, and each of the five kinds of file is among them.
