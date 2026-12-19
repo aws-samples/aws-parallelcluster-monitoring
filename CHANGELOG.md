@@ -24,7 +24,10 @@ small, and more where they are large: see the Upgrade notes. Upgrade every
 ParallelCluster head node and AWS PCS login node. GPU compute nodes count
 XID errors once they run this release: replace them, or upgrade them too.
 The upgrade restarts Docker on a GPU compute node, so drain the node first.
-Other compute nodes need nothing.
+Other compute nodes need nothing. The release before this one, the security
+follow-up of v3.4.4, has the dashboards, the Slurm rules and the exporter's
+configuration of v3.4.4: what these notes say of v3.4.4 holds for that
+release too, unless they say otherwise.
 
 ### Fixed
 
@@ -38,13 +41,13 @@ Other compute nodes need nothing.
       sudo bash "${tmp}" vNEXT
   ```
 
-  On a head or login node on v3.4.4, it recreates the cloudwatch-exporter
-  container and no other. Grafana loads the new dashboards under their old
-  addresses, Prometheus reloads its configuration and its rules, and the
-  Slurm snapshot writes its new series at its next run, within a minute. As
-  on every run, nginx gets a new self-signed certificate. From v3.4.3 or
-  earlier, the Upgrade notes of the releases in between apply too. `latest`
-  resolves to vNEXT once it is released.
+  On a head or login node that runs the release before this one, it
+  recreates the cloudwatch-exporter container and no other. Grafana loads
+  the new dashboards under their old addresses, Prometheus reloads its
+  configuration and its rules, and the Slurm snapshot writes its new series
+  at its next run, within a minute. From v3.4.4 or earlier, the Upgrade
+  notes of the releases in between apply too. `latest` resolves to vNEXT
+  once it is released.
 
   On a GPU compute node, the installer restarts Docker, as at every run
   there, and Compose then recreates the nvidia-dcgm container and no other.
@@ -347,9 +350,9 @@ Other compute nodes need nothing.
   `instance_name="HeadNode"` then found nothing: Cluster Costs read "Not
   reporting" while its collector worked, HeadNode Details was empty, and
   the panels that the Slurm snapshot feeds had no data or fell back to
-  approximate figures. Since v3.4.4 Prometheus also
-  dropped the head node's own Slurm and cost series at the scrape. Compute
-  nodes keep their name and were not affected.
+  approximate figures. In v3.4.4 alone, Prometheus also dropped the head
+  node's own Slurm and cost series at the scrape. Compute nodes keep their
+  name and were not affected.
   - **Affected releases.** ParallelCluster clusters whose configuration
     has a `Name` key in `Tags`: Cluster Costs and HeadNode Details since
     v3.0, the Slurm snapshot's panels since v3.4. AWS PCS is not affected.
@@ -541,11 +544,11 @@ Other compute nodes need nothing.
   upgrade on the running head or login node.
 - **The upgrade recreates the cloudwatch-exporter container** on a head or
   login node, because its configuration is now mounted as a directory, and
-  no other container from v3.4.4. On a GPU compute node Compose recreates
-  the nvidia-dcgm container, because its counters file is now mounted as a
-  directory, and no other. The restart of Docker, above, also stops and
-  starts node-exporter. From v3.4.3 or earlier, the Upgrade notes of the
-  releases in between apply too.
+  no other container of a node that runs the release before this one. On a
+  GPU compute node Compose recreates the nvidia-dcgm container, because its
+  counters file is now mounted as a directory, and no other. The restart of
+  Docker, above, also stops and starts node-exporter. From v3.4.4 or
+  earlier, the Upgrade notes of the releases in between apply too.
 - **For up to a minute after the upgrade,** on AWS PCS and on
   ParallelCluster with native metrics, CPUs Allocated, CPUs Idle and CPU
   Allocation read "No data": the rules load at once, and the Slurm snapshot
@@ -639,7 +642,8 @@ Other compute nodes need nothing.
   `instance_name="HeadNode"` from the upgrade on: they are new series, and
   the history under the tag's value stays until it ages out. If you
   maintain your own `prometheus.yml`, take over the `instance_name` rule of
-  the `ec2_instances` job.
+  its two scrape configs for the cluster's instances, `ec2_instances` and
+  `ec2_instances_head_node`.
 - **Cluster Logs no longer refreshes on its own,** and opens on the last
   hour. Use the refresh button, or set an interval in Grafana's refresh
   menu: each refresh scans the log group again.
@@ -1065,12 +1069,9 @@ metrics; several AWS PCS login nodes; Slurm 25.11 on AWS PCS; Slurm
 accounting; a cluster with CloudWatch logs off; upgrades from v3.4.3 or
 earlier; head and login nodes on RHEL, Rocky Linux, Ubuntu and Amazon Linux
 2; arm64; ParallelCluster 3.14 and 3.15; custom AMIs; Amazon Cognito; the
-AWS GovCloud (US) and China Regions; `tests/installer/matrix.sh full`, the
-installer harness's full matrix, which a workflow runs weekly and on
-changes to the installer or the harness, where CI ran
-`tests/installer/matrix.sh pr` on this release; and the CloudWatch bill
-itself, for which the exporter's request counter and the bytes that the
-queries scanned stand in.
+AWS GovCloud (US) and China Regions; and the CloudWatch bill itself, for
+which the exporter's request counter and the bytes that the queries
+scanned stand in.
 
 ## v3.4.5 — 2026-12-19
 
