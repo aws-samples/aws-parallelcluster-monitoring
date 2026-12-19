@@ -1302,12 +1302,13 @@ of the stack that call AWS. The proxy must allow the hosts of
 
 **Where the proxy comes from.** The first of these that names one:
 
-1. `HTTPS_PROXY`, or `https_proxy`, in the installer's environment.
+1. `--proxy=URL` among the arguments of `post-install.sh`. It is for a node
+   whose environment names no proxy: an AWS PCS node lifecycle action can't
+   set a variable. On a node whose environment names another proxy, the
+   option's is used and saved.
+2. `HTTPS_PROXY`, or `https_proxy`, in the installer's environment.
    ParallelCluster sets it for the `OnNodeConfigured` script from the
    cluster's `Proxy` setting, so such a cluster needs no option.
-2. `--proxy=URL` among the arguments of `post-install.sh`, for a node whose
-   environment names none: an AWS PCS node lifecycle action can't set a
-   variable.
 3. The address that an earlier run saved in
    `/etc/aws-parallelcluster-monitoring/proxy.env`. `sudo` and Systems
    Manager start a command without the variables of the first boot, so
@@ -1323,7 +1324,7 @@ metadata service stay direct.
 | What | How |
 |---|---|
 | The installer's downloads, the package managers and the AWS CLI | The environment of the run |
-| The Docker daemon | Only after an image pull that failed without it, and only when Docker has no proxy of its own. The installer then writes `/etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf`, restarts Docker, which starts the node's containers again, and pulls again. A node that also has a direct route keeps pulling directly |
+| The Docker daemon | Only after an image pull that failed without it, whatever the reason, and only when Docker has no proxy of its own. The installer then writes `/etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf`, restarts Docker, which starts the node's containers again, and pulls again. A node that also has a direct route pulls directly until a pull fails: from then on its Docker daemon pulls through the proxy, which must allow the registries |
 | Prometheus | For EC2 service discovery only. Scrapes stay direct |
 | cloudwatch-exporter, and Grafana's CloudWatch data source (Cluster Logs) | For their calls to CloudWatch |
 | The cost collector, and the two jobs that read the Grafana admin password and the Cognito settings from Parameter Store | Their systemd units read the saved file |

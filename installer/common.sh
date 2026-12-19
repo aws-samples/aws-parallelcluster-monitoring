@@ -1768,7 +1768,11 @@ image_registry() {
 # directly, and the proxy may not allow the registries.
 # Returns 1, and changes nothing, in every other case: no proxy is known,
 # the daemon has one, `docker info` doesn't answer, or the drop-in can't be
-# written. It asks Docker once per run: a later call returns 1 at once.
+# written. It also returns 1, after a warning, when systemd can't restart
+# Docker: the daemon then has no proxy, and no line says that it has. The
+# drop-in stays, for Docker's next start. After a 1 the pulls go on as
+# without a proxy. It asks Docker once per run: a later call returns 1 at
+# once.
 # Local accounts can read the drop-in. monitoring_proxy takes no address
 # with a user name or a password, so it holds none.
 # ---------------------------------------------------------------------------
@@ -1797,6 +1801,7 @@ docker_proxy_fallback() {
     fi
     if ! { systemctl daemon-reload && systemctl restart docker; }; then
         warn "Could not restart Docker with the proxy of ${dropin}"
+        return 1
     fi
     for _ in $(seq 1 60); do
         if docker info </dev/null >/dev/null 2>&1; then
