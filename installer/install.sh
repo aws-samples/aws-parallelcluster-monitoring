@@ -159,9 +159,13 @@ case "${PLATFORM_NODE_TYPE}" in
             # discovery drops; 'none' (no group) for a login node launched
             # outside PCS. pcs.sh validated the ID.
             sed -i "s|__PCS_LOGIN_NODE_GROUP_ID__|${PCS_NODE_GROUP_ID:-none}|g" "${MONITORING_HOME}/prometheus/prometheus.yml"
-            # Login node instance ID for the static scrape target.
-            login_id=$(curl -sf -H "X-aws-ec2-metadata-token: $(curl -sf -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)" \
-                http://169.254.169.254/latest/meta-data/instance-id 2>/dev/null || echo "unknown")
+            # Login node instance ID for the static scrape target:
+            # installer/platform/pcs.sh read it from IMDS, and checked it.
+            login_id="${PCS_INSTANCE_ID:-}"
+            if [[ -z "${login_id}" ]]; then
+                login_id=unknown
+                warn "Could not read this instance's ID from IMDS: the series of this login node carry instance_id=\"unknown\" until the installer runs again and reads it"
+            fi
             sed -i "s|__LOGIN_INSTANCE_ID__|${login_id}|g"         "${MONITORING_HOME}/prometheus/prometheus.yml"
         else
             sed -i "s|__PC_CLUSTER_NAME__|${PLATFORM_CLUSTER_NAME}|g" "${MONITORING_HOME}/prometheus/prometheus.yml"

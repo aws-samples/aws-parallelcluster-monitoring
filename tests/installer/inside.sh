@@ -235,7 +235,12 @@
 #                        an API that gives no address: the install fails
 #                        with the cluster and both answers, before any
 #                        package-manager or docker call. A run without the
-#                        switch then succeeds.
+#                        switch then succeeds. The login node's own scrape
+#                        target carries the instance ID that pcs.sh read
+#                        from IMDS, with one request for it in the first
+#                        boot; when IMDS doesn't give it
+#                        (state/instance-id-down), the target carries
+#                        instance_id: unknown, and the install warns.
 #   role-tag             pcs-login. Pre-baked runtime. The monitoring-role
 #                        tag of an AWS PCS node with a launch template
 #                        (state/role-tag sets what IMDS gives). Login and
@@ -2258,6 +2263,10 @@ slurm_targets() {
     fi
 }
 get_cluster_calls() { grep -c -E '^aws pcs get-cluster( |$)' "${S}/aws-calls" 2>/dev/null || true; }
+# The label of the login node's own scrape target, and the requests for it.
+login_instance_id() { sed -n -E 's/^ +instance_id: (.*)$/\1/p' "${TREE}/prometheus/prometheus.yml"; }
+instance_id_requests() { grep -c -F -- 'curl GET http://169.254.169.254/latest/meta-data/instance-id rc=' "${S}/curl-calls" 2>/dev/null || true; }
+UNKNOWN_ID_LINE='[monitoring-install][WARN] Could not read this instance'"'"'s ID from IMDS: the series of this login node carry instance_id="unknown" until the installer runs again and reads it'
 no_address_msg() { # no_address_msg <privateIpAddress> <ipv6Address>: what the API answered
     echo "[monitoring-install][ERROR] The PCS API gave no address for the Slurm controller of cluster ${PCS_CLUSTER}: privateIpAddress is '$1' and ipv6Address is '$2'. Prometheus on this login node scrapes Slurm's metrics at that address. Check that the cluster is ACTIVE and that this node's role allows pcs:GetCluster"
 }
@@ -2271,6 +2280,9 @@ scenario_pcs_address() {
     check_eq "[address] boot: targets '10.0.0.10:6817' in prometheus.yml" "$(slurm_targets 10.0.0.10)" 5
     check_eq "[address] boot: targets on port 6817 in all" "$(slurm_targets)" 5
     check_eq "[address] boot: 'aws pcs get-cluster' calls (an IPv4 address takes one)" "$(get_cluster_calls)" 1
+    check_eq "[address] boot: instance_id of the login node's own target" "$(login_instance_id)" i-0123456789abcdef0
+    check_eq "[address] boot: requests to IMDS for the instance ID" "$(instance_id_requests)" 1
+    check_not "[address] boot: log has no warning about the instance ID" has_text "Could not read this instance's ID" "${LOG}"
     save_config address-ipv4
 
     # A cluster with IPv6 networking: the API gives an empty
@@ -2314,6 +2326,23 @@ scenario_pcs_address() {
     check "[address] recovered: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
     check_eq "[address] recovered: targets '10.0.0.10:6817' in prometheus.yml" "$(slurm_targets 10.0.0.10)" 5
     save_config address-recovered
+
+    # IMDS doesn't give the instance ID: the install goes on, says what
+    # the login node's series then carry, and a later run corrects it.
+    touch "${S}/instance-id-down"
+    post_install no-id localtest
+    check_rc "[address] no-id: post-install" "${rc}" /w/no-id.out /w/no-id.err
+    check "[address] no-id: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check_eq "[address] no-id: instance_id of the login node's own target" "$(login_instance_id)" unknown
+    check "[address] no-id: log has '${UNKNOWN_ID_LINE}'" has_line "${UNKNOWN_ID_LINE}" "${LOG}"
+    check_not "[address] no-id: no __PLACEHOLDER__ left in prometheus.yml (the retention anchor comment aside)" \
+        placeholder_left "${TREE}/prometheus/prometheus.yml"
+    save_config address-no-id
+    rm -f "${S}/instance-id-down"
+    post_install with-id localtest
+    check_rc "[address] with-id: post-install" "${rc}" /w/with-id.out /w/with-id.err
+    check_eq "[address] with-id: instance_id of the login node's own target" "$(login_instance_id)" i-0123456789abcdef0
+    check_not "[address] with-id: log has no warning about the instance ID" has_text "Could not read this instance's ID" "${LOG}"
 }
 # ---------------------------------------------------------------------------
 # AWS PCS: the monitoring-role tag
