@@ -1989,17 +1989,27 @@ ended with `Done.` before.
     exporter, the key of Docker's package repository, and the key and the
     repository definitions of the NVIDIA Container Toolkit. The installer
     tries again after a network error, a timeout and the HTTP statuses
-    408, 429 and 5xx. Any other status ends the download at once, so a
-    branch name in place of a tag still costs one request.
+    408, 429 and 5xx, also when a proxy on the way answers with one of
+    them itself, as it does when it can't reach the host. Any other status
+    ends the download at once, so a branch name in place of a tag still
+    costs one request. A status of a proxy is never taken for GitHub's
+    answer that there is no such tag: a proxy that refuses the host, with
+    403 where its rules don't allow it, ends the download at the first
+    attempt, with the address and the proxy's status.
     Before Compose starts the containers, the installer pulls each image
     that the node doesn't have, with three attempts, 15 and 45 s apart.
     The last failure names the address or the image, the attempts and the
     last error. The README's quickstart now names
     `--compute-failure=continue`, which lets a compute node join the
     cluster when its install fails all the same. The default stays `fail`.
-  - **Check:** the install log has no line that starts with
+  - **Check:** there is one line that starts with
     `WARN: could not download` or `[monitoring-install] Could not pull`
-    when nothing failed, and one per attempt that did. The README's
+    per attempt that failed and was followed by another, and none when
+    nothing failed. The lines of the monitoring tree's download are in the
+    output of `post-install.sh`, which downloads the tree before the
+    install log starts. Those of the installer's own downloads and of the
+    image pulls are in the install log,
+    `/var/log/parallelcluster-monitoring-install.log`. The README's
     [Failed installs on compute nodes](README.md#failed-installs-on-compute-nodes)
     lists the messages.
 - **Ubuntu nodes failed at boot when another apt process held a lock.**
@@ -2390,8 +2400,12 @@ ended with `Done.` before.
   when its connections are refused, and after 105 s when its attempts
   hang, as since v3.3. A tag that GitHub can't serve for a while
   is no longer taken for a missing tag: the installer tries a branch of
-  that name only when GitHub answers that there is no such tag. The
-  installer pulls missing images itself, one after the other, before
+  that name only when GitHub answers that there is no such tag. Behind a
+  proxy, a status that the proxy answers itself is tried again when it is
+  408, 429 or 5xx. With any other, such as the 403 of an allow list that
+  lacks the host, the download ends at the first attempt, with
+  `ERROR: could not download <url> after 1 attempt: the proxy answered with HTTP status 403 (…)`.
+  The installer pulls missing images itself, one after the other, before
   Compose starts the containers.
 - **Ubuntu nodes wait for the package manager's locks,** for up to 10
   minutes, where the install failed at once.

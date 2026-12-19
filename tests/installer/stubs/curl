@@ -29,6 +29,16 @@
 #                          The requests are counted in curl-calls.
 #   downloads-down         every download from GitHub exits 7. When the file
 #                          holds a word, only the addresses that contain it.
+#   proxy-status           holds an HTTP status, and after it a number N or
+#                          nothing. A proxy answers the CONNECT for a
+#                          download from GitHub itself, with that status:
+#                          for the first N requests of each download, or
+#                          for every request without N. As curl -f reports
+#                          it: exit 22, the proxy's status in the message
+#                          and in %{http_connect}, and 000 for
+#                          %{http_code}. Only for a request that curl would
+#                          send through a proxy: one with https_proxy or
+#                          HTTPS_PROXY in its environment.
 #   role-tag               holds the value of the monitoring-role tag that
 #                          IMDS gives the role pcs-login, in place of login.
 #                          The value is the file's text, without the newline
@@ -87,8 +97,9 @@
 #   anything else                  404 (exit 22, as curl -f does)
 #
 # -o FILE receives the body. -w FORMAT is printed after it, with
-# %{http_code}, %{redirect_url} and %{url_effective} expanded. Like curl, the
-# stub prints no error message with -s, unless -S is given too.
+# %{http_code}, %{http_connect}, %{redirect_url} and %{url_effective}
+# expanded. Like curl, the stub prints no error message with -s, unless -S
+# is given too.
 set -u
 S=/w/state
 orig=("$@")
@@ -116,11 +127,12 @@ done
 record() { echo "curl ${method} ${url} rc=$?" >> "${S}/curl-calls"; }
 trap record EXIT
 
-code=200 redirect=""
+code=200 connect=000 redirect=""
 write_out() { # the -w output, after the body
     [[ -n "${wfmt}" ]] || return 0
     local w="${wfmt}"
     w="${w//%\{http_code\}/${code}}"
+    w="${w//%\{http_connect\}/${connect}}"
     w="${w//%\{redirect_url\}/${redirect}}"
     w="${w//%\{url_effective\}/${url}}"
     printf '%b' "${w}"
@@ -144,6 +156,14 @@ no_route() {
     write_out
     exit 7
 }
+# proxy_answers <status>: a proxy answers the CONNECT itself. curl has no
+# status of the server then.
+proxy_answers() {
+    code=000 connect="$1"
+    error "(22) The requested URL returned error: $1 (stub: the proxy's answer)"
+    write_out
+    exit 22
+}
 real_curl() { /usr/bin/curl "${orig[@]}"; exit $?; }
 
 case "${url}" in
@@ -163,6 +183,12 @@ case "${url}" in
         if [[ -f "${S}/flaky-downloads" ]]; then
             earlier="$(grep -c -F -- "curl ${method} ${url} rc=" "${S}/curl-calls" 2>/dev/null)"
             [[ "${earlier:-0}" -lt "$(cat "${S}/flaky-downloads")" ]] && no_route
+        fi
+        if [[ -f "${S}/proxy-status" && -n "${https_proxy:-${HTTPS_PROXY:-}}" ]]; then
+            proxy_status="" first=""
+            read -r proxy_status first < "${S}/proxy-status"
+            earlier="$(grep -c -F -- "curl ${method} ${url} rc=" "${S}/curl-calls" 2>/dev/null)"
+            [[ -z "${first}" || "${earlier:-0}" -lt "${first}" ]] && proxy_answers "${proxy_status}"
         fi ;;
 esac
 

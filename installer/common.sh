@@ -182,6 +182,10 @@ install_changed() {
 # Up to 4 attempts, 5, 15 and 30 s apart, each with 15 s to connect and
 # 300 s in all. It tries again after a network error, a timeout and the
 # HTTP statuses 408, 429 and 5xx, and prints a WARN line before each wait.
+# Behind a proxy, the answer to an https:// address can be the proxy's own,
+# to the CONNECT that asks it for the connection: a 503 or a 504 when it
+# can't reach the server, a 403 when its rules don't allow the host. The
+# same statuses of a proxy are tried again.
 # It returns:
 #   0  the file is there. An attempt writes <file>.part and renames it, so
 #      a download that fails never leaves a part of a file, and never
@@ -190,7 +194,9 @@ install_changed() {
 #      address doesn't exist, or isn't allowed. Asked once, without a
 #      message: the caller knows what it means.
 #   1  after the fourth attempt, with an ERROR line that names the
-#      address, the attempts and the last error.
+#      address, the attempts and the last error. And at once, with such a
+#      line, when a proxy answered with another status of 400 or more:
+#      never 2, because a proxy's answer says nothing about the address.
 # After 1 and 2, DOWNLOAD_ERROR holds the last error, for the caller's own
 # message. post-install.sh and
 # parallelcluster-setup/build-custom-ami-component.sh have the same
@@ -198,26 +204,43 @@ install_changed() {
 # before the tree, and this file with it, exists.
 # ---------------------------------------------------------------------------
 download() {
-    local url="$1" file="$2" attempt rc out code
-    local waits=(5 15 30) code_re='http_code=([0-9]{3})'
+    local url="$1" file="$2" attempt rc out code connect
+    local waits=(5 15 30) code_re='http_code=([0-9]{3})' connect_re='http_connect=([0-9]{3})'
     for attempt in 1 2 3 4; do
         rc=0
         # mv is part of the attempt, so that its error is reported as
         # curl's is. -T: a directory in the file's place is an error.
-        out="$(curl -fsSL --connect-timeout 15 --max-time 300 -o "${file}.part" -w 'http_code=%{http_code}' \
+        out="$(curl -fsSL --connect-timeout 15 --max-time 300 -o "${file}.part" \
+            -w 'http_code=%{http_code} http_connect=%{http_connect}' \
             "${url}" 2>&1 && mv -f -T "${file}.part" "${file}" 2>&1)" || rc=$?
         if [[ "${rc}" == 0 ]]; then
             return 0
         fi
         rm -f "${file}.part"
-        code=000
+        code=000 connect=000
         if [[ "${out}" =~ ${code_re} ]]; then code="${BASH_REMATCH[1]}"; fi
-        # The error message on one line, without the status that -w printed.
+        if [[ "${out}" =~ ${connect_re} ]]; then connect="${BASH_REMATCH[1]}"; fi
+        # The error message on one line, without the statuses that -w printed.
         out="${out//http_code=[0-9][0-9][0-9]/}"
+        out="${out//http_connect=[0-9][0-9][0-9]/}"
         read -r out <<<"${out//$'\n'/ }" || true
         DOWNLOAD_ERROR="${out:-curl exit status ${rc}}"
-        # curl -f exits 22 for an HTTP status of 400 or more.
-        if [[ "${rc}" == 22 ]]; then
+        if [[ "${connect}" == [45][0-9][0-9] ]]; then
+            # A proxy answered the CONNECT for an https:// address itself.
+            # curl -f exits 22 for that too, with the proxy's status in its
+            # message and no status of the server. It says nothing about
+            # the address, so it never returns 2.
+            DOWNLOAD_ERROR="the proxy answered with HTTP status ${connect} (${DOWNLOAD_ERROR})"
+            case "${connect}" in
+                408|429|5??) ;;
+                *)
+                    out="${attempt} attempts"
+                    if [[ "${attempt}" == 1 ]]; then out="1 attempt"; fi
+                    echo "ERROR: could not download ${url} after ${out}: ${DOWNLOAD_ERROR}. Not tried again. The hosts that a proxy must allow are in 'Network requirements' of README.md" >&2
+                    return 1 ;;
+            esac
+        elif [[ "${rc}" == 22 ]]; then
+            # curl -f exits 22 for an HTTP status of 400 or more.
             case "${code}" in
                 408|429|5??) ;;
                 *) return 2 ;;
@@ -1934,6 +1957,16 @@ container_ports() {
 # again in between, is reported on stderr: a line with its name, its status
 # and the restarts, the listeners on its port (ss), and its last 20 log
 # lines. The ports are those of container_ports.
+# One case gets more time. After a start that failed, Docker waits before
+# the next one: 0.1 s, then twice as long each time, up to 60 s. A
+# container in that wait has the status restarting, and Compose doesn't
+# start it. When the count didn't move between the two reads and nothing
+# listens on the container's port, the cause of the failed starts may be
+# gone, as after an operator stopped the process that held the port and ran
+# the installer again. The container's state is then read every 5 s, for up
+# to 65 s, until Docker has started it, and <seconds> later it is checked
+# as any other. A container whose port another process holds is reported at
+# once: its next start fails as the last one did.
 # Returns 1 when it reported a container, with one entry per container in
 # CONTAINERS_NOT_UP for the caller's own message, as in
 #   node-exporter (status restarting, 2 restarts in 10 s; port 9100 is held by node_exporter[1234])

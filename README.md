@@ -855,7 +855,16 @@ is final only after several attempts:
   prints
   `WARN: could not download <url> (<error>): attempt <n> of 4 in <seconds> s`,
   and the fourth failure
-  `ERROR: could not download <url> after 4 attempts: <error>`. A node that
+  `ERROR: could not download <url> after 4 attempts: <error>`. Behind a
+  proxy, the proxy can answer a request itself: with 503 or 504 when it
+  can't reach the host, with 403 when its rules don't allow the host. The
+  error then starts with `the proxy answered with HTTP status <status>`.
+  Its 408, 429 and 5xx are tried again as above. Any other status of the
+  proxy ends the download at the first attempt, with
+  `ERROR: could not download <url> after 1 attempt: the proxy answered with HTTP status <status> (<error>). Not tried again. The hosts that a proxy must allow are in 'Network requirements' of README.md`:
+  see [Network requirements](#network-requirements). The lines of the
+  monitoring tree's download are in the output of `post-install.sh`, which
+  downloads the tree before the install log starts. A node that
   can't reach GitHub at all fails, with a pinned version, after 50 s when
   its connections are refused, and after about 21 minutes when every
   attempt hangs until its limit. With `latest`, the lookup of the release

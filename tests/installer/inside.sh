@@ -312,7 +312,17 @@
 #                        environment; and three units read the file. A
 #                        re-run of install.sh and one of post-install.sh
 #                        without the variable name the saved proxy and
-#                        don't write the file again. On a node without the
+#                        don't write the file again. A proxy that answers
+#                        a download itself (state/proxy-status): after its
+#                        503, once for each download from GitHub, the tag's
+#                        tarball and on pc-head the Slurm exporter are
+#                        requested again after 5 s, and the install
+#                        succeeds; with its 503 for every request, four
+#                        requests for the tag's tarball, then the error
+#                        with the address, the attempts and the proxy's
+#                        status; with its 403, one request and that error
+#                        at once. Neither asks for a branch, and the
+#                        installed tree stays as it was. On a node without the
 #                        file, --proxy=http://proxy.example.com:3128 with
 #                        no variable saves the same proxy. With
 #                        state/images-missing and state/pull-needs-proxy, a
@@ -1303,6 +1313,8 @@ scenario_fail_early() {
         expect_fatal early-default 0
         check "[cf] early-default: stderr has 'ERROR: could not fetch nosuchref'" \
             has_text 'ERROR: could not fetch nosuchref' /w/early-default.err
+        check "[cf] early-default: stderr names the tag's and the branch's address, each asked once" \
+            grep -q -E "^ERROR: no tag and no branch nosuchref: https://github\.com/${SLUG}/archive/refs/tags/nosuchref\.tar\.gz \(.*\) and https://github\.com/${SLUG}/archive/refs/heads/nosuchref\.tar\.gz \(.*\) were each asked once\$" /w/early-default.err
         : > "${S}/logger-calls"
     fi
     post_install early-continue nosuchref --compute-failure=continue
@@ -2914,8 +2926,18 @@ rerun_installer() {
         installer "$1"
     fi
 }
+# proxy_error <status>: what download makes of a status that the proxy
+# answered itself, with the curl stub's message.
+proxy_error() { echo "the proxy answered with HTTP status $1 (curl: (22) The requested URL returned error: $1 (stub: the proxy's answer))"; }
+# proxy_answered <label> <address> <status> <requests that the proxy
+# answered itself> <requests that got the file>
+proxy_answered() {
+    check_eq "[proxy] $1: ${2##*/}: requests that the proxy answered with $3" "$(requests "$2" 22)" "$4"
+    check_eq "[proxy] $1: ${2##*/}: requests that got the file" "$(requests "$2" 0)" "$5"
+}
 scenario_proxy() {
     local file="${TREE}/compose/${compute_compose}" images first unit before want last_pull first_up
+    local exporter tree_before
     local compose=/usr/local/libexec/monitoring-installer-test/docker-compose
     local boot_hosts="10.0.0.11,${DIRECT_HOSTS}"
     [[ "${monitoring_node}" == 1 ]] && file="${TREE}/compose/head.yml"
@@ -2992,6 +3014,60 @@ scenario_proxy() {
     check_eq "[proxy] rerun: ${PROXY_ENV} is not written again (inode and time)" \
         "$(stat -c '%i %Y' "${PROXY_ENV}" 2>/dev/null)" "${before:-none}"
     direct_requests rerun
+
+    # The proxy answers a download itself, to the CONNECT that asks it for
+    # the connection. Its 503, as when it can't reach GitHub, once for each
+    # download: the request after it gets the file.
+    echo "503 1" > "${S}/proxy-status"
+    : > "${S}/curl-calls"
+    : > "${S}/sleep-calls"
+    post_install proxy-503 localtest
+    check_rc "[proxy] proxy-503: post-install" "${rc}" /w/proxy-503.out /w/proxy-503.err
+    check "[proxy] proxy-503: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    proxy_answered proxy-503 "${TAG_TARBALL}" 503 1 1
+    want="WARN: could not download ${TAG_TARBALL} ($(proxy_error 503)): attempt 2 of 4 in 5 s"
+    check "[proxy] proxy-503: stderr has '${want}'" has_line "${want}" /w/proxy-503.err
+    check "[proxy] proxy-503: sleep-calls has 'sleep 5'" has_line 'sleep 5' "${S}/sleep-calls"
+    if [[ "${ROLE}" == pc-head ]]; then
+        exporter="$(cat "${S}/slurm-exporter-url")"
+        proxy_answered proxy-503 "${exporter}" 503 1 1
+        want="WARN: could not download ${exporter} ($(proxy_error 503)): attempt 2 of 4 in 5 s"
+        check "[proxy] proxy-503: install log has '${want}'" has_line "${want}" "${LOG}"
+    fi
+
+    # Its 503 for every request: four attempts, and the error names the
+    # address, the attempts and the proxy's status. The proxy's answer is
+    # not GitHub's "no such tag": no branch is asked for.
+    echo 503 > "${S}/proxy-status"
+    tree_before="$(tree_digest "${TREE}")"
+    : > "${S}/curl-calls"
+    : > "${S}/sleep-calls"
+    : > "${S}/logger-calls"
+    post_install proxy-503-kept localtest
+    expect_fatal proxy-503-kept 0
+    proxy_answered proxy-503-kept "${TAG_TARBALL}" 503 4 0
+    check_eq "[proxy] proxy-503-kept: sleeps between the attempts" "$(tr '\n' ' ' < "${S}/sleep-calls")" "sleep 5 sleep 15 sleep 30 "
+    want="ERROR: could not download ${TAG_TARBALL} after 4 attempts: $(proxy_error 503)"
+    check "[proxy] proxy-503-kept: stderr has '${want}'" has_line "${want}" /w/proxy-503-kept.err
+    check_not "[proxy] proxy-503-kept: no refs/heads/ request" grep -q -F '/archive/refs/heads/' "${S}/curl-calls"
+    check_eq "[proxy] proxy-503-kept: ${TREE} unchanged (paths, modes, owners, mtimes, contents)" "$(tree_digest "${TREE}")" "${tree_before}"
+
+    # Its 403, as a proxy whose rules don't allow the host: asked once.
+    echo 403 > "${S}/proxy-status"
+    : > "${S}/curl-calls"
+    : > "${S}/sleep-calls"
+    : > "${S}/logger-calls"
+    post_install proxy-403 localtest
+    expect_fatal proxy-403 0
+    proxy_answered proxy-403 "${TAG_TARBALL}" 403 1 0
+    check "[proxy] proxy-403: no sleep" test ! -s "${S}/sleep-calls"
+    want="ERROR: could not download ${TAG_TARBALL} after 1 attempt: $(proxy_error 403). Not tried again. The hosts that a proxy must allow are in 'Network requirements' of README.md"
+    check "[proxy] proxy-403: stderr has '${want}'" has_line "${want}" /w/proxy-403.err
+    check "[proxy] proxy-403: stderr has 'ERROR: could not fetch localtest from ${SLUG}'" \
+        has_line "ERROR: could not fetch localtest from ${SLUG}" /w/proxy-403.err
+    check_not "[proxy] proxy-403: no refs/heads/ request" grep -q -F '/archive/refs/heads/' "${S}/curl-calls"
+    check_eq "[proxy] proxy-403: ${TREE} unchanged (paths, modes, owners, mtimes, contents)" "$(tree_digest "${TREE}")" "${tree_before}"
+    rm -f "${S}/proxy-status"
 
     # A node that has neither the file nor a variable, as on AWS PCS, where
     # a node lifecycle action can't set one: the option names the proxy.

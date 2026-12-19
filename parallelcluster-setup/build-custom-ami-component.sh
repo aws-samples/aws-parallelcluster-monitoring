@@ -84,31 +84,49 @@ fi
 #   download <url> <file>
 # Up to 4 attempts, 5, 15 and 30 s apart. It returns 0 when the file is
 # there, 2 at once when the server answers that the address doesn't exist
-# or isn't allowed, and 1 after the fourth attempt, with an ERROR line. The
+# or isn't allowed, and 1 with an ERROR line after the fourth attempt, or
+# at once when a proxy refuses the address. The
 # same function, word for word, as in installer/common.sh, which describes
 # it in full, and in post-install.sh (a unit test compares the three): this
 # component runs before the tree exists.
 download() {
-    local url="$1" file="$2" attempt rc out code
-    local waits=(5 15 30) code_re='http_code=([0-9]{3})'
+    local url="$1" file="$2" attempt rc out code connect
+    local waits=(5 15 30) code_re='http_code=([0-9]{3})' connect_re='http_connect=([0-9]{3})'
     for attempt in 1 2 3 4; do
         rc=0
         # mv is part of the attempt, so that its error is reported as
         # curl's is. -T: a directory in the file's place is an error.
-        out="$(curl -fsSL --connect-timeout 15 --max-time 300 -o "${file}.part" -w 'http_code=%{http_code}' \
+        out="$(curl -fsSL --connect-timeout 15 --max-time 300 -o "${file}.part" \
+            -w 'http_code=%{http_code} http_connect=%{http_connect}' \
             "${url}" 2>&1 && mv -f -T "${file}.part" "${file}" 2>&1)" || rc=$?
         if [[ "${rc}" == 0 ]]; then
             return 0
         fi
         rm -f "${file}.part"
-        code=000
+        code=000 connect=000
         if [[ "${out}" =~ ${code_re} ]]; then code="${BASH_REMATCH[1]}"; fi
-        # The error message on one line, without the status that -w printed.
+        if [[ "${out}" =~ ${connect_re} ]]; then connect="${BASH_REMATCH[1]}"; fi
+        # The error message on one line, without the statuses that -w printed.
         out="${out//http_code=[0-9][0-9][0-9]/}"
+        out="${out//http_connect=[0-9][0-9][0-9]/}"
         read -r out <<<"${out//$'\n'/ }" || true
         DOWNLOAD_ERROR="${out:-curl exit status ${rc}}"
-        # curl -f exits 22 for an HTTP status of 400 or more.
-        if [[ "${rc}" == 22 ]]; then
+        if [[ "${connect}" == [45][0-9][0-9] ]]; then
+            # A proxy answered the CONNECT for an https:// address itself.
+            # curl -f exits 22 for that too, with the proxy's status in its
+            # message and no status of the server. It says nothing about
+            # the address, so it never returns 2.
+            DOWNLOAD_ERROR="the proxy answered with HTTP status ${connect} (${DOWNLOAD_ERROR})"
+            case "${connect}" in
+                408|429|5??) ;;
+                *)
+                    out="${attempt} attempts"
+                    if [[ "${attempt}" == 1 ]]; then out="1 attempt"; fi
+                    echo "ERROR: could not download ${url} after ${out}: ${DOWNLOAD_ERROR}. Not tried again. The hosts that a proxy must allow are in 'Network requirements' of README.md" >&2
+                    return 1 ;;
+            esac
+        elif [[ "${rc}" == 22 ]]; then
+            # curl -f exits 22 for an HTTP status of 400 or more.
             case "${code}" in
                 408|429|5??) ;;
                 *) return 2 ;;
@@ -124,15 +142,27 @@ download() {
 }
 
 # Fetch the monitoring tree (tag first). The branch is tried only when
-# GitHub says that there is no such tag (download returns 2).
+# GitHub says that there is no such tag (download returns 2). When GitHub
+# has neither, download has printed nothing: the message names both
+# addresses, each asked once, with GitHub's answers.
 mkdir -p "${MONITORING_HOME}"
-tag_rc=0
-download "https://github.com/${REPO_SLUG}/archive/refs/tags/${REF}.tar.gz" "${TARBALL}" || tag_rc=$?
+TAG_URL="https://github.com/${REPO_SLUG}/archive/refs/tags/${REF}.tar.gz"
+BRANCH_URL="https://github.com/${REPO_SLUG}/archive/refs/heads/${REF}.tar.gz"
+tag_rc=0 branch_rc=1
+download "${TAG_URL}" "${TARBALL}" || tag_rc=$?
+if [[ "${tag_rc}" == 2 ]]; then
+    tag_error="${DOWNLOAD_ERROR}"
+    branch_rc=0
+    download "${BRANCH_URL}" "${TARBALL}" || branch_rc=$?
+fi
 if [[ "${tag_rc}" == 0 ]]; then
     echo "[build-ami] fetched tag ${REF}"
-elif [[ "${tag_rc}" == 2 ]] && download "https://github.com/${REPO_SLUG}/archive/refs/heads/${REF}.tar.gz" "${TARBALL}"; then
+elif [[ "${branch_rc}" == 0 ]]; then
     echo "[build-ami] fetched branch ${REF}"
 else
+    if [[ "${branch_rc}" == 2 ]]; then
+        echo "[build-ami] ERROR: no tag and no branch ${REF}: ${TAG_URL} (${tag_error}) and ${BRANCH_URL} (${DOWNLOAD_ERROR}) were each asked once" >&2
+    fi
     echo "[build-ami] ERROR: could not fetch ${REF} from ${REPO_SLUG}" >&2
     exit 1
 fi

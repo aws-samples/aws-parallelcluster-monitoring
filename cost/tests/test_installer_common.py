@@ -1803,8 +1803,12 @@ class SlurmExporterChecksumTest(CommonCase):
 # and its arguments in $STUB/curl-args.log. The first N requests fail, when
 # $STUB/failing holds "<N> <exit status> <HTTP status>": with that exit
 # status, curl's message on stderr and, with $STUB/partial, a part of the
-# body in the -o file, as when a transfer breaks off. Then the -o file gets
-# $STUB/download. -w prints its format with %{http_code} expanded.
+# body in the -o file, as when a transfer breaks off. With a fourth word in
+# that file, an HTTP status, a proxy answers those requests itself, to the
+# CONNECT that asks it for the connection: curl reports that as exit status
+# 22, with the proxy's status in its message and in %{http_connect}, and
+# 000 for the server's. Then the -o file gets $STUB/download. -w prints its
+# format with %{http_code} and %{http_connect} expanded.
 CURL_SERVER = r'''#!/bin/bash
 echo "curl $*" >> "${STUB}/curl-args.log"
 out="" url="" wfmt=""
@@ -1817,27 +1821,32 @@ while [[ $# -gt 0 ]]; do
         *) shift ;;
     esac
 done
-finish() { # finish <exit status> <HTTP status>
-    printf '%s' "${wfmt//%\{http_code\}/$2}"
+finish() { # finish <exit status> <HTTP status> [<the proxy's HTTP status>]
+    wfmt="${wfmt//%\{http_code\}/$2}"
+    printf '%s' "${wfmt//%\{http_connect\}/${3:-000}}"
     echo "${url} rc=$1" >> "${STUB}/curl.log"
     exit "$1"
 }
-n=0 status=7 code=000
-if [[ -e "${STUB}/failing" ]]; then read -r n status code < "${STUB}/failing"; fi
+n=0 status=7 code=000 connect=""
+if [[ -e "${STUB}/failing" ]]; then read -r n status code connect < "${STUB}/failing"; fi
 if [[ "$(grep -c . "${STUB}/curl.log" 2>/dev/null)" -lt "${n}" ]]; then
     if [[ "${status}" == 22 ]]; then
-        echo "curl: (22) The requested URL returned error: ${code}" >&2
+        echo "curl: (22) The requested URL returned error: ${connect:-${code}}" >&2
     else
         echo "curl: (${status}) no answer from the server (stub)" >&2
     fi
     if [[ -e "${STUB}/partial" ]]; then printf 'half of the fi' > "${out}"; fi
-    finish "${status}" "${code}"
+    finish "${status}" "${code}" "${connect}"
 fi
 cat "${STUB}/download" > "${out}"
 finish 0 200
 '''
 NO_ANSWER = "curl: (%d) no answer from the server (stub)"
 HTTP_ERROR = "curl: (22) The requested URL returned error: %d"
+# What download makes of a status that a proxy answered itself.
+PROXY_ERROR = "the proxy answered with HTTP status %d (" + HTTP_ERROR + ")"
+# The end of its line for a status of a proxy that it doesn't try again.
+NOT_AGAIN = ". Not tried again. The hosts that a proxy must allow are in 'Network requirements' of README.md"
 # The scripts that install packages on Ubuntu.
 APT_FILES = ("installer/common.sh", "installer/os/ubuntu.sh", "installer/install.sh",
              "parallelcluster-setup/build-custom-ami-component.sh")
@@ -1865,12 +1874,13 @@ class DownloadFileTest(CommonCase):
         os.mkdir(self.folder)
         self.file = os.path.join(self.folder, "tool.tar.gz")
 
-    def download(self, failures=0, status=7, code="000"):
+    def download(self, failures=0, status=7, code="000", proxy_status=""):
         """The first requests fail with curl's exit status and, for 22, the
-        HTTP status. Returns (exit status, DOWNLOAD_ERROR, stderr)."""
+        HTTP status. With proxy_status, a proxy answers them itself, with
+        that status. Returns (exit status, DOWNLOAD_ERROR, stderr)."""
         self.forget("curl.log", "curl-args.log", "sleep.log", "failing")
         if failures:
-            self.state("failing", "%d %d %s\n" % (failures, status, code))
+            self.state("failing", "%d %d %s %s\n" % (failures, status, code, proxy_status))
         result = self.bash('status=0\ndownload "$2" "$3" || status=$?\n'
                            'echo "status=${status} error=${DOWNLOAD_ERROR:-}"\n', self.URL, self.file)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1894,8 +1904,8 @@ class DownloadFileTest(CommonCase):
         # connection and then says nothing must not hold the install.
         self.download()
         self.assertEqual(self.box.calls("curl-args"), [
-            "curl -fsSL --connect-timeout 15 --max-time 300 -o %s.part -w http_code=%%{http_code} %s"
-            % (self.file, self.URL)])
+            "curl -fsSL --connect-timeout 15 --max-time 300 -o %s.part "
+            "-w http_code=%%{http_code} http_connect=%%{http_connect} %s" % (self.file, self.URL)])
 
     def test_a_failure_then_the_file(self):
         status, _, stderr = self.download(1)
@@ -1933,11 +1943,55 @@ class DownloadFileTest(CommonCase):
                 self.assertEqual(self.box.calls("sleep"), [])
                 self.assertEqual(os.listdir(self.folder), [])
 
+    def test_a_status_of_the_proxy_is_tried_again(self):
+        # A proxy answers the CONNECT itself: curl exits 22 with no status
+        # of the server (http_code=000) and the proxy's in http_connect.
+        # Its 408, 429 and 5xx are what a later request can change, as a
+        # server's are.
+        for proxy_status in (408, 429, 500, 502, 503, 504):
+            with self.subTest(proxy_status=proxy_status):
+                error = PROXY_ERROR % (proxy_status, proxy_status)
+                self.assertEqual(self.download(1, 22, "000", proxy_status),
+                                 (0, error, retry_line(self.URL, error, 2, 5)))
+                self.assertEqual(self.requests(), [self.URL + " rc=22", self.URL + " rc=0"])
+                self.assertEqual(self.box.calls("sleep"), ["sleep 5"])
+                self.assertEqual(q.read(self.file), "the file\n")
+
+    def test_another_status_of_the_proxy_returns_1_at_once_with_the_address_and_the_status(self):
+        # 403 from a proxy whose rules don't allow the host, 407 from one
+        # that wants credentials. Not 2: the proxy's answer is not the
+        # server's "no such address", which sends a caller to another one.
+        for proxy_status in (400, 403, 407):
+            with self.subTest(proxy_status=proxy_status):
+                error = PROXY_ERROR % (proxy_status, proxy_status)
+                self.assertEqual(self.download(9, 22, "000", proxy_status), (
+                    1, error, "ERROR: could not download %s after 1 attempt: %s%s\n" % (self.URL, error, NOT_AGAIN)))
+                self.assertEqual(self.requests(), [self.URL + " rc=22"])
+                self.assertEqual(self.box.calls("sleep"), [])
+                self.assertEqual(os.listdir(self.folder), [])
+
+    def test_a_proxy_that_refuses_after_a_failure_names_both_attempts(self):
+        # The first attempt gets no answer, and the proxy refuses the
+        # second: the line counts both.
+        self.state("failing", "9 22 000 403\n")
+        self.box.stub("curl", CURL_SERVER.replace(
+            'if [[ -e "${STUB}/failing" ]]; then read -r n status code connect < "${STUB}/failing"; fi',
+            'if [[ -e "${STUB}/failing" ]]; then read -r n status code connect < "${STUB}/failing"; fi\n'
+            'if [[ ! -s "${STUB}/curl.log" ]]; then status=7 code=000 connect=""; fi'))
+        result = self.bash('status=0\ndownload "$2" "$3" || status=$?\necho "status=${status}"\n',
+                           self.URL, self.file)
+        error = PROXY_ERROR % (403, 403)
+        self.assertEqual(result.stdout, "status=1\n")
+        self.assertEqual(result.stderr, retry_line(self.URL, NO_ANSWER % 7, 2, 5)
+                         + "ERROR: could not download %s after 2 attempts: %s%s\n" % (self.URL, error, NOT_AGAIN))
+        self.assertEqual(self.requests(), [self.URL + " rc=7", self.URL + " rc=22"])
+
     def test_four_failures_return_1_with_the_error(self):
-        for failures, status, code, error in ((4, 7, "000", NO_ANSWER % 7), (9, 28, "000", NO_ANSWER % 28),
-                                              (9, 22, "503", HTTP_ERROR % 503)):
-            with self.subTest(status=status, code=code):
-                self.assertEqual(self.download(failures, status, code), (1, error, "".join(
+        for failures, status, code, proxy_status, error in (
+                (4, 7, "000", "", NO_ANSWER % 7), (9, 28, "000", "", NO_ANSWER % 28),
+                (9, 22, "503", "", HTTP_ERROR % 503), (9, 22, "000", 503, PROXY_ERROR % (503, 503))):
+            with self.subTest(status=status, code=code, proxy_status=proxy_status):
+                self.assertEqual(self.download(failures, status, code, proxy_status), (1, error, "".join(
                     [retry_line(self.URL, error, attempt, wait) for attempt, wait in ((2, 5), (3, 15), (4, 30))]
                     + ["ERROR: could not download %s after 4 attempts: %s\n" % (self.URL, error)])))
                 self.assertEqual(self.requests(), ["%s rc=%d" % (self.URL, status)] * 4)

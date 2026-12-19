@@ -505,6 +505,10 @@ MONITORING_HOME="/opt/${MONITORING_DIR_NAME}"
 # Up to 4 attempts, 5, 15 and 30 s apart, each with 15 s to connect and
 # 300 s in all. It tries again after a network error, a timeout and the
 # HTTP statuses 408, 429 and 5xx, and prints a WARN line before each wait.
+# Behind a proxy, the answer to an https:// address can be the proxy's own,
+# to the CONNECT that asks it for the connection: a 503 or a 504 when it
+# can't reach the server, a 403 when its rules don't allow the host. The
+# same statuses of a proxy are tried again.
 # It returns:
 #   0  the file is there. An attempt writes <file>.part and renames it, so
 #      a download that fails never leaves a part of a file, and never
@@ -513,33 +517,52 @@ MONITORING_HOME="/opt/${MONITORING_DIR_NAME}"
 #      address doesn't exist, or isn't allowed. Asked once, without a
 #      message: the caller knows what it means.
 #   1  after the fourth attempt, with an ERROR line that names the
-#      address, the attempts and the last error.
+#      address, the attempts and the last error. And at once, with such a
+#      line, when a proxy answered with another status of 400 or more:
+#      never 2, because a proxy's answer says nothing about the address.
 # After 1 and 2, DOWNLOAD_ERROR holds the last error, for the caller's own
 # message. installer/common.sh and
 # parallelcluster-setup/build-custom-ami-component.sh have the same
 # function, word for word (a unit test compares the three): this script
 # and the AMI build component run before the tree exists.
 download() {
-    local url="$1" file="$2" attempt rc out code
-    local waits=(5 15 30) code_re='http_code=([0-9]{3})'
+    local url="$1" file="$2" attempt rc out code connect
+    local waits=(5 15 30) code_re='http_code=([0-9]{3})' connect_re='http_connect=([0-9]{3})'
     for attempt in 1 2 3 4; do
         rc=0
         # mv is part of the attempt, so that its error is reported as
         # curl's is. -T: a directory in the file's place is an error.
-        out="$(curl -fsSL --connect-timeout 15 --max-time 300 -o "${file}.part" -w 'http_code=%{http_code}' \
+        out="$(curl -fsSL --connect-timeout 15 --max-time 300 -o "${file}.part" \
+            -w 'http_code=%{http_code} http_connect=%{http_connect}' \
             "${url}" 2>&1 && mv -f -T "${file}.part" "${file}" 2>&1)" || rc=$?
         if [[ "${rc}" == 0 ]]; then
             return 0
         fi
         rm -f "${file}.part"
-        code=000
+        code=000 connect=000
         if [[ "${out}" =~ ${code_re} ]]; then code="${BASH_REMATCH[1]}"; fi
-        # The error message on one line, without the status that -w printed.
+        if [[ "${out}" =~ ${connect_re} ]]; then connect="${BASH_REMATCH[1]}"; fi
+        # The error message on one line, without the statuses that -w printed.
         out="${out//http_code=[0-9][0-9][0-9]/}"
+        out="${out//http_connect=[0-9][0-9][0-9]/}"
         read -r out <<<"${out//$'\n'/ }" || true
         DOWNLOAD_ERROR="${out:-curl exit status ${rc}}"
-        # curl -f exits 22 for an HTTP status of 400 or more.
-        if [[ "${rc}" == 22 ]]; then
+        if [[ "${connect}" == [45][0-9][0-9] ]]; then
+            # A proxy answered the CONNECT for an https:// address itself.
+            # curl -f exits 22 for that too, with the proxy's status in its
+            # message and no status of the server. It says nothing about
+            # the address, so it never returns 2.
+            DOWNLOAD_ERROR="the proxy answered with HTTP status ${connect} (${DOWNLOAD_ERROR})"
+            case "${connect}" in
+                408|429|5??) ;;
+                *)
+                    out="${attempt} attempts"
+                    if [[ "${attempt}" == 1 ]]; then out="1 attempt"; fi
+                    echo "ERROR: could not download ${url} after ${out}: ${DOWNLOAD_ERROR}. Not tried again. The hosts that a proxy must allow are in 'Network requirements' of README.md" >&2
+                    return 1 ;;
+            esac
+        elif [[ "${rc}" == 22 ]]; then
+            # curl -f exits 22 for an HTTP status of 400 or more.
             case "${code}" in
                 408|429|5??) ;;
                 *) return 2 ;;
@@ -557,19 +580,30 @@ download() {
 # Fetch the tarball. /archive supports both tag and branch paths. The branch
 # is tried only when GitHub says that there is no such tag (download
 # returns 2). When the tag's tarball can't be downloaded (1), download has
-# said why, and a branch of the same name must not be installed instead.
+# said why, and a branch of the same name must not be installed instead:
+# that holds for an answer of a proxy too, which is never 2. When GitHub
+# has neither, download has printed nothing: the message names both
+# addresses, each asked once, with GitHub's answers.
 fetch_tarball() {
     local tag_url="https://github.com/${REPO_SLUG}/archive/refs/tags/${REF}.tar.gz"
     local branch_url="https://github.com/${REPO_SLUG}/archive/refs/heads/${REF}.tar.gz"
-    local rc=0
+    local rc=0 tag_error
     download "${tag_url}" "${TARBALL}" || rc=$?
     if [[ "${rc}" == 0 ]]; then
         echo "fetched tag: ${tag_url}"
         return 0
     fi
-    if [[ "${rc}" == 2 ]] && download "${branch_url}" "${TARBALL}"; then
-        echo "fetched branch: ${branch_url}"
-        return 0
+    if [[ "${rc}" == 2 ]]; then
+        tag_error="${DOWNLOAD_ERROR}"
+        rc=0
+        download "${branch_url}" "${TARBALL}" || rc=$?
+        if [[ "${rc}" == 0 ]]; then
+            echo "fetched branch: ${branch_url}"
+            return 0
+        fi
+        if [[ "${rc}" == 2 ]]; then
+            echo "ERROR: no tag and no branch ${REF}: ${tag_url} (${tag_error}) and ${branch_url} (${DOWNLOAD_ERROR}) were each asked once" >&2
+        fi
     fi
     echo "ERROR: could not fetch ${REF} from ${REPO_SLUG}" >&2
     return 1

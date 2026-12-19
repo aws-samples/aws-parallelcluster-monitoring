@@ -56,9 +56,15 @@ RECORD_HEAD = ("# HELP aws_parallelcluster_monitoring_install_failed The monitor
 #                         $STUB/tags or $STUB/branches lists the ref, else 404
 #                         (exit 22). A request that fails prints curl's
 #                         message on stderr, as curl -S does.
+#                         With a fifth word in that line, an HTTP status, a
+#                         proxy answers those requests itself, to the
+#                         CONNECT that asks it for the connection. curl
+#                         reports that as exit status 22, with the proxy's
+#                         status in its message and in %{http_connect}, and
+#                         000 for the server's.
 #   anything else         exit 22
-# -w prints its format after the request, with %{http_code} and
-# %{redirect_url} expanded.
+# -w prints its format after the request, with %{http_code},
+# %{http_connect} and %{redirect_url} expanded.
 CURL = r'''#!/bin/bash
 out="" url="" wfmt="" redirect=""
 while [[ $# -gt 0 ]]; do
@@ -70,26 +76,28 @@ while [[ $# -gt 0 ]]; do
         *) shift ;;
     esac
 done
-finish() { # finish <exit status> [<HTTP status>]
+finish() { # finish <exit status> [<HTTP status> [<the proxy's HTTP status>]]
     wfmt="${wfmt//%\{http_code\}/${2:-200}}"
+    wfmt="${wfmt//%\{http_connect\}/${3:-000}}"
     printf '%s' "${wfmt//%\{redirect_url\}/${redirect}}"
     echo "${url} rc=$1" >> "${STUB}/curl.log"
     echo "${url} proxy=${https_proxy:-${HTTPS_PROXY:-none}}" >> "${STUB}/curl-proxy.log"
     exit "$1"
 }
-fail() { # fail <exit status> <HTTP status>
+fail() { # fail <exit status> <HTTP status> [<the proxy's HTTP status>]
     if [[ "$1" == 22 ]]; then
-        echo "curl: (22) The requested URL returned error: $2" >&2
+        echo "curl: (22) The requested URL returned error: ${3:-$2}" >&2
     else
         echo "curl: ($1) no answer from github.com (stub)" >&2
     fi
-    finish "$1" "$2"
+    finish "$1" "$2" "${3:-}"
 }
 tarball() { # tarball <list file> <ref>
-    local n="" status code
-    read -r n status code < <(awk -v url="${url}" '$1 == url { print $2, $3, $4 }' "${STUB}/failures" 2>/dev/null)
+    local n="" status code connect
+    read -r n status code connect \
+        < <(awk -v url="${url}" '$1 == url { print $2, $3, $4, $5 }' "${STUB}/failures" 2>/dev/null)
     if [[ -n "${n}" && "$(grep -c -F -- "${url} rc=" "${STUB}/curl.log" 2>/dev/null)" -lt "${n}" ]]; then
-        fail "${status}" "${code}"
+        fail "${status}" "${code}" "${connect}"
     fi
     grep -qxF -- "$2" "${STUB}/$1" 2>/dev/null || fail 22 404
     cat "${STUB}/tree.tar.gz" > "${out}"
@@ -116,6 +124,10 @@ esac
 # What the stub curl prints for a request that fails.
 NO_ANSWER = "curl: (%d) no answer from github.com (stub)"
 HTTP_ERROR = "curl: (22) The requested URL returned error: %d"
+# What download makes of a status that a proxy answered itself.
+PROXY_ERROR = "the proxy answered with HTTP status %d (" + HTTP_ERROR + ")"
+# The end of its line for a status of a proxy that it doesn't try again.
+NOT_AGAIN = ". Not tried again. The hosts that a proxy must allow are in 'Network requirements' of README.md"
 # id <user>: 0 when $STUB/users lists the user.
 ID = '#!/bin/bash\ngrep -qxF -- "${1:-}" "${STUB}/users" 2>/dev/null\n'
 # The stand-in for installer/install.sh.
@@ -255,10 +267,16 @@ class PostInstallCase(unittest.TestCase):
         self.assertIsNotNone(no_proxy, result.stdout)
         return proxy.groups() + no_proxy.groups()
 
-    def fail_first(self, url, count, status=7, code="000"):
+    def fail_first(self, url, count, status=7, code="000", proxy_status=""):
         """The first count requests for the address fail: with curl's exit
-        status and, for 22, the HTTP status."""
-        self.state("failures", "%s %d %d %s\n" % (url, count, status, code))
+        status and, for 22, the HTTP status. With proxy_status, a proxy
+        answers them itself, with that status."""
+        self.state("failures", "%s %d %d %s %s\n" % (url, count, status, code, proxy_status))
+
+    def refused_by_the_proxy(self, url, count, proxy_status):
+        """As curl reports a proxy that answers the CONNECT itself: exit
+        status 22, no status of the server."""
+        self.fail_first(url, count, 22, "000", proxy_status)
 
     def assert_refused(self, result, stderr):
         """Exit 2 with exactly this message, before anything else happens."""
@@ -562,10 +580,14 @@ class DownloadTest(PostInstallCase):
         result = self.run_script("nosuchref")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.urls(), [tag_url("nosuchref") + " rc=22", branch_url("nosuchref") + " rc=22"])
-        # No log tail: the installer didn't run.
+        # The two addresses, each asked once, with GitHub's answer. No log
+        # tail: the installer didn't run.
         self.assertEqual(result.stderr, "\n".join((
+            "ERROR: no tag and no branch nosuchref: %s (%s) and %s (%s) were each asked once"
+            % (tag_url("nosuchref"), HTTP_ERROR % 404, branch_url("nosuchref"), HTTP_ERROR % 404),
             "ERROR: could not fetch nosuchref from %s" % SLUG, RULE, "monitoring install FAILED with exit 1", RULE,
             "")))
+        self.assertEqual(self.box.calls("sleep"), [])
         self.assertFalse(os.path.exists(self.log))
         self.assertEqual(self.box.calls("chown"), [])
         self.assertEqual(os.listdir(self.box.tmp), [])
@@ -638,6 +660,73 @@ class DownloadTest(PostInstallCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.urls(), [url + " rc=22"] * 4)
         self.assertIn("ERROR: could not download %s after 4 attempts: %s\n" % (url, HTTP_ERROR % 503), result.stderr)
+
+    def test_a_status_of_the_proxy_is_tried_again(self):
+        # Behind a proxy, a network error on the way to GitHub arrives as
+        # the proxy's own 5xx, to the CONNECT: curl exits 22 without a
+        # status of the server.
+        url = tag_url("localtest")
+        for proxy_status in (408, 429, 500, 502, 503, 504):
+            with self.subTest(proxy_status=proxy_status):
+                self.forget("curl.log", "sleep.log")
+                self.refused_by_the_proxy(url, 1, proxy_status)
+                result = self.run_script("localtest")
+                self.assert_installed(result)
+                self.assertEqual(self.urls(), [url + " rc=22", url + " rc=0"])
+                self.assertEqual(self.box.calls("sleep"), ["sleep 5"])
+                self.assertEqual(result.stderr,
+                                 retry_line(url, PROXY_ERROR % (proxy_status, proxy_status), 2, 5) + "\n")
+
+    def test_a_proxy_that_keeps_failing_ends_the_install_without_trying_the_branch(self):
+        # main is a branch. The proxy's 503 for the tag's address is not
+        # GitHub's "no such tag": the branch is not asked.
+        url = tag_url("main")
+        error = PROXY_ERROR % (503, 503)
+        self.refused_by_the_proxy(url, 9, 503)
+        result = self.run_script("main")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.urls(), [url + " rc=22"] * 4)
+        self.assertEqual(self.box.calls("sleep"), ["sleep 5", "sleep 15", "sleep 30"])
+        self.assertEqual(result.stderr, "\n".join((
+            retry_line(url, error, 2, 5), retry_line(url, error, 3, 15), retry_line(url, error, 4, 30),
+            "ERROR: could not download %s after 4 attempts: %s" % (url, error),
+            "ERROR: could not fetch main from %s" % SLUG, RULE, "monitoring install FAILED with exit 1", RULE, "")))
+        self.assertEqual(result.stdout, "")
+        self.assertFalse(os.path.exists(self.log))
+
+    def test_a_proxy_that_refuses_the_address_ends_the_install_at_once(self):
+        # A proxy whose rules don't allow the host answers 403, and one
+        # that wants credentials 407. Neither changes at the next attempt,
+        # and neither says that GitHub has no such tag: one request, the
+        # address and the status, and no request for the branch.
+        url = tag_url("main")
+        for proxy_status in (403, 407):
+            with self.subTest(proxy_status=proxy_status):
+                self.forget("curl.log", "sleep.log")
+                self.refused_by_the_proxy(url, 9, proxy_status)
+                result = self.run_script("main")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(self.urls(), [url + " rc=22"])
+                self.assertEqual(self.box.calls("sleep"), [])
+                self.assertEqual(result.stderr, "\n".join((
+                    "ERROR: could not download %s after 1 attempt: %s%s"
+                    % (url, PROXY_ERROR % (proxy_status, proxy_status), NOT_AGAIN),
+                    "ERROR: could not fetch main from %s" % SLUG, RULE, "monitoring install FAILED with exit 1",
+                    RULE, "")))
+                self.assertEqual(result.stdout, "")
+                self.assertFalse(os.path.exists(self.log))
+
+    def test_a_proxy_that_refuses_the_branch_names_its_address(self):
+        # GitHub has no such tag, and the proxy refuses the branch's
+        # address: the message names that address and the proxy's status.
+        url = branch_url("main")
+        self.refused_by_the_proxy(url, 9, 403)
+        result = self.run_script("main")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.urls(), [tag_url("main") + " rc=22", url + " rc=22"])
+        self.assertEqual(result.stderr, "\n".join((
+            "ERROR: could not download %s after 1 attempt: %s%s" % (url, PROXY_ERROR % (403, 403), NOT_AGAIN),
+            "ERROR: could not fetch main from %s" % SLUG, RULE, "monitoring install FAILED with exit 1", RULE, "")))
 
     def test_a_download_that_keeps_failing_is_kept_on_a_parallelcluster_compute_node(self):
         self.box.write(self.cfnconfig, "cfn_node_type=ComputeFleet\ncfn_cluster_user=ec2-user\n")
@@ -1163,7 +1252,9 @@ class FailureTest(PostInstallCase):
         self.box.write(self.cfnconfig, "cfn_node_type=ComputeFleet\ncfn_cluster_user=ec2-user\n")
         result = self.run_script("nosuchref", "--compute-failure=continue")
         self.assert_kept(result, 1, ["download"], ran=False)
-        self.assertEqual(result.stderr.split("\n")[:4], [
+        self.assertEqual(result.stderr.split("\n")[:5], [
+            "ERROR: no tag and no branch nosuchref: %s (%s) and %s (%s) were each asked once"
+            % (tag_url("nosuchref"), HTTP_ERROR % 404, branch_url("nosuchref"), HTTP_ERROR % 404),
             "ERROR: could not fetch nosuchref from %s" % SLUG, RULE, "monitoring install FAILED with exit 1", RULE])
         self.assertNotIn("last 80 lines", result.stderr)
         self.assertFalse(os.path.exists(self.log))

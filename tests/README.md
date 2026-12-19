@@ -156,7 +156,7 @@ in full):
 | `role-tag` | The `monitoring-role` tag: a value that is none of `login`, `compute` and `none`, and `none` itself |
 | `stay-up` | A container that doesn't stay up after Compose started it: the install fails on a head or login node and warns on a compute node |
 | `imds-root-only` | `--imds-root-only` on an AWS PCS login node, and on the nodes where it changes nothing |
-| `proxy` | A cluster whose only way out is a proxy: the saved file, `--proxy`, what gets the proxy, the Docker daemon after a pull that fails, and an address with a password |
+| `proxy` | A cluster whose only way out is a proxy: the saved file, `--proxy`, what gets the proxy, a download that the proxy answers itself with 503 or 403, the Docker daemon after a pull that fails, and an address with a password |
 | `memory` | The memory limit of the prometheus container: the default, a given and a saved limit, an invalid one, and the upgrade of a node whose Prometheus runs without one |
 | `gpu-options` | `--dcgm-exporter-image` and `--no-gpu-profiling` on a GPU compute node |
 
