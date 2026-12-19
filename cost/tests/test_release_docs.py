@@ -483,6 +483,52 @@ class ProxyDocsTest(unittest.TestCase):
         self.assertIn("`--proxy=URL`", text)
         self.assertIn("(#network-requirements)", text)
 
+    def test_the_sources_are_listed_in_the_order_of_the_code(self):
+        # --proxy=URL sets the proxy variables, over those that the
+        # environment has, and the saved file is read only when no variable
+        # names a proxy by then: the option, the environment, the file.
+        # test_post_install.py runs it, in ProxyOptionTest and SavedProxyTest.
+        post_install = read(POST_INSTALL)
+        option = post_install.index('    export HTTPS_PROXY="${proxy_arg}" https_proxy="${proxy_arg}" '
+                                    'HTTP_PROXY="${proxy_arg}" http_proxy="${proxy_arg}"\n')
+        saved = post_install.index('    if [[ -z "${HTTPS_PROXY:-}${https_proxy:-}" ]]; then\n'
+                                   '        load_saved_proxy ')
+        self.assertLess(option, saved)
+        lines = section(read(README), "Clusters behind a proxy").split("\n")
+        start = lines.index("**Where the proxy comes from.** The first of these that names one:")
+        items = [line for line in lines[start:] if re.match(r"\d\. ", line)][:3]
+        expected = ("1. `--proxy=URL` among the arguments of `post-install.sh`",
+                    "2. `HTTPS_PROXY`, or `https_proxy`, in the installer's environment.",
+                    "3. The address that an earlier run saved in")
+        self.assertEqual(len(items), 3)
+        for item, first_words in zip(items, expected):
+            with self.subTest(source=first_words):
+                self.assertTrue(item.startswith(first_words), item)
+        # The option's row of "Installer options" says the same: its
+        # default is the environment, and else the saved proxy.
+        row = [line for line in section(read(README), "Installer options").split("\n")
+               if line.startswith("| `--proxy=URL` |")][0]
+        self.assertTrue(row.endswith("| `HTTPS_PROXY` in the installer's environment, which ParallelCluster sets "
+                                     "from the cluster's `Proxy` setting; else the proxy that an earlier run "
+                                     "saved; else none |"), row)
+
+    def test_any_failed_pull_gives_the_docker_daemon_the_proxy(self):
+        # pull_missing_images asks for the fallback after a pull that
+        # failed, whatever Docker's error says, and the fallback acts when
+        # a proxy is known and the daemon has none.
+        pull = shell_function(read(COMMON_SH), "pull_missing_images")
+        self.assertIn("            read -r error <<<\"${error//$'\\n'/ }\" || true\n"
+                      "            if docker_proxy_fallback; then\n", pull)
+        self.assertEqual(pull.count("docker_proxy_fallback"), 1)
+        rows = [line for line in section(read(README), "Clusters behind a proxy").split("\n")
+                if line.startswith("| The Docker daemon |")]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("| Only after an image pull that failed without it, whatever the reason, and only when Docker "
+                      "has no proxy of its own.", rows[0])
+        self.assertIn("A node that also has a direct route pulls directly until a pull fails: from then on its "
+                      "Docker daemon pulls through the proxy", rows[0])
+        self.assertNotIn("keeps pulling directly", rows[0])
+
 
 class CommandBlocksTest(unittest.TestCase):
     """The commands of the sections on the memory limit, the proxy, the

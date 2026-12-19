@@ -2726,6 +2726,9 @@ case "$*" in
         echo "$3" ;;
 esac
 '''
+# systemctl that can't restart a unit: every other command succeeds. Records
+# its arguments.
+SYSTEMCTL_NO_RESTART = '#!/bin/bash\necho "systemctl $*" >> "${STUB}/systemctl.log"\n[[ "$1" != restart ]]\n'
 DROPIN = "/etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf"
 DROPIN_TEXT = ("# Written by the aws-parallelcluster-monitoring installer: the proxy of the\n"
                "# Docker daemon, after an image pull that failed without one.\n"
@@ -2798,12 +2801,43 @@ class DockerProxyFallbackTest(CommonCase):
                               "proxy of %s\n" % self.dropin)
         self.assertEqual(self.box.calls("sleep"), ["sleep 1"] * 60)
 
-    def test_a_restart_that_fails_is_a_warning(self):
-        self.box.stub("systemctl", FAILING)
-        status, out, err = self.run_it(self.FALLBACK)
-        self.assertEqual((status, out), (0, [self.given]))
+    def test_a_restart_that_fails_gives_the_daemon_no_proxy(self):
+        # systemd can't read the drop-in again, or can't start Docker again:
+        # the daemon didn't get the proxy. A warning says so, and no line
+        # says that it has it now.
+        for label, stub, calls in (("daemon-reload fails", FAILING, self.RESTART[:1]),
+                                   ("restart fails", SYSTEMCTL_NO_RESTART, self.RESTART)):
+            with self.subTest(systemctl=label):
+                self.forget("docker.log", "systemctl.log")
+                self.box.stub("systemctl", stub)
+                status, out, err = self.run_it(self.FALLBACK)
+                self.assertEqual((status, out), (1, []))
+                self.assertEqual(err, "[monitoring-install][WARN] Could not restart Docker with the proxy of %s\n"
+                                 % self.dropin)
+                self.assertEqual(self.box.calls("systemctl"), calls)
+                # Docker is not waited for.
+                self.assertEqual(self.box.calls("docker"), [self.ASK])
+                self.assertEqual(self.box.calls("sleep"), [])
+
+    def test_after_a_restart_that_failed_the_pulls_go_on_without_the_proxy(self):
+        self.box.stub("systemctl", SYSTEMCTL_NO_RESTART)
+        self.state("pull-down", "")
+        status, out, err = self.run_it(self.PULL)
+        self.assertEqual(status, 1)
+        # No line says that the daemon has the proxy, or that a pull goes
+        # through it: the three attempts of every pull go on.
+        self.assertEqual(out, [
+            "[monitoring-install] Pulling " + IMAGES[0],
+            "[monitoring-install] Could not pull %s (%s): attempt 2 of 3 in 15 s" % (IMAGES[0], PULL_ERROR),
+            "[monitoring-install] Could not pull %s (%s): attempt 3 of 3 in 45 s" % (IMAGES[0], PULL_ERROR)])
         self.assertEqual(err, "[monitoring-install][WARN] Could not restart Docker with the proxy of %s\n"
-                         % self.dropin)
+                              "[monitoring-install][WARN] Could not pull %s from quay.io after 3 attempts: %s. This "
+                              "node needs HTTPS access to that registry: see 'Network requirements' in README.md\n"
+                         % (self.dropin, IMAGES[0], PULL_ERROR))
+        self.assertEqual([call for call in self.box.calls("docker") if call.startswith("docker pull")],
+                         ["docker pull -q " + IMAGES[0]] * 3)
+        self.assertEqual(self.box.calls("systemctl"), self.RESTART)
+        self.assertEqual(self.box.calls("sleep"), ["sleep 15", "sleep 45"])
 
     def test_it_tries_once_per_run(self):
         status, out, err = self.run_it(self.FALLBACK + self.FALLBACK.replace("status=0\n", ""))
