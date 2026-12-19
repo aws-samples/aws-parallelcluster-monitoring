@@ -70,6 +70,11 @@ is_efa_device() {
 # Uses indexed arrays + a newline-delimited string (deduped via sort -u)
 # instead of associative arrays, so it runs on bash 3.2+ (macOS dev hosts,
 # minimal images) as well as the bash 4+ on the HPC AMIs.
+#
+# The two loops start no process for a device, a port or a counter: names
+# come from parameter expansion (${path##*/}) and values from the shell's
+# own read. With basename and cat, as in earlier releases, an instance with
+# 32 EFA devices started some 1,500 processes at every run of the timer.
 HWDIRS=()
 DEVS=()
 PORTS=()
@@ -77,18 +82,18 @@ counter_names=""
 
 for devpath in "${IB_PATH}"/*; do
     [[ -d "${devpath}" ]] || continue
-    dev="$(basename "${devpath}")"
+    dev="${devpath##*/}"
     is_efa_device "${dev}" || continue
     for portpath in "${devpath}"/ports/*; do
         [[ -d "${portpath}/hw_counters" ]] || continue
-        port="$(basename "${portpath}")"
+        port="${portpath##*/}"
         hwdir="${portpath}/hw_counters"
         HWDIRS+=("${hwdir}")
         DEVS+=("${dev}")
         PORTS+=("${port}")
         for cfile in "${hwdir}"/*; do
             [[ -f "${cfile}" ]] || continue
-            counter_names="${counter_names}$(basename "${cfile}")
+            counter_names="${counter_names}${cfile##*/}
 "
         done
     done
@@ -107,7 +112,12 @@ counters_sorted="$(printf '%s' "${counter_names}" | sort -u | sed '/^$/d')"
         for i in "${!HWDIRS[@]}"; do
             cfile="${HWDIRS[$i]}/${counter}"
             [[ -r "${cfile}" ]] || continue
-            value="$(cat "${cfile}" 2>/dev/null || echo "")"
+            # The file's text, without the newlines that end it, as
+            # $(cat) gave it: read takes the whole file (-d '' reads to
+            # its end, and then returns 1).
+            value=""
+            { IFS= read -r -d '' value < "${cfile}" || true; } 2>/dev/null
+            while [[ "${value}" == *$'\n' ]]; do value="${value%$'\n'}"; done
             # Only emit clean non-negative integers; skip N/A or blank.
             [[ "${value}" =~ ^[0-9]+$ ]] || continue
             echo "${metric}{device=\"${DEVS[$i]}\",port=\"${PORTS[$i]}\"} ${value}"

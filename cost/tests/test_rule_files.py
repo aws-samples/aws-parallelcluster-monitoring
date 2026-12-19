@@ -112,6 +112,18 @@ class DiscoverySettingsTest(unittest.TestCase):
                 # And nothing else does: scrapes stay direct.
                 self.assertEqual(len(re.findall(r"^\s*proxy_from_environment:", text, re.M)), len(entries))
 
+    def test_every_discovery_asks_the_ec2_api_once_a_minute(self):
+        # Earlier releases asked every 10 s, for each entry: twelve
+        # DescribeInstances calls a minute, and twenty-four with Amazon RES
+        # discovery, to find a new node at most 50 s sooner. 60 s is also
+        # what Prometheus does without the setting.
+        for config in q.ALL_CONFIGS:
+            with self.subTest(config=config):
+                text = q.read(os.path.join(q.PROMETHEUS, config))
+                entries = discovery_entries(text)
+                self.assertEqual([entry.get("refresh_interval") for entry in entries], ["60s"] * len(entries))
+                self.assertEqual(len(re.findall(r"^\s*refresh_interval:", text, re.M)), len(entries))
+
     def test_the_parser(self):
         text = ("scrape_configs:\n  - job_name: 'a'\n    ec2_sd_configs:  # two entries\n"
                 "      # node_exporter\n      - port: 9100\n        region: us-east-1\n\n"
