@@ -19,8 +19,12 @@ must reach Prometheus only from the monitoring node's own sources:
     don't listen. Each target keeps the instance label that the name gave
     it, so no series changes.
   - RuleSourceTest: every selector of prometheus/rules/pcs-compat.yml names
-    its source, and MonitoringInstallFailed reads only a compute node's
-    node_exporter.
+    its source, MonitoringInstallFailed reads only a compute node's
+    node_exporter, and MonitoringVersionSkew that and the monitoring node's
+    own.
+  - MonitoringHealthDashboardTest: the Monitoring Health dashboard shows the
+    versions that the nodes report, every selector names its job, and its
+    list of compute nodes is what MonitoringVersionSkew watches.
 
 The configs and the expressions are ours, so standard-library scans are
 enough.
@@ -37,6 +41,7 @@ DASHBOARDS = os.path.join(q.REPO, "grafana", "dashboards")
 RULE_FILES = os.path.join(q.PROMETHEUS, "rules", "*.yml")
 PCS_COMPAT = os.path.join(q.PROMETHEUS, "rules", "pcs-compat.yml")
 HEALTH = os.path.join(q.PROMETHEUS, "rules", "monitoring-health.yml")
+HEALTH_DASHBOARD = os.path.join(DASHBOARDS, "monitoring-health.json")
 
 # The jobs whose targets run software that the stack doesn't control.
 DISCOVERY_JOBS = (("prometheus.yml", "ec2_instances"), ("prometheus-pcs.yml", "ec2_instances"),
@@ -67,7 +72,8 @@ RESERVED = ("slurm_jobs_running", "slurm_node_count_per_state", "slurm_snapshot_
 # A node's own series, users' textfile series included, and names next to
 # the reserved ones.
 OWN = ("node_cpu_seconds_total", "node_textfile_mtime_seconds", "node_amazonefa_tx_bytes", "my_site_metric",
-       "slurmx", "slurm_", "aws_parallelcluster_monitoring_install_failed", "aws_ebs_x", "up")
+       "slurmx", "slurm_", "aws_parallelcluster_monitoring_install_failed", "aws_parallelcluster_monitoring_info",
+       "aws_ebs_x", "up")
 DCGM = ("DCGM_FI_DEV_GPU_UTIL_RATIO", "DCGM_EXP_XID_ERRORS_COUNT")
 NAMES = RESERVED + OWN + DCGM
 # (target, its labels, the names that Prometheus keeps from it).
@@ -91,9 +97,12 @@ TARGETS = (
 PER_NODE_RE = re.compile(r"node_.+|DCGM_.+")
 # Read by a dashboard or a rule, and neither reserved nor per node:
 # Prometheus's own up, the install failure that a compute node's
-# node_exporter serves, whose alert names its source, and dcgm_nv, a hidden
-# query of the GPU dashboard that no exporter serves.
-OTHER_NAMES = {"up", "aws_parallelcluster_monitoring_install_failed", "dcgm_nv"}
+# node_exporter serves, whose alert names its source, the installed version
+# that every node's node_exporter serves, whose alert and panels name their
+# sources, and dcgm_nv, a hidden query of the GPU dashboard that no exporter
+# serves.
+OTHER_NAMES = {"up", "aws_parallelcluster_monitoring_install_failed", "aws_parallelcluster_monitoring_info",
+               "dcgm_nv"}
 
 # Every file with static targets, and how many are on the monitoring node.
 STATIC_TARGET_FILES = (("prometheus.yml", 4), ("prometheus-pcs.yml", 4), ("prometheus-res.yml", 0),
@@ -106,6 +115,12 @@ ADDRESS_RE = re.compile(r"(\d{1,3}(?:\.\d{1,3}){3}|__SLURMCTLD_IP__):(\d+)")
 NATIVE_SOURCE = 'job=~"slurm_openmetrics.*"'
 INSTALL_FAILED = ('aws_parallelcluster_monitoring_install_failed'
                   '{job="ec2_instances", instance_name="Compute", instance=~".+:9100"} == 1')
+# The installed version, and the two sources that MonitoringVersionSkew
+# reads it from: a compute node's node_exporter, and the monitoring node's
+# own, which the cost rules select the same way (q.S).
+VERSION = "aws_parallelcluster_monitoring_info"
+COMPUTE_SOURCE = '{job="ec2_instances", instance_name="Compute", instance=~".+:9100"}'
+MONITORING_NODE_SOURCE = "{%s}" % q.S
 
 RELABEL_BLOCK_RE = re.compile(r"^    metric_relabel_configs:\n((?:      .*\n)+)", re.M)
 RELABEL_RULE_RE = re.compile(r"^      - source_labels: \[([^\]]*)\]\n((?:        \S.*\n)+)", re.M)
@@ -255,6 +270,13 @@ def names_read():
 
 def reserved(name):
     return re.fullmatch(RESERVED_REGEX, name) is not None
+def alert_rule(text, name):
+    """The text of an alerting rule of a rules file, from its "- alert:"
+    line to the next rule."""
+    m = re.search(r"^      - alert: %s\n(?:(?!      - |      #).*\n)+" % re.escape(name), text, re.M)
+    if m is None:
+        raise AssertionError("no alert %s" % name)
+    return m.group(0)
 
 
 def static_targets(text):
@@ -412,7 +434,8 @@ class ReservedNamesTest(unittest.TestCase):
     def test_pushgateway_drops_the_reserved_names(self):
         names = names_read()
         dropped = sorted(n for n in names if reserved(n)) + [
-            "up", "aws_parallelcluster_monitoring_install_failed", "node_textfile_mtime_seconds"]
+            "up", "aws_parallelcluster_monitoring_install_failed", "aws_parallelcluster_monitoring_info",
+            "node_textfile_mtime_seconds"]
         for config in q.CONFIGS:
             text = q.read(os.path.join(q.PROMETHEUS, config))
             rules = relabel_rules(q.jobs(text)["pushgateway"])
@@ -495,7 +518,87 @@ class RuleSourceTest(unittest.TestCase):
         # The same source as ComputeNodeNotMonitored.
         blocks = {alert: [block for _, block in metric_selectors(expr)] for alert, expr in exprs.items()}
         self.assertEqual(blocks["MonitoringInstallFailed"], blocks["ComputeNodeNotMonitored"])
-        self.assertEqual(len(blocks["MonitoringInstallFailed"]), 1)
+        self.assertEqual(blocks["MonitoringInstallFailed"], [COMPUTE_SOURCE])
+
+    def test_version_skew_alert_reads_a_compute_nodes_node_exporter_and_the_monitoring_nodes_own(self):
+        rule = alert_rule(q.read(HEALTH), "MonitoringVersionSkew")
+        exprs = q.rule_expressions(rule)
+        self.assertEqual(len(exprs), 1)
+        # The compute nodes on a version that the monitoring node doesn't
+        # report, those that answer and report none, and only while the
+        # monitoring node reports exactly one.
+        self.assertEqual(metric_selectors(exprs[0]), [
+            (VERSION, COMPUTE_SOURCE), (VERSION, MONITORING_NODE_SOURCE),
+            ("up", COMPUTE_SOURCE), (VERSION, COMPUTE_SOURCE),
+            (VERSION, MONITORING_NODE_SOURCE)])
+        self.assertIn("\n        for: 24h\n", rule)
+        self.assertIn("\n          severity: warning\n", rule)
+        # The description names the monitoring node's version, from the
+        # same source.
+        queries = re.findall(r'\{\{ with query "((?:[^"\\]|\\.)*)" \}\}', rule)
+        self.assertEqual([query.replace('\\"', '"') for query in queries], [VERSION + MONITORING_NODE_SOURCE])
+
+    def test_the_alert_rules_of_the_file(self):
+        names = re.findall(r"^      - alert: (\S+)$", q.read(HEALTH), re.M)
+        self.assertEqual(names, ["ComputeNodeNotMonitored", "MonitoringInstallFailed", "MonitoringVersionSkew"])
+
+
+class MonitoringHealthDashboardTest(unittest.TestCase):
+    """grafana/dashboards/monitoring-health.json: the versions that the
+    nodes report."""
+
+    def setUp(self):
+        with open(HEALTH_DASHBOARD, encoding="utf-8") as f:
+            self.dashboard = json.load(f)
+        self.panels = list(q.walk_panels(self.dashboard["panels"]))
+
+    def test_identity(self):
+        d = self.dashboard
+        self.assertEqual((d["uid"], d["title"], d["schemaVersion"]), ("monitoring-health", "Monitoring Health", 39))
+        # A shared dashboard: both platforms get it.
+        self.assertEqual(os.path.dirname(HEALTH_DASHBOARD), DASHBOARDS)
+        # Panels and targets use the provisioned default data source.
+        self.assertEqual(q.key_count(d, "datasource"), 0)
+
+    def test_three_panels_with_a_description_and_a_unit(self):
+        self.assertEqual([p["title"] for p in self.panels], [
+            "Version of the head or login node", "Versions that the nodes report",
+            "Compute nodes on another version than the head or login node"])
+        for panel in self.panels:
+            with self.subTest(panel=panel["title"]):
+                self.assertGreater(len(panel.get("description", "")), 80)
+                self.assertEqual(panel["fieldConfig"]["defaults"]["unit"], "none")
+                self.assertNotEqual(panel.get("targets"), [])
+
+    def test_every_selector_names_its_job(self):
+        selectors = [(name, block) for panel in self.panels for target in panel["targets"]
+                     for name, block in metric_selectors(target["expr"])]
+        self.assertEqual(len(selectors), 9)
+        for name, block in selectors:
+            with self.subTest(selector=name + (block or "")):
+                self.assertIn(name, (VERSION, "up"))
+                self.assertRegex(block or "", r'^\{job=~?"[a-z0-9_|]+"')
+
+    def test_the_first_panel_shows_the_monitoring_nodes_own_version(self):
+        targets = self.panels[0]["targets"]
+        self.assertEqual([t["expr"] for t in targets], [VERSION + MONITORING_NODE_SOURCE])
+        self.assertEqual(targets[0]["legendFormat"], "{{version}}")
+        self.assertEqual(self.panels[0]["options"]["textMode"], "name")
+
+    def test_promtool_runs_each_query_on_the_series_of_the_alert_tests(self):
+        # prometheus/tests/monitoring_health_test.yml has the expected
+        # result of each panel's query.
+        tests = q.read(os.path.join(q.PROMETHEUS, "tests", "monitoring_health_test.yml"))
+        for panel in self.panels:
+            with self.subTest(panel=panel["title"]):
+                for target in panel["targets"]:
+                    self.assertIn("\n      - expr: %s\n        eval_time: 1h\n" % target["expr"], tests)
+
+    def test_the_list_of_compute_nodes_is_what_the_alert_watches(self):
+        alert = q.rule_expressions(alert_rule(q.read(HEALTH), "MonitoringVersionSkew"))[0]
+        targets = self.panels[2]["targets"]
+        self.assertEqual(len(targets), 1)
+        self.assertEqual(" ".join(targets[0]["expr"].split()), " ".join(alert.split()))
 
 
 if __name__ == "__main__":

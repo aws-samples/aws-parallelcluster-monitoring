@@ -1,0 +1,223 @@
+{
+  "uid": "monitoring-health",
+  "title": "Monitoring Health",
+  "schemaVersion": 39,
+  "editable": true,
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Version of the head or login node",
+      "description": "The version of aws-parallelcluster-monitoring that this head or login node installed: a release tag, or the branch of an install from a branch. The installer writes it at the end of every install that succeeds. \"No version\": the last install of this node didn't finish, or its node_exporter doesn't answer. The MonitoringVersionSkew alert is then silent, because it has nothing to compare the compute nodes with.",
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "aws_parallelcluster_monitoring_info{job=~\"ec2_instances|login_node\",instance_name=\"HeadNode\"}",
+          "legendFormat": "{{version}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "No version",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "name",
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Versions that the nodes report",
+      "description": "How many nodes report each version, by the kind of node: HeadNode is the head or login node, Compute the compute nodes, RES the Amazon RES desktops. \"none\" counts the nodes whose node_exporter answers and that report no version: they installed a release that has no version metric, or their install didn't finish. A node whose node_exporter doesn't answer is not counted here: see the ComputeNodeNotMonitored alert.",
+      "gridPos": {
+        "h": 5,
+        "w": 16,
+        "x": 8,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count by (version, instance_name) (aws_parallelcluster_monitoring_info{job=~\"ec2_instances|login_node|res_instances\",instance=~\".+:9100\"} or label_replace(up{job=~\"ec2_instances|login_node|res_instances\",instance=~\".+:9100\"} == 1, \"version\", \"none\", \"\", \"\") unless on(job, instance) aws_parallelcluster_monitoring_info{job=~\"ec2_instances|login_node|res_instances\",instance=~\".+:9100\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "version": "Version",
+              "instance_name": "Kind of node",
+              "Value": "Nodes"
+            },
+            "indexByName": {
+              "version": 0,
+              "instance_name": 1,
+              "Value": 2
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Version",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "Compute nodes on another version than the head or login node",
+      "description": "The compute nodes that the MonitoringVersionSkew alert watches: those that report another version than the head or login node, and those that answer and report none. The alert fires for a node that stays in this list for 24 hours. Nodes come and go here during an upgrade. To clear a node: check which version it installs (the first argument of post-install.sh in its queue's custom action, in its node group's lifecycle action or user data, or the custom AMI that it boots from with --offline), then replace it, or run post-install.sh on it with the version of the head or login node. The list is empty while the head or login node reports no version.",
+      "gridPos": {
+        "h": 12,
+        "w": 24,
+        "x": 0,
+        "y": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "( aws_parallelcluster_monitoring_info{job=\"ec2_instances\", instance_name=\"Compute\", instance=~\".+:9100\"} unless on(version) aws_parallelcluster_monitoring_info{job=~\"ec2_instances|login_node\",instance_name=\"HeadNode\"} or label_replace(up{job=\"ec2_instances\", instance_name=\"Compute\", instance=~\".+:9100\"} == 1, \"version\", \"none\", \"\", \"\") unless on(instance) aws_parallelcluster_monitoring_info{job=\"ec2_instances\", instance_name=\"Compute\", instance=~\".+:9100\"} ) and on() count(count by(version) (aws_parallelcluster_monitoring_info{job=~\"ec2_instances|login_node\",instance_name=\"HeadNode\"})) == 1",
+          "format": "table",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value": true,
+              "__name__": true,
+              "job": true,
+              "instance_name": true,
+              "instance_state": true,
+              "instance_vpc": true,
+              "instance_grafana": true,
+              "pc_node_type": true,
+              "node_group_id": true
+            },
+            "renameByName": {
+              "version": "Version",
+              "instance_id": "Instance ID",
+              "instance": "Address",
+              "instance_type": "Instance type",
+              "pc_queue": "Queue or node group",
+              "instance_az": "Availability Zone"
+            },
+            "indexByName": {
+              "version": 0,
+              "instance_id": 1,
+              "instance": 2,
+              "instance_type": 3,
+              "pc_queue": 4,
+              "instance_az": 5
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "No compute node is on another version",
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Version",
+            "desc": false
+          }
+        ]
+      }
+    }
+  ],
+  "links": [
+    {
+      "title": "Cluster Summary",
+      "url": "/grafana/d/r9_U2AzGz/",
+      "type": "link",
+      "icon": "dashboard",
+      "targetBlank": false
+    },
+    {
+      "title": "Compute Node List",
+      "url": "/grafana/d/compute-node-list/",
+      "type": "link",
+      "icon": "dashboard",
+      "targetBlank": false
+    }
+  ]
+}
