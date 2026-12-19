@@ -299,10 +299,11 @@ ended with `Done.` before.
     the new option `--proxy=URL`, in
     `/etc/aws-parallelcluster-monitoring/proxy.env`, and later runs use
     it. The Docker daemon gets it when an image pull fails without it.
-    Prometheus uses it for EC2 service discovery, cloudwatch-exporter and
-    Grafana's CloudWatch data source for their calls to CloudWatch, and
-    the cost collector and the two jobs that read Parameter Store for
-    theirs. Scrapes, and requests to the node itself and to the instance
+    Prometheus uses it for EC2 service discovery, cloudwatch-exporter for
+    its calls to CloudWatch, Grafana for everything that it sends out,
+    which is above all the calls of its CloudWatch data source, and the
+    cost collector and the two jobs that read Parameter Store for theirs.
+    Scrapes, and requests to the node itself and to the instance
     metadata service, stay direct. The README's new sections
     [Clusters behind a proxy](README.md#clusters-behind-a-proxy) and
     [Network requirements](README.md#network-requirements) say where the
@@ -600,10 +601,12 @@ ended with `Done.` before.
 - **A node whose install environment names a proxy now saves it and uses
   it,** for later runs and for the stack's calls to AWS: EC2 service
   discovery, CloudWatch, the cost collector and the two jobs that read
-  Parameter Store. A head or login node that has such a variable and also
-  a direct route needs the proxy to allow the AWS endpoints of
-  [Network requirements](README.md#network-requirements), or the saved
-  file removed:
+  Parameter Store. Grafana takes the proxy for everything that it sends
+  out, so also for a sign-in with Cognito SSO. A head or login node that
+  has such a variable and also a direct route needs the proxy to allow
+  the AWS endpoints of
+  [Network requirements](README.md#network-requirements) and, with
+  Cognito SSO, the user pool's domain, or the saved file removed:
 
   ```bash
   sudo rm -f /etc/aws-parallelcluster-monitoring/proxy.env

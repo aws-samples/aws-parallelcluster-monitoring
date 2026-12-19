@@ -1233,7 +1233,8 @@ metadata service stay direct.
 | The installer's downloads, the package managers and the AWS CLI | The environment of the run |
 | The Docker daemon | Only after an image pull that failed without it, whatever the reason, and only when Docker has no proxy of its own. The installer then writes `/etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf`, restarts Docker, which starts the node's containers again, and pulls again. A node that also has a direct route pulls directly until a pull fails: from then on its Docker daemon pulls through the proxy, which must allow the registries |
 | Prometheus | For EC2 service discovery only. Scrapes stay direct |
-| cloudwatch-exporter, and Grafana's CloudWatch data source (Cluster Logs) | For their calls to CloudWatch |
+| cloudwatch-exporter | For its calls to CloudWatch |
+| Grafana | For everything that it sends out, because the saved file is in the environment of its container: the calls of its CloudWatch data source (Cluster Logs); with [Cognito SSO](#optional-cognito-sso), the sign-in's requests to the user pool's domain, which the proxy must allow; and Grafana's own requests to `grafana.com`. Its queries to Prometheus stay direct |
 | The cost collector, and the two jobs that read the Grafana admin password and the Cognito settings from Parameter Store | Their systemd units read the saved file |
 
 The three containers get the saved file through `compose/head.yml`. So a
@@ -1320,6 +1321,14 @@ a NAT gateway or through a proxy. An allow list needs them all.
 | Container images | `quay.io`; `nvcr.io` on GPU nodes; `registry-1.docker.io` and `auth.docker.io` on head and login nodes; and the storage hosts that these registries redirect to, which depend on the Region. In us-east-1: `docker-images-prod.s3.dualstack.us-east-1.amazonaws.com` and `s3.us-east-1.amazonaws.com` | Nodes whose AMI doesn't hold the images |
 | Packages | The operating system's repositories; `download.docker.com` on Ubuntu and Enterprise Linux; `nvidia.github.io` on GPU nodes | Nodes whose AMI doesn't hold Docker and, on GPU nodes, the NVIDIA Container Toolkit |
 | AWS | The Regional endpoints of Amazon EC2 (`ec2`), CloudWatch (`monitoring`), CloudWatch Logs (`logs`), Systems Manager (`ssm`) and AWS STS (`sts`); of AWS PCS (`pcs`) on that platform; and `api.pricing.us-east-1.amazonaws.com` | Head and login nodes |
+| Sign-in with [Cognito SSO](#optional-cognito-sso) | The domain of the user pool: `<prefix>.auth.<region>.amazoncognito.com`, or its custom domain. Grafana exchanges the code of every sign-in there | Head and login nodes with Cognito SSO |
+
+Grafana also asks two hosts that the stack doesn't need, so an allow list
+can leave them out. It asks `grafana.com` for newer versions and for its
+default app plugins, and logs an error when it gets no answer. Its
+CloudWatch data source asks `oam.<region>.amazonaws.com` whether the account
+is a monitoring account of CloudWatch cross-account observability, and
+takes it for an ordinary account when it gets no answer.
 
 Compute nodes call no AWS API for monitoring, and pull nothing from Docker
 Hub (`registry-1.docker.io`), which limits anonymous pulls per source

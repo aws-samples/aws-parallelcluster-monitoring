@@ -139,10 +139,14 @@ services:
       # configured, the OAuth2 settings. Grafana builds the OAuth2 callback
       # URL from the root URL.
       - '/run/grafana-secrets/cognito.env'
-      # The saved proxy, as for Prometheus, for the CloudWatch data source
-      # of the Cluster Logs dashboard: its plugin gets Grafana's
-      # environment (GF_PLUGINS_FORWARD_HOST_ENV_VARS above). Grafana's
-      # queries to Prometheus on 127.0.0.1 stay direct.
+      # The saved proxy, as for Prometheus. It is in the environment of the
+      # whole Grafana process, so everything that Grafana sends out takes
+      # it: the calls of the CloudWatch data source of the Cluster Logs
+      # dashboard, whose plugin gets Grafana's environment
+      # (GF_PLUGINS_FORWARD_HOST_ENV_VARS above); with Cognito SSO, the
+      # sign-in's requests to the user pool's domain; and Grafana's own
+      # requests to grafana.com. Grafana's queries to Prometheus on
+      # 127.0.0.1 stay direct.
       - '/etc/aws-parallelcluster-monitoring/proxy.env'
     volumes:
       - '__MONITORING_HOME__/grafana:/etc/grafana/provisioning'
