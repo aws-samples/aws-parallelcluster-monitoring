@@ -11,13 +11,23 @@
     the marker lines that the installer uses.
   - Every row of the README's Components table names the version that
     compose/*.yml or installer/common.sh pins.
+  - Every install snippet names one release, in the script's address and
+    in its argument, and `latest` is documented once, as the other choice.
+  - No doc and no example names one of the five broad AWS-managed policies
+    that the README offered up to v3.4.4.
+  - The AWS PCS commands name what the code uses: the cluster ID in the
+    name of the Grafana password, and a settings update that keeps the
+    cluster's other Slurm settings.
   - The release notes of the release that made these changes print the
     same commands, and what they say the commands print follows from the
     configuration.
 """
 import glob
+import json
 import os
 import re
+import shutil
+import subprocess
 import unittest
 
 from . import test_queries as q
@@ -254,6 +264,285 @@ class ComponentsTest(unittest.TestCase):
                 self.assertRegex(tag, r"^v?\d+\.\d+\.\d+(-alpine|-\d+\.\d+\.\d+)?$")
         self.assertRegex(pinned_in_common_sh("COMPOSE_PLUGIN_VERSION"), r"^v\d+\.\d+\.\d+$")
         self.assertRegex(pinned_in_common_sh("SLURM_EXPORTER_VERSION"), r"^\d+\.\d+\.\d+$")
+
+
+RAW = "https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/"
+RAW_URL = re.compile(re.escape(RAW) + r"([^/\s\"'`]+)/([\w./-]+)")
+A_RELEASE = re.compile(r"^v(?:NEXT|\d+\.\d+\.\d+)$")
+# The five AWS-managed policies of the README's quick start alternative,
+# which went with the release after v3.4.4.
+BROAD_POLICIES = ("AmazonSSMFullAccess", "CloudWatchFullAccess", "AWSPriceListServiceFullAccess",
+                  "AWSCloudFormationReadOnlyAccess", "AmazonEC2ReadOnlyAccess")
+# The login node's policy on AWS PCS: rendered, created, attached.
+LOGIN_POLICY = """./iam/render-policy.sh --platform pcs <cluster-id> <region> > login-policy.json
+aws iam create-policy --policy-name pcs-monitoring-<cluster-name> \\
+    --policy-document file://login-policy.json
+aws iam attach-role-policy --role-name <login-node-role> \\
+    --policy-arn arn:aws:iam::<account-id>:policy/pcs-monitoring-<cluster-name>"""
+PASSWORD_PC = """aws ssm get-parameter --region <region> \\
+    --name /parallelcluster/<cluster-name>/grafana/admin-password \\
+    --with-decryption --query Parameter.Value --output text"""
+PASSWORD_PCS = """aws ssm get-parameter --region <region> \\
+    --name /pcs/<cluster-id>/grafana/admin-password \\
+    --with-decryption --query Parameter.Value --output text"""
+PASSWORD_DELETE = "aws ssm delete-parameter --region <region> --name /<platform>/<cluster>/grafana/admin-password"
+
+
+def snippet_docs():
+    """(name, text) of the files that show users how to install: the README,
+    docs/*.md, the Cognito and IAM guides, and the example configurations.
+    parallelcluster-setup/pcluster-template.config is not among them: it is
+    a ParallelCluster 2 configuration, a format that no supported
+    ParallelCluster release reads."""
+    paths = [README] + sorted(glob.glob(os.path.join(q.REPO, "docs", "*.md")))
+    paths += [os.path.join(q.REPO, "cognito", "README.md"), IAM_README]
+    paths += sorted(glob.glob(os.path.join(q.REPO, "parallelcluster-setup", "*.yaml")))
+    return [(os.path.relpath(path, q.REPO), read(path)) for path in paths]
+
+
+def example_version():
+    """The release that the example configuration installs on its head node."""
+    m = re.search(r"^HeadNode:\n(?:(?:  .*)?\n)*?      Script: " + re.escape(RAW) + r"(\S+)/post-install\.sh\n"
+                  r"      Args:\n        - (\S+)\n", read(EXAMPLE_CONFIG), re.M)
+    if m is None:
+        raise AssertionError("the head node of parallelcluster-setup/pcluster.yaml has no Script and Args")
+    if m.group(1) != m.group(2):
+        raise AssertionError("pcluster.yaml: the Script names %s and Args %s" % m.groups())
+    return m.group(1)
+
+
+class SnippetPinTest(unittest.TestCase):
+    """Up to v3.4.4 the snippets named the main branch and `latest`, so what
+    a node ran as root at boot changed with every push and every release.
+    They name one release now, twice: the script's address and its
+    argument. The release's publishing sets the version in every file."""
+
+    def setUp(self):
+        self.version = example_version()
+
+    def test_the_example_configuration_names_a_release(self):
+        self.assertRegex(self.version, A_RELEASE)
+        text = read(EXAMPLE_CONFIG)
+        # The head node and the queue, each in the address and in Args.
+        self.assertEqual(text.count("Script: %s%s/post-install.sh\n" % (RAW, self.version)), 2)
+        self.assertEqual(re.findall(r"^ +Args:\n +- (\S+)$", text, re.M), [self.version] * 2)
+
+    def test_every_address_names_that_release(self):
+        found = {}
+        for name, text in snippet_docs():
+            for ref, path in RAW_URL.findall(text):
+                found.setdefault(name, []).append((ref, path))
+        component = "parallelcluster-setup/build-custom-ami-component.sh"
+        self.assertEqual(found, {
+            # The eleven snippets, and the one address of the `latest` choice.
+            "README.md": [(self.version, "post-install.sh")] * 2 + [("main", "post-install.sh")]
+                         + [(self.version, "post-install.sh")] * 9,
+            # The AMI build component, and a placeholder for the release
+            # that an AMI holds.
+            "docs/custom-ami.md": [(self.version, component)] * 3 + [("<tag>", "post-install.sh")],
+            "parallelcluster-setup/build-image-cpu.yaml": [(self.version, component)],
+            "parallelcluster-setup/build-image-gpu.yaml": [(self.version, component)],
+            "parallelcluster-setup/pcluster.yaml": [(self.version, "post-install.sh")] * 2,
+        })
+
+    def versions_in(self, text):
+        """The version arguments of the install snippets of a text, each
+        form in the text's order: the Args items below a Script, the
+        lifecycle action's arguments, what follows bash "${tmp}", and the
+        lifecycle table. An option is not a version, and neither is the
+        role that follows --role; a snippet may pass no version at all."""
+        found = []
+        for items in re.findall(r"Script: \S+/post-install\.sh\n +Args:\n((?: +- \S+\n)+)", text):
+            found += [item for item in re.findall(r"- (\S+)", items) if not item.startswith("--")][:1]
+        for arguments in re.findall(r'"arguments": (\[[^\]]*\])', text):
+            items = [item for item in json.loads(arguments) if not item.startswith("--")]
+            found += [item for item in items if item not in ("login", "compute")][:1]
+        found += re.findall(r'bash "\$\{tmp\}" (\S+)', text)
+        row = re.search(r"^\| Arguments \| (.*) \| (.*) \|$", text, re.M)
+        if row:
+            found += [cell.split(", ")[-1].strip("`") for cell in row.groups()]
+        return found
+
+    def test_every_argument_names_that_release(self):
+        found = dict((name, self.versions_in(text)) for name, text in snippet_docs())
+        found = dict((name, versions) for name, versions in found.items() if versions)
+        placeholder = "<tag-or-branch>"
+        self.assertEqual(found, {
+            # Args: the quickstart's head node and queue and the two option
+            # examples. Lifecycle arguments: the two JSON files, "Testing
+            # from a fork" and the option example. User data: the launch
+            # template, "Testing from a fork", the two option examples and
+            # the RES launch script. The lifecycle table: both columns.
+            "README.md": [self.version] * 4
+                         + [self.version] * 2 + [placeholder] + [self.version]
+                         + [self.version] + [placeholder] + [self.version] * 3
+                         + [self.version] * 2,
+            "parallelcluster-setup/pcluster.yaml": [self.version] * 2,
+        })
+
+    def test_the_scan_reads_the_three_forms(self):
+        text = ('Script: https://example.com/a/post-install.sh\n  Args:\n    - v1.2.3\n    - --offline\n'
+                'Script: s3://bucket/post-install.sh\n  Args:\n    - --offline\n'
+                '"arguments": ["--role", "login", "v1.2.4", "--pushgateway=on"]\n"arguments": ["v1.2.5"]\n'
+                '"arguments": ["--role", "compute"]\n'
+                'RES_ENVIRONMENT_NAME=x bash "${tmp}" v1.2.6 --offline\n'
+                '| Arguments | `--role`, `login`, `v1.2.7` | `v1.2.8` |\n')
+        self.assertEqual(self.versions_in(text), ["v1.2.3", "v1.2.4", "v1.2.5", "v1.2.6", "v1.2.7", "v1.2.8"])
+
+    def test_latest_is_documented_as_the_other_choice(self):
+        prose = " ".join(line.lstrip("> ") for line in read(README).split("\n"))
+        self.assertIn("**Or follow the newest release, with `latest`.** Use `%smain/post-install.sh` as the script "
+                      "and `latest` as its argument." % RAW, prose)
+        self.assertIn("**The version in these snippets.** Every snippet of this README names one release, `%s`,"
+                      % self.version, prose)
+        # No snippet passes `latest` any more.
+        for name, text in snippet_docs():
+            with self.subTest(doc=name):
+                self.assertNotIn("latest", self.versions_in(text))
+        # The AMI build component still installs what `latest` names at
+        # build time: an Image Builder script component takes no argument.
+        self.assertIn('REF="${MONITORING_REF:-latest}"',
+                      read(os.path.join(q.REPO, "parallelcluster-setup", "build-custom-ami-component.sh")))
+
+
+class BroadPolicyTest(unittest.TestCase):
+    """The README's quick start alternative gave the head node five broad
+    AWS-managed policies. It is gone, and no doc or example offers them."""
+
+    def texts(self):
+        found = [(name, text) for name, text in docs_in_scope() if not name.startswith("CHANGELOG.md")]
+        for pattern in (os.path.join("parallelcluster-setup", "*.yaml"), os.path.join("test-clusters", "*.sh"),
+                        os.path.join("iam", "*.json")):
+            found += [(os.path.relpath(path, q.REPO), read(path))
+                      for path in sorted(glob.glob(os.path.join(q.REPO, pattern)))]
+        return found
+
+    def test_no_doc_and_no_example_names_them(self):
+        texts = self.texts()
+        names = [name for name, _ in texts]
+        for expected in ("README.md", "iam/README.md", "docs/cost-estimates.md", "test-clusters/README.md",
+                         "parallelcluster-setup/pcluster.yaml", "test-clusters/pc-create.sh"):
+            self.assertIn(expected, names)
+        for name, text in texts:
+            for policy in BROAD_POLICIES:
+                with self.subTest(doc=name, policy=policy):
+                    self.assertNotIn(policy, text)
+
+    def test_the_readme_has_no_quick_start_alternative(self):
+        text = read(README)
+        self.assertNotIn("Quick start alternative", text)
+        self.assertNotIn("overbroad", text)
+        # The head node's two policies, in the quickstart and in the example.
+        for path in (README, EXAMPLE_CONFIG):
+            head = read(path).split("\nScheduling:\n")[0]
+            self.assertEqual(re.findall(r"^ +- Policy: (\S+)$", head.split("\nHeadNode:\n")[-1], re.M),
+                             ["arn:aws:iam::aws:policy/" + MANAGED_POLICY,
+                              "arn:aws:iam::<account-id>:policy/pcluster-monitoring-<cluster-name>"])
+
+
+class PcsCommandsTest(unittest.TestCase):
+    """Two commands of the AWS PCS quickstart that were wrong up to v3.4.4,
+    and the login node's policy."""
+
+    def setUp(self):
+        self.blocks = fenced_blocks(read(README))
+
+    def settings_block(self):
+        blocks = [block for block in self.blocks if "aws pcs update-cluster" in block]
+        self.assertEqual(len(blocks), 1)
+        return blocks[0]
+
+    def test_the_settings_update_reads_the_current_settings_first(self):
+        # update-cluster replaces the whole list of custom settings. Up to
+        # v3.4.4 the command passed two settings, and the cluster lost
+        # every other one, such as MinJobAge.
+        block = self.settings_block()
+        get, update = block.index("aws pcs get-cluster "), block.index("aws pcs update-cluster ")
+        self.assertLess(get, update)
+        self.assertEqual(block.count("--region <region> --cluster-identifier <cluster-id>"), 2)
+        self.assertIn("--query 'cluster.slurmConfiguration.slurmCustomSettings' --output json", block)
+        self.assertIn('--slurm-configuration "{\\"slurmCustomSettings\\": ${settings}}"', block)
+        self.assertNotIn("slurmCustomSettings=[", block)
+
+    def test_the_password_commands_name_what_the_installer_names(self):
+        blocks = [block for block in self.blocks if "grafana/admin-password" in block]
+        self.assertEqual(blocks, [PASSWORD_PC, PASSWORD_PCS, PASSWORD_DELETE])
+        # On AWS PCS the installer puts the cluster's ID where
+        # ParallelCluster has the cluster's name. Up to v3.4.4 the README's
+        # one command named the cluster name for both, and answered
+        # ParameterNotFound on AWS PCS.
+        self.assertIn('    export PLATFORM_CLUSTER_NAME="${cluster_id}"\n',
+                      read(os.path.join(q.REPO, "installer", "platform", "pcs.sh")))
+        self.assertIn('    export PLATFORM_CLUSTER_NAME="${stack_name}"\n',
+                      read(os.path.join(q.REPO, "installer", "platform", "parallelcluster.sh")))
+        self.assertIn('GRAFANA_SSM_PARAM="/${PLATFORM}/${PLATFORM_CLUSTER_NAME}/grafana/admin-password"',
+                      read(INSTALL_SH))
+        for name, text in docs_in_scope():
+            if not name.startswith("CHANGELOG.md"):
+                with self.subTest(doc=name):
+                    self.assertNotIn("/pcs/<cluster-name>/", text)
+                    self.assertNotIn("/<platform>/<cluster-name>/", text)
+
+    def test_the_login_nodes_policy_is_the_rendered_one(self):
+        # The same block in the README and in the IAM guide. It has no word
+        # "compute": test_the_command_that_creates_the_policy compares every
+        # such block with the queues' policy command.
+        for path in (README, IAM_README):
+            with self.subTest(doc=os.path.relpath(path, q.REPO)):
+                blocks = [block for block in fenced_blocks(read(path)) if "--platform pcs" in block]
+                self.assertEqual(blocks, [LOGIN_POLICY])
+        self.assertNotIn("compute", LOGIN_POLICY)
+        self.assertTrue(os.path.isfile(os.path.join(q.REPO, "iam", "monitoring-login-node-policy.json")))
+        # The README no longer lists the permissions one by one, with the
+        # right to change the Grafana parameters and a KMS statement.
+        text = read(README)
+        for gone in ("ssm:PutParameter", "kms:Decrypt", "kms:ViaService"):
+            self.assertNotIn(gone, text)
+
+    def test_the_roadmap_has_no_managed_grafana_line(self):
+        roadmap = read(README).split("\n## Roadmap\n", 1)[1].split("\n## ", 1)[0]
+        self.assertNotIn("Managed", roadmap)
+        self.assertEqual(len(re.findall(r"^- \[[ x]\] ", roadmap, re.M)), 2)
+
+
+class PcsSettingsProgramTest(unittest.TestCase):
+    """The jq program of the README's settings command, on fixed settings.
+    It needs jq. Without jq it is skipped, unless
+    MONITORING_TESTS_REQUIRE_JQ=1 makes it fail."""
+
+    @classmethod
+    def setUpClass(cls):
+        if shutil.which("jq") is None:
+            if os.environ.get("MONITORING_TESTS_REQUIRE_JQ") == "1":
+                raise AssertionError("jq is not on PATH, and MONITORING_TESTS_REQUIRE_JQ=1 requires these tests")
+            raise unittest.SkipTest("needs jq, which is not on PATH")
+
+    def run_program(self, settings):
+        block = [block for block in fenced_blocks(read(README)) if "aws pcs update-cluster" in block][0]
+        program = re.search(r"jq -c '(.*?)'\)\"", block, re.S).group(1)
+        result = subprocess.run(["jq", "-c", program], input=json.dumps(settings), stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, universal_newlines=True)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        return [(item["parameterName"], item["parameterValue"]) for item in json.loads(result.stdout)]
+
+    def test_it_adds_the_two_settings_and_keeps_the_others(self):
+        metrics = ("MetricsType", "metrics/openmetrics")
+        for settings, expected in (
+                # A cluster without custom settings: null, or an empty list.
+                (None, [metrics, ("CommunicationParameters", "enable_http")]),
+                ([], [metrics, ("CommunicationParameters", "enable_http")]),
+                ([("MinJobAge", "600")],
+                 [("MinJobAge", "600"), metrics, ("CommunicationParameters", "enable_http")]),
+                # enable_http joins what CommunicationParameters holds.
+                ([("CommunicationParameters", "block_null_hash"), ("MinJobAge", "600"), ("MetricsType", "other")],
+                 [("MinJobAge", "600"), metrics, ("CommunicationParameters", "block_null_hash,enable_http")]),
+                # A second run changes nothing: each setting once.
+                ([("MinJobAge", "600"), metrics, ("CommunicationParameters", "block_null_hash,enable_http")],
+                 [("MinJobAge", "600"), metrics, ("CommunicationParameters", "block_null_hash,enable_http")])):
+            given = None if settings is None else [{"parameterName": name, "parameterValue": value}
+                                                   for name, value in settings]
+            with self.subTest(settings=settings):
+                self.assertEqual(self.run_program(given), expected)
 
 
 class ReleaseNotesTest(unittest.TestCase):

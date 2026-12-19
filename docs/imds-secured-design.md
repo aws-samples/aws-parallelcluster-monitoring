@@ -77,10 +77,11 @@ where its AWS SDK finds `sh` to run the `credential_process` command.
 That environment also holds the Grafana admin password and, with Cognito,
 the OAuth client secret, which the Grafana container can read anyway.
 
-The timer also still writes `/run/prometheus-ec2-creds/credentials`, the
-same key in the format of the shared credentials file, with the same
-owner, group and mode. Earlier releases gave that file to the containers.
-Nothing in the stack reads it any more.
+Up to v3.4.4 the timer also wrote `/run/prometheus-ec2-creds/credentials`,
+a second copy of the key in the format of the shared credentials file.
+Releases up to v3.4.1 gave that file to the containers, and nothing read it
+after that. The timer no longer writes it, and every run deletes one that
+an earlier release left.
 
 ### Why `credential_process` instead of restarts
 
@@ -126,10 +127,10 @@ access while the key was still valid. With IMDS's own, they keep working
 as long as the last key that the timer wrote is valid, 5 hours or more, as
 with the static file before.
 
-`refresh-ec2-credentials.sh` writes the two files only when IMDS answers
+`refresh-ec2-credentials.sh` writes `process.json` only when IMDS answers
 with `Code` `Success` and non-empty `AccessKeyId`, `SecretAccessKey`,
 `Token` and `Expiration`. Otherwise it exits with an error and keeps the
-files of its last good run.
+file of its last good run.
 
 ## Alternatives we considered and rejected
 
@@ -167,10 +168,10 @@ and prometheus both publish non-root as the recommended default.
 1. **No persistent-disk exposure**: `/run/` is tmpfs. Credentials never
    touch the EBS root volume and disappear on reboot. The config file on
    persistent disk holds no secret.
-2. **ACL-restricted**: `0750` directory, `0640` files (`process.json` and
-   `credentials`), owner `root`, group `monitoring-creds`. Only root and
-   the containers that get the group through `group_add` can read the
-   files: prometheus (UID 65534), cloudwatch-exporter (UID 65534 since
+2. **ACL-restricted**: `0750` directory, `0640` file (`process.json`, the
+   only copy of the key), owner `root`, group `monitoring-creds`. Only root
+   and the containers that get the group through `group_add` can read the
+   file: prometheus (UID 65534), cloudwatch-exporter (UID 65534 since
    v0.18) and grafana (UID 472). Cluster users get "Permission denied".
 3. **Short-lived**: IAM role credentials from IMDSv2 expire about 6.5 hours
    after IMDS issues them, and IMDS issues a new key about once an hour.
@@ -178,18 +179,27 @@ and prometheus both publish non-root as the recommended default.
    until its `Expiration`, then reads `process.json` again.
 4. **Atomic updates**: `tmp + rename` means a container never sees a
    half-written file even mid-refresh.
-5. **Same access as IMDS**: the files hold the instance role's
+5. **Same access as IMDS**: the file holds the instance role's
    credentials. On ParallelCluster those include everything
    ParallelCluster attaches to the head node's role plus the cluster's
    `AdditionalIamPolicies`, not only the monitoring policy. Reading the
-   files is therefore equivalent to IMDS access, which `Imds.Secured`
-   limits to root, so the files are restricted the same way (property 2).
+   file is therefore equivalent to IMDS access, which `Imds.Secured`
+   limits to root, ParallelCluster's administrative user and the cluster's
+   default user. The file is restricted further: to root and the three
+   containers (property 2).
    On AWS PCS login nodes nothing limits the metadata service: it answers
    every local process, so every account there can get the same
-   credentials from it, and the files' restriction protects nothing (see
+   credentials from it, and the file's restriction protects nothing (see
    [IAM instance profile permissions](../README.md#3-iam-instance-profile-permissions)
    in the README).
-6. **No restarts**: a new key reaches the containers without a restart, so
+6. **What the role can do with the Grafana secrets**: whoever holds the
+   role can read the cluster's Grafana admin password and Cognito settings
+   from Parameter Store. With the policies of
+   [iam/README.md](../iam/README.md), the role creates the admin password
+   at the first install and can never replace or delete either parameter.
+   The README's [Security](../README.md#security) section lists who can
+   read them on each kind of node.
+7. **No restarts**: a new key reaches the containers without a restart, so
    their ports stay bound and no local user can take one over when the
    key changes.
 
