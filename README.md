@@ -1053,7 +1053,7 @@ dashboard has seven logs panels.
 Each query scans the cluster's whole log group over the dashboard's time
 range, also for a panel that shows only some of the log streams. CloudWatch
 Logs bills a query by the GB of log data that it scans. So the dashboard opens
-on the last hour and doesn't refresh on its own. Up to v3.4.4 it opened on
+on the last hour and doesn't refresh on its own. Up to v3.4.5 it opened on
 the last 12 hours and refreshed every 30 seconds while its tab was visible.
 A longer time range, or an automatic refresh that you set in Grafana, scans
 more.
@@ -1097,11 +1097,11 @@ requests in 30 days for each monitoring node. A Persistent 2 file system of
 2.4 TiB is such a file system: its three storage targets are one metadata
 target and two object storage targets.
 
-Up to v3.4.4 the exporter sent no request for file servers and storage
+Up to v3.4.5 the exporter sent no request for file servers and storage
 targets, and the Storage dashboard's four utilization panels had no data. It
 sent 18 `ListMetrics` requests every minute, and asked for one more EFS
 metric and three more EFS storage classes. So the exporter now sends fewer
-requests than v3.4.4 where the Region's FSx for Lustre file systems are
+requests than v3.4.5 where the Region's FSx for Lustre file systems are
 small, and more where they are large: more once these file systems have more
 than about 16 file servers and storage targets together, plus up to 4 for
 each EFS file system.

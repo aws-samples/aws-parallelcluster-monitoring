@@ -24,10 +24,10 @@ small, and more where they are large: see the Upgrade notes. Upgrade every
 ParallelCluster head node and AWS PCS login node. GPU compute nodes count
 XID errors once they run this release: replace them, or upgrade them too.
 The upgrade restarts Docker on a GPU compute node, so drain the node first.
-Other compute nodes need nothing. The release before this one, the security
-follow-up of v3.4.4, has the dashboards, the Slurm rules and the exporter's
-configuration of v3.4.4: what these notes say of v3.4.4 holds for that
-release too, unless they say otherwise.
+Other compute nodes need nothing. The release before this one, v3.4.5, the
+security follow-up of v3.4.4, has the dashboards, the Slurm rules and the
+exporter's configuration of v3.4.4: what these notes say of v3.4.4 holds
+for that release too, unless they say otherwise.
 
 ### Fixed
 
@@ -109,7 +109,7 @@ release too, unless they say otherwise.
       or for 8 to 9 of every 20.
     - A stat without data read 0, and a stat with several file systems
       didn't say which value belonged to which.
-  - **Affected releases.** v2.6 to v3.4.4, on ParallelCluster and AWS PCS,
+  - **Affected releases.** v2.6 to v3.4.5, on ParallelCluster and AWS PCS,
     wherever the Region has an FSx for Lustre or EFS file system.
   - **The fix.**
     - The throughput and IOPS panels show CloudWatch's sum of a minute
@@ -139,7 +139,7 @@ release too, unless they say otherwise.
   node.** CPUs Allocated, CPUs Idle, CPU Allocation and Idle CPU-hours (last
   24h) summed the CPU counts of the partitions. With a node in two
   partitions, CPUs Allocated read 4 for 2 allocated CPUs.
-  - **Affected releases.** v2.12 to v3.4.4, on clusters where a node
+  - **Affected releases.** v2.12 to v3.4.5, on clusters where a node
     belongs to several partitions: on AWS PCS, a compute node group in
     several queues. Both platforms, with native Slurm metrics and with the
     Slurm exporter.
@@ -161,8 +161,8 @@ release too, unless they say otherwise.
   and 0 jobs, as for a cluster without nodes, and no panel said whether the
   Slurm data was current. The two pending-reason panels of Slurm Detail
   then named the Slurm snapshot as the cause, whatever the source was.
-  - **Affected releases.** v2.1 to v3.4.4 for Cluster Summary, v2.3 to
-    v3.4.4 for Slurm Detail, on both platforms.
+  - **Affected releases.** v2.1 to v3.4.5 for Cluster Summary, v2.3 to
+    v3.4.5 for Slurm Detail, on both platforms.
   - **The fix.** A Slurm stat without a result reads "No data". It fills
     an empty result with 0 only while the source of its own figure
     answered: the five node figures of Cluster Summary while Total Nodes
@@ -189,7 +189,7 @@ release too, unless they say otherwise.
   had three rows, two of them with a job and no gauges. When the Slurm
   snapshot stopped or its `squeue` failed, the table kept the jobs of the
   last good run. Two columns had no heading.
-  - **Affected releases.** v2.12 to v3.4.4, on both platforms.
+  - **Affected releases.** v2.12 to v3.4.5, on both platforms.
   - **The fix.** The table has one row for each node. The columns Job ID,
     User and Job Name are replaced by Jobs and Users, the number of jobs on
     the node and of their users. A new table below, **Jobs on compute
@@ -207,7 +207,7 @@ release too, unless they say otherwise.
   Limit of Account Quota Utilization, read series that no source exports:
   not the Slurm exporter, not Slurm's native metrics and not the Slurm
   snapshot.
-  - **Affected releases.** v2.3 to v3.4.4, on every cluster.
+  - **Affected releases.** v2.3 to v3.4.5, on every cluster.
   - **The fix.** The panel, its row and the three columns are removed. The
     table and its row are now **Account Usage**, and its description says
     that Slurm's account limits are not shown. The README no longer lists
@@ -220,8 +220,8 @@ release too, unless they say otherwise.
   Suspended, read only the names of Slurm's native metrics. With 2 running
   jobs, Slurm Detail read 0 in Total Running Now and 2 in another panel of
   the same page.
-  - **Affected releases.** v2.1 to v3.4.4 for Cluster Summary and v2.3 to
-    v3.4.4 for Slurm Detail, on ParallelCluster head nodes that run the
+  - **Affected releases.** v2.1 to v3.4.5 for Cluster Summary and v2.3 to
+    v3.4.5 for Slurm Detail, on ParallelCluster head nodes that run the
     Slurm exporter: ParallelCluster 3.14, and later versions without
     `MetricsType`, which is what the quickstart creates.
   - **The fix.** With the Slurm exporter, these panels read its count of
@@ -236,8 +236,8 @@ release too, unless they say otherwise.
   three didn't add up to Total Nodes: with one node in a maintenance
   reservation they added up to 5 of 6 nodes. The Partitions table of Slurm
   Detail counted reserved, maintenance and failing nodes as busy.
-  - **Affected releases.** v2.1 to v3.4.4 for Cluster Summary, v2.3 to
-    v3.4.4 for Slurm Detail, on both platforms.
+  - **Affected releases.** v2.1 to v3.4.5 for Cluster Summary, v2.3 to
+    v3.4.5 for Slurm Detail, on both platforms.
   - **The fix.** Both dashboards put every `sinfo` state in one of five
     figures, which add up to Total Nodes: Nodes Allocated (Nodes Busy in
     Partitions) with `alloc`, `mix`, `comp` and `boot`; Nodes Idle with
@@ -254,7 +254,7 @@ release too, unless they say otherwise.
   Slurm resets at midnight UTC by default. Backfill Cycles per Minute took
   the rate of a series whose name is not a counter's, so Grafana showed an
   info badge on the panel.
-  - **Affected releases.** v2.3 to v3.4.4 for the title, v2.12 to v3.4.4
+  - **Affected releases.** v2.3 to v3.4.5 for the title, v2.12 to v3.4.5
     for the badge.
   - **The fix.** The stat is "Backfill cycles (since sdiag's reset)", and
     its description says when the counter restarts. Backfill Cycles per
@@ -270,7 +270,7 @@ release too, unless they say otherwise.
   one error. The graph showed changes of that code, so not a GPU's first
   error. "Recent XID events" listed each GPU with the time of viewing, so
   every viewing looked like a new event.
-  - **Affected releases.** v2.4 to v3.4.4, for GPU nodes on both
+  - **Affected releases.** v2.4 to v3.4.5, for GPU nodes on both
     platforms.
   - **The fix.** dcgm-exporter now also serves
     `DCGM_EXP_XID_ERRORS_COUNT`, the number of XID errors in its window of
@@ -291,7 +291,7 @@ release too, unless they say otherwise.
   cluster's.** Cluster Summary's Total GPUs and Avg GPU Util, GPU Node
   List, GPU Health and the node selector of GPU Node Details read the GPU
   series of every scraped node.
-  - **Affected releases.** v2.10 to v3.4.4, on clusters with RES discovery
+  - **Affected releases.** v2.10 to v3.4.5, on clusters with RES discovery
     on and desktops with GPUs.
   - **The fix.** Cluster Summary's two figures and GPU Node List show the
     GPUs of the cluster's compute nodes. GPU Health and GPU Node Details
@@ -307,8 +307,8 @@ release too, unless they say otherwise.
   the old one, 26 of its 36 panels read "No data" for a healthy node, for
   at least 2 hours and with any time range, and the page had no control to
   change it. RES Node Details chose its instance the same way.
-  - **Affected releases.** v2.4.4 to v3.4.4 for GPU Node Details, v2.10 to
-    v3.4.4 for RES Node Details. v3.0 fixed this in Compute Node Details
+  - **Affected releases.** v2.4.4 to v3.4.5 for GPU Node Details, v2.10 to
+    v3.4.5 for RES Node Details. v3.0 fixed this in Compute Node Details
     only.
   - **The fix.** Both dashboards open on the instance that reported last.
     A click on a row of GPU Node List or RES Node List opens that row's
@@ -321,7 +321,7 @@ release too, unless they say otherwise.
   Grafana ignores. Total RAM read `99089948672`, in red. Graphs had axes
   without units. GPU Node Details read 1 for Hostname and for Kernel. Used
   swap read NaN on a node without swap.
-  - **Affected releases.** v1.0-rc1 to v3.4.4: the panels have had these
+  - **Affected releases.** v1.0-rc1 to v3.4.5: the panels have had these
     options since then. RES Node Details exists since v2.10.
   - **The fix.** The four dashboards are rebuilt: see Changed. Every panel
     has a unit, and a check in CI now fails on a panel without one.
@@ -334,8 +334,8 @@ release too, unless they say otherwise.
   empty at the default time range. The CPU, disk and network graphs of the
   node detail dashboards showed the rate between the last two samples of
   each point, and so missed peaks.
-  - **Affected releases.** v2.7 to v3.4.4 for the EFA panels, v1.0-rc1 to
-    v3.4.4 for the others.
+  - **Affected releases.** v2.7 to v3.4.5 for the EFA panels, v1.0-rc1 to
+    v3.4.5 for the others.
   - **The fix.** EFA rates and NVLink error rates are taken over 5
     minutes, so an EFA graph is steady and follows a change within 5
     minutes. The CPU, disk and network graphs take the rate over Grafana's

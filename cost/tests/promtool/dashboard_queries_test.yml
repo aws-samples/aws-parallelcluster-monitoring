@@ -786,7 +786,7 @@ tests:
           - labels: '{}'
             value: 1
       # At 7m slurmctld's counts are missing and its jobs endpoint doesn't answer. No count
-      # reads 0, although another source still supplies data: up to v3.4.4, and with a
+      # reads 0, although another source still supplies data: up to v3.4.5, and with a
       # fill that read cluster:slurm_source:up, Jobs Running read 0 here with 3 jobs
       # running. The query reads the exporter's per-user counts only, not those that the
       # rules record from the native series.

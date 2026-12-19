@@ -366,7 +366,7 @@ otherwise. The `idle~` CPUs are the CPUs of the `idle~` nodes.
 - CPUs Allocated, CPUs Idle, CPU Allocation and Idle CPU-hours (last 24h)
   count each node once too. They read `slurm_snapshot_cpus`, the cluster's
   CPUs with each node counted once, and with the Slurm exporter the
-  exporter's own totals. Up to v3.4.4 they summed the per-partition CPU
+  exporter's own totals. Up to v3.4.5 they summed the per-partition CPU
   series, so a node in several partitions counted once in each. Only the
   fallback on Slurm's per-partition counts still does (see below).
 - CPUs Idle and Idle CPU-hours (last 24h) leave out the CPUs of powered-down
@@ -388,7 +388,7 @@ path:
 | Nodes Down/Drain | `down`, `drain`, `drng`, `fail`, `failg`, `inval`, `unk`, so `down~` and `drain~` too |
 | Reserved/other | every other state, such as `resv`, `maint` and `block` |
 
-Up to v3.4.4, powered-down nodes counted as idle, and reserved, maintenance
+Up to v3.4.5, powered-down nodes counted as idle, and reserved, maintenance
 and failing nodes counted in Total Nodes only or as busy.
 
 While the snapshot is unavailable, the rules fall back to v3.2's rules on
@@ -429,7 +429,7 @@ included. The dashboards read `cluster:slurm_cpus:sum` and
 ### When a stat reads 0, and when "No data"
 
 A Slurm stat of Cluster Summary or Slurm Detail reads "No data" when its
-query has no result. Up to v3.4.4 it read 0 then, so a Slurm source that was
+query has no result. Up to v3.4.5 it read 0 then, so a Slurm source that was
 down looked like an empty cluster. A count can have no series when nothing
 is counted, such as the Slurm exporter's jobs in a state that no job has, or
 the nodes in a state that no node has. So the queries of these stats fill an
@@ -447,7 +447,7 @@ Total Nodes, CPUs Allocated and CPUs Idle have no fill.
 `cluster:slurm_source:up` is no part of these queries: it says that some
 source supplies data, not which one, and it is a rule, which Prometheus
 evaluates every 30 s. So a stat can read "No data" while Slurm data reads
-Current, and Slurm data switches after the stats, not with them:
+Current, and Slurm data does not always switch with the stats:
 
 - **slurmctld stops, on AWS PCS or on ParallelCluster with native metrics.**
   Each of its endpoints fails at Prometheus's next scrape of it, which comes
@@ -456,12 +456,13 @@ Current, and Slurm data switches after the stats, not with them:
   the node and CPU stats at their last figures, and Slurm data at Current,
   until it is 150 s old or its next run ends without node data: for up to
   about 3 minutes after the stop. Then every Slurm stat reads "No data".
-  Slurm data follows, and reads Missing, at the next evaluation of the
-  rules after the last endpoint failed its scrape. That can be up to about
-  a minute later, because one endpoint is scraped every 2 minutes. After
-  the start, each stat shows its figure again once its own source answers,
-  and Slurm data reads Current at the next evaluation of the rules, up to
-  30 s after the first stat is back.
+  Slurm data reads Missing at the same evaluation of the rules, unless one
+  of slurmctld's endpoints still answered its last scrape: then it follows
+  at the next evaluation after that endpoint failed, up to about a minute
+  later, because one endpoint is scraped every 2 minutes. After the start,
+  each stat shows its figure again once its own source answers, and Slurm
+  data reads Current at the next evaluation of the rules, up to 30 s after
+  the first stat is back.
 - **The Slurm exporter stops, or can't reach slurmctld.** The node, job and
   scheduler stats read "No data" from Prometheus's next scrape of the
   exporter. CPUs Allocated, CPUs Idle and Slurm data follow at the next
@@ -622,7 +623,7 @@ The exporter has no count of completed or failed jobs. The other job panels
 show data on both paths: Cluster Summary **Jobs Running**, **Jobs Pending**
 and **Jobs Over Time**, and Slurm Detail **Total Pending Now**, **Total
 Running Now** and **Suspended**. With the Slurm exporter they read its count
-of jobs per user and state, `slurm_user_state_total`. Up to v3.4.4 they read
+of jobs per user and state, `slurm_user_state_total`. Up to v3.4.5 they read
 0 there.
 
 Native metrics have no data for these, and the Slurm snapshot fills them
@@ -649,7 +650,7 @@ come from the Slurm snapshot's `slurm_jobs.prom`, on both paths.
 
 **Account Usage** shows what each account uses now: the CPUs and the memory
 of its running jobs, and the number of its running and pending jobs. It
-doesn't show Slurm's account limits. Up to v3.4.4 the table was Account
+doesn't show Slurm's account limits. Up to v3.4.5 the table was Account
 Quota Utilization, with three limit columns that no source ever filled.
 
 Other differences:
