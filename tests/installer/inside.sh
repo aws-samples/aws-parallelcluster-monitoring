@@ -245,6 +245,21 @@
 #                        scenario runs the same check, on containers that
 #                        stay up: two reads of each, 10 s apart on a head
 #                        or login node and 3 s on a compute node.
+#   imds-root-only       pcs-login, pcsla-login, pc-head, pcs-compute.
+#                        Pre-baked runtime. post-install.sh
+#                        --imds-root-only. On the AWS PCS login roles the
+#                        installer puts custom-metrics/imds-root-only.sh in
+#                        /usr/local/bin as monitoring-imds-root-only.sh
+#                        (root, 0755) and its unit in /etc/systemd/system
+#                        (root, 0644), runs the script, which adds the rule
+#                        for IMDS with iptables and with ip6tables (stubs
+#                        that keep the chain), enables the unit and logs
+#                        one line, before it starts the stack. A second run
+#                        with the option adds no rule. A run without it
+#                        leaves the unit enabled and calls neither command.
+#                        The unit's stop command deletes both rules. On
+#                        pc-head and pcs-compute the option changes
+#                        nothing: one WARN line, no file, no call.
 #
 # --offline and the AMI bake marker. bake, offline-boot and baked-default
 # run the AMI build component
@@ -471,6 +486,10 @@ case "${SCENARIO}" in
     stay-up)
         [[ "${ROLE}" == pc-head || "${ROLE}" == pcs-login || "${ROLE}" == pc-compute ]] \
             || setup_error "stay-up needs pc-head, pcs-login or pc-compute"
+        fake_runtime=1 ;;
+    imds-root-only)
+        [[ "${ROLE}" == pcs-login || "${ROLE}" == pcsla-login || "${ROLE}" == pc-head || "${ROLE}" == pcs-compute ]] \
+            || setup_error "imds-root-only needs pcs-login, pcsla-login, pc-head or pcs-compute"
         fake_runtime=1 ;;
     bake|offline-boot|baked-default)
         [[ "${ROLE}" == pc-compute || "${ROLE}" == pc-gpu ]] || setup_error "${SCENARIO} needs pc-compute or pc-gpu"
@@ -1059,7 +1078,7 @@ scenario_fail_early() {
 }
 
 # The options that the unknown-option message lists.
-OPTIONS_LIST="Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline"
+OPTIONS_LIST="Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only"
 fetched_localtest() { has_line "curl GET https://github.com/${SLUG}/archive/refs/tags/localtest.tar.gz rc=0" "${S}/curl-calls"; }
 # role_refused <label> <value>: --role with a bad value exits 2 before any
 # download, with its message and the usage line.
@@ -1104,7 +1123,7 @@ scenario_opts() {
     local err
     : > "${S}/curl-calls"
     : > "${S}/logger-calls"
-    for opt in --bogus --compute-failure=maybe --compute-failure --prometheus-retention-size= --prometheus-retention-size --offline=yes; do
+    for opt in --bogus --compute-failure=maybe --compute-failure --prometheus-retention-size= --prometheus-retention-size --offline=yes --imds-root-only=yes; do
         post_install unknown localtest "${opt}"
         err=/w/unknown.err
         check_eq "[opts] '${opt}': rc" "${rc}" 2
@@ -2272,6 +2291,108 @@ scenario_stay_up() {
             "$(grep -c -x -F 'docker inspect -f {{.State.Status}}/{{.RestartCount}} node-exporter' "${S}/docker-calls" || true)" 2
     fi
 }
+# ---------------------------------------------------------------------------
+# --imds-root-only: only root reaches the instance metadata service
+# ---------------------------------------------------------------------------
+IMDS_SCRIPT=/usr/local/bin/monitoring-imds-root-only.sh
+IMDS_UNIT=aws-parallelcluster-monitoring-imds.service
+# The rule, as the script gives it to iptables and ip6tables after the chain.
+IMDS_RULE4='-p tcp -d 169.254.169.254 -m owner ! --uid-owner 0 -j REJECT'
+IMDS_RULE6='-p tcp -d fd00:ec2::254 -m owner ! --uid-owner 0 -j REJECT'
+IMDS_ON_LINE="[monitoring-install] Only root can reach the instance metadata service on this login node (--imds-root-only). To turn that off: sudo systemctl disable --now ${IMDS_UNIT}"
+# calls_of <iptables|ip6tables>: the calls that the stub recorded, on one line.
+calls_of() { tr '\n' ';' < "${S}/$1-calls" 2>/dev/null || true; }
+# imds_rules <label> <iptables rules> <ip6tables rules>: the OUTPUT chains
+# that the stubs keep, each on one line.
+imds_rules() {
+    check_eq "[imds] $1: OUTPUT chain of iptables" "$(tr '\n' ';' < "${S}/iptables-rules" 2>/dev/null || true)" "$2"
+    check_eq "[imds] $1: OUTPUT chain of ip6tables" "$(tr '\n' ';' < "${S}/ip6tables-rules" 2>/dev/null || true)" "$3"
+}
+scenario_imds_root_only() {
+    local warn_line imds_line stack_line
+    if [[ "${platform}" != pcs || "${node_type}" != login ]]; then
+        # Any other node: the option changes nothing, and says so.
+        warn_line="[monitoring-install][WARN] --imds-root-only applies to AWS PCS login nodes only: it changes nothing on this node (platform ${platform}, node type ${node_type})"
+        post_install other localtest --imds-root-only
+        check_rc "[imds] other: post-install" "${rc}" /w/other.out /w/other.err
+        check "[imds] other: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+        check "[imds] other: install log has '${warn_line}'" has_line "${warn_line}" "${LOG}"
+        check_eq "[imds] other: WARN lines in the install log" "$(grep -c -E '^\[monitoring-install\]\[WARN\] ' "${LOG}" || true)" 1
+        check "[imds] other: no iptables and no ip6tables call" test ! -e "${S}/iptables-calls" -a ! -e "${S}/ip6tables-calls"
+        check "[imds] other: no ${IMDS_SCRIPT}" test ! -e "${IMDS_SCRIPT}"
+        check "[imds] other: no /etc/systemd/system/${IMDS_UNIT}" test ! -e "/etc/systemd/system/${IMDS_UNIT}"
+        check_not "[imds] other: systemctl-calls doesn't name ${IMDS_UNIT}" has_text "${IMDS_UNIT}" "${S}/systemctl-calls"
+        role_checks
+        return 0
+    fi
+
+    # An AWS PCS login node.
+    post_install on localtest --imds-root-only
+    check_rc "[imds] on: post-install" "${rc}" /w/on.out /w/on.err
+    check "[imds] on: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check_eq "[imds] on: ${IMDS_SCRIPT}: owner, group and mode" "$(stat -c '%u:%g %a' "${IMDS_SCRIPT}" 2>/dev/null)" "0:0 755"
+    check "[imds] on: ${IMDS_SCRIPT} is custom-metrics/imds-root-only.sh" \
+        same_content "${TREE}/custom-metrics/imds-root-only.sh" "${IMDS_SCRIPT}"
+    check_eq "[imds] on: /etc/systemd/system/${IMDS_UNIT}: owner, group and mode" \
+        "$(stat -c '%u:%g %a' "/etc/systemd/system/${IMDS_UNIT}" 2>/dev/null)" "0:0 644"
+    check "[imds] on: /etc/systemd/system/${IMDS_UNIT} is the tree's unit" \
+        same_content "${TREE}/systemd/${IMDS_UNIT}" "/etc/systemd/system/${IMDS_UNIT}"
+    check "[imds] on: systemctl-calls has 'enable --now ${IMDS_UNIT}'" \
+        has_line "systemctl enable --now ${IMDS_UNIT}" "${S}/systemctl-calls"
+    check "[imds] on: the unit is enabled" has_line "${IMDS_UNIT%.service}" "${S}/enabled-units"
+    check "[imds] on: the unit is active" has_line "${IMDS_UNIT%.service}" "${S}/active-units"
+    # The script asks whether the rule is there, then puts it first.
+    check_eq "[imds] on: iptables calls" "$(calls_of iptables)" \
+        "iptables -w -C OUTPUT ${IMDS_RULE4};iptables -w -I OUTPUT ${IMDS_RULE4};"
+    check_eq "[imds] on: ip6tables calls" "$(calls_of ip6tables)" \
+        "ip6tables -w -C OUTPUT ${IMDS_RULE6};ip6tables -w -I OUTPUT ${IMDS_RULE6};"
+    imds_rules on "${IMDS_RULE4};" "${IMDS_RULE6};"
+    check "[imds] on: install log has '${IMDS_ON_LINE}'" has_line "${IMDS_ON_LINE}" "${LOG}"
+    check_eq "[imds] on: lines of the installer about the option" "$(grep -c -E '^\[monitoring-install\].*imds-root-only' "${LOG}" || true)" 1
+    imds_line="$(first_line "${IMDS_ON_LINE}" "${LOG}")"
+    stack_line="$(first_line '[monitoring-install] nginx is serving https://127.0.0.1/' "${LOG}")"
+    check "[imds] on: the rule is in place before the stack starts" \
+        test -n "${imds_line}" -a -n "${stack_line}" -a "${imds_line:-0}" -lt "${stack_line:-0}"
+    check_not "[imds] on: install log has no WARN line" grep -q -E '^\[monitoring-install\]\[WARN\] ' "${LOG}"
+    role_checks
+
+    # A second run with the option: the rule is there, and none is added.
+    rm -f "${S}/iptables-calls" "${S}/ip6tables-calls"
+    post_install again localtest --imds-root-only
+    check_rc "[imds] again: post-install" "${rc}" /w/again.out /w/again.err
+    check_eq "[imds] again: iptables calls" "$(calls_of iptables)" "iptables -w -C OUTPUT ${IMDS_RULE4};"
+    check_eq "[imds] again: ip6tables calls" "$(calls_of ip6tables)" "ip6tables -w -C OUTPUT ${IMDS_RULE6};"
+    imds_rules again "${IMDS_RULE4};" "${IMDS_RULE6};"
+    check "[imds] again: install log has '${IMDS_ON_LINE}'" has_line "${IMDS_ON_LINE}" "${LOG}"
+
+    # A run without the option, as the upgrade of the release notes: the
+    # option stays on, through its unit, and the installer touches nothing.
+    rm -f "${S}/iptables-calls" "${S}/ip6tables-calls"
+    : > "${S}/systemctl-calls"
+    post_install without localtest
+    check_rc "[imds] without: post-install" "${rc}" /w/without.out /w/without.err
+    check "[imds] without: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check "[imds] without: no iptables and no ip6tables call" test ! -e "${S}/iptables-calls" -a ! -e "${S}/ip6tables-calls"
+    check "[imds] without: the unit is still enabled" has_line "${IMDS_UNIT%.service}" "${S}/enabled-units"
+    check_not "[imds] without: systemctl-calls doesn't name ${IMDS_UNIT}" has_text "${IMDS_UNIT}" "${S}/systemctl-calls"
+    check "[imds] without: ${IMDS_SCRIPT} and the unit file are still there" \
+        test -x "${IMDS_SCRIPT}" -a -r "/etc/systemd/system/${IMDS_UNIT}"
+    imds_rules without "${IMDS_RULE4};" "${IMDS_RULE6};"
+    check_not "[imds] without: no line of the installer names the option" grep -q -E '^\[monitoring-install\].*imds-root-only' "${LOG}"
+
+    # Turning it off, as the unit's stop command does.
+    rm -f "${S}/iptables-calls" "${S}/ip6tables-calls"
+    systemctl disable --now "${IMDS_UNIT}"
+    "${IMDS_SCRIPT}" remove > /w/remove.out 2>&1
+    rc=$?
+    check_rc "[imds] off: ${IMDS_SCRIPT} remove" "${rc}" /w/remove.out
+    check_eq "[imds] off: iptables calls" "$(calls_of iptables)" \
+        "iptables -w -C OUTPUT ${IMDS_RULE4};iptables -w -D OUTPUT ${IMDS_RULE4};iptables -w -C OUTPUT ${IMDS_RULE4};"
+    check_eq "[imds] off: ip6tables calls" "$(calls_of ip6tables)" \
+        "ip6tables -w -C OUTPUT ${IMDS_RULE6};ip6tables -w -D OUTPUT ${IMDS_RULE6};ip6tables -w -C OUTPUT ${IMDS_RULE6};"
+    imds_rules off "" ""
+    check_not "[imds] off: the unit is no longer enabled" has_line "${IMDS_UNIT%.service}" "${S}/enabled-units"
+}
 # A node whose AMI has the container runtime: a first boot and a re-run,
 # both through the fast path, with no package-manager call.
 # What the installer installs in /usr/local/bin on a head or login node,
@@ -2338,6 +2459,7 @@ case "${SCENARIO}" in
     pcs-address)            scenario_pcs_address ;;
     role-tag)               scenario_role_tag ;;
     stay-up)                scenario_stay_up ;;
+    imds-root-only)         scenario_imds_root_only ;;
     bake)                   scenario_bake ;;
     offline-boot)           scenario_offline_boot ;;
     baked-default)          scenario_baked_default ;;
