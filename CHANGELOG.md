@@ -91,6 +91,686 @@ action.
 - **The docs' content:** external links, and the commands and version
   numbers that the docs give, apart from the Prometheus reload command.
 
+## vNEXT — 2026-12-19
+
+The security follow-up of v3.4.4, with the current versions of the
+components, and bug fixes. The Pushgateway, which nothing in the stack
+uses, is off unless you turn it on. Prometheus refuses a scrape of a
+compute node or an Amazon RES desktop that is larger than an exporter of
+the stack sends. The node's role can no longer replace the Grafana admin
+password or the Cognito settings, and AWS PCS login nodes get a rendered
+IAM policy of their own. The docs' install snippets name a release instead
+of the `main` branch and `latest`. Every container image is pinned by
+digest, the Docker Compose binary is checked against its checksum, and RHEL
+9 never installs Docker without signature checks. The install trace and
+the admin password stay out of every output and command line. Container
+logs are rotated, and an upgrade removes the images that it replaces.
+Prometheus is v3.17.0, Grafana 13.3.3, the Pushgateway v1.11.5 and
+dcgm-exporter 4.10.0.
+
+Upgrade every ParallelCluster head node and AWS PCS login node. If you push
+metrics of your own to the Pushgateway, add `--pushgateway=on` to the
+upgrade command. Then change the IAM policy of the head node's or the login
+node's role, as the Security entry on that policy says: the policy that the
+role has keeps working, and keeps the rights that this release takes away.
+Compute nodes need nothing.
+
+### Security
+
+- **Upgrade.** Run this release's installer on each ParallelCluster head
+  node and AWS PCS login node:
+
+  ```bash
+  tmp="$(mktemp)" &&
+      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+      sudo bash "${tmp}" vNEXT
+  ```
+
+  It stops and removes the Pushgateway, with what was pushed to it. To keep
+  the Pushgateway, pass the option:
+
+  ```bash
+  tmp="$(mktemp)" &&
+      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+      sudo bash "${tmp}" vNEXT --pushgateway=on
+  ```
+
+  Either way the upgrade recreates every container of the node once,
+  because every image now names its digest and every container gets log
+  rotation. The landing page and Grafana don't answer while nginx and
+  Grafana start, and Prometheus misses the scrapes of the time it takes to
+  start. The logs of the old containers go with them. The node keeps
+  Prometheus's and Grafana's data, nginx's TLS key and certificate, the size
+  cap on Prometheus data and Amazon RES discovery. From v3.4.3 or earlier,
+  the Upgrade notes of the releases in between apply too. `latest` resolves
+  to vNEXT once it is released.
+- **Verify**, after the upgrade, on the head or login node:
+
+  ```bash
+  sudo docker ps --no-trunc --format '{{.Names}} {{.Image}}' | sort
+  curl -s http://127.0.0.1:9090/api/v1/status/config | grep -o 'sample_limit: 50000' | wc -l
+  curl -s -o /dev/null -D - -H 'Origin: https://example.org' http://127.0.0.1:9090/api/v1/status/buildinfo | grep -ci '^access-control-allow-origin'
+  curl -sk -o /dev/null -w '%{http_code}\n' https://127.0.0.1/pushgateway/
+  sudo docker exec grafana env | grep -E '^GF_(ANALYTICS_|PLUGINS_PREINSTALL=|PLUGINS_DISABLE_PLUGINS=|SECURITY_COOKIE_SECURE=)' | sort
+  sudo stat -c '%u:%g %a %n' /opt/aws-parallelcluster-monitoring/nginx/ssl/nginx.key /run/grafana-secrets /run/grafana-secrets/admin-password
+  sudo ls /run/prometheus-ec2-creds
+  ```
+
+  1. The first command prints one line per container, each with an image
+     that names a version and a digest: `cloudwatch-exporter
+     prom/cloudwatch-exporter:v0.19.0@sha256:…`, `grafana
+     grafana/grafana:13.3.3@sha256:…`, `nginx
+     nginx:1.30.9-alpine@sha256:…`, `node-exporter
+     quay.io/prometheus/node-exporter:v1.13.1@sha256:…` and `prometheus
+     prom/prometheus:v3.17.0@sha256:…`. With the Pushgateway on, also
+     `pushgateway prom/pushgateway:v1.11.5@sha256:…`.
+  2. The second prints `1`, or `2` with Amazon RES discovery on: the jobs
+     that scrape compute nodes and RES desktops have the limit. v3.4.4
+     prints `0`.
+  3. The third prints `0`: Prometheus sends no CORS header. v3.4.4 prints
+     `1`.
+  4. The fourth prints `404` with the Pushgateway off, and `200` with it
+     on.
+  5. The fifth prints six lines: the three `GF_ANALYTICS_…` settings with
+     `false`, `GF_PLUGINS_DISABLE_PLUGINS` with four apps,
+     `GF_PLUGINS_PREINSTALL=grafana-metricsdrilldown-app@3.4.0` and
+     `GF_SECURITY_COOKIE_SECURE=true`. v3.4.4 prints nothing.
+  6. The sixth prints `0:0 600` for nginx's key, `0:472 750` for
+     `/run/grafana-secrets` and `0:472 640` for the password file.
+  7. The seventh prints `process.json` and nothing else.
+- **A scrape target could send any number of series.** v3.4.4 made
+  Prometheus drop the stack's own metric names from the targets that the
+  stack doesn't control. It set no limit on how much such a target sends:
+  a process that answers on a scraped port of a compute node or an Amazon
+  RES desktop could serve millions of series under per-node names, at every
+  scrape.
+  - **Who, and from where.** Any process on a compute node or a RES desktop
+    that listens on a scraped port while its exporter doesn't, a Slurm job
+    included: port 9400 on a node without a GPU, port 9400 of a GPU node in
+    the seconds after a reboot, and port 9100 where node_exporter isn't
+    running. v3.4.4's notes list the cases.
+  - **Impact.** Prometheus on the head or login node keeps in memory every
+    series that it is sent, and stores it up to the size cap. On
+    ParallelCluster that node also runs slurmctld. How far a head node can
+    be loaded this way was not measured. No credential, file or command was
+    within reach: it is about the node's memory and disk, and about what
+    the dashboards keep.
+  - **Affected releases.** Every release up to v3.4.4, on ParallelCluster
+    and AWS PCS.
+  - **The fix.** The jobs that scrape compute nodes and RES desktops,
+    `ec2_instances` and `res_instances`, have `sample_limit: 50000` and
+    `body_size_limit: 10MB`. Prometheus refuses a scrape that is over
+    either limit: it stores nothing of that scrape, and the target shows as
+    down, with the error `sample limit exceeded` or
+    `body size limit exceeded`. For port 9100 of a compute node,
+    `ComputeNodeNotMonitored` then fires after 15 minutes, and its
+    description names this cause. The limit is far above what the stack's
+    exporters send: node_exporter sent 4,911 samples on a node with 192
+    vCPUs, about 18 per vCPU plus 1,450, which makes about 18,000 on the
+    largest instance type, with 896 vCPUs. dcgm-exporter sends 37 per GPU.
+  - **The ParallelCluster head node has no limit.** Its node_exporter also
+    serves the Slurm snapshot, with one series per running job and node:
+    32,000 on a cluster of 500 nodes that each run 64 jobs. A limit there
+    would take the cost and Slurm panels away on a busy cluster. So the
+    head node moves to a scrape configuration of its own,
+    `ec2_instances_head_node`. Its series keep the label
+    `job="ec2_instances"`, so no dashboard, rule or alert changes.
+  - **What the limit doesn't do.** It bounds one scrape, not what Prometheus
+    holds over time: a target can still send up to 50,000 new series at
+    every scrape, every 5 seconds.
+  - **No manual fix.** The limits are in the Prometheus configuration
+    files, which every run of an older release's installer writes again.
+  - **Verify:** the second Verify command.
+- **The node's role could replace the Grafana admin password and the
+  Cognito settings.** The head node's policy,
+  `iam/monitoring-head-node-policy.json`, allowed `ssm:PutParameter` on
+  both Grafana parameters of the cluster, and the README listed the same
+  for an AWS PCS login node. The installer needs that right once, to create
+  the admin password at the first install. With it, whoever can use the
+  node's role could give the password a value of their own, or make
+  Grafana's Cognito sign-in use another app client.
+  - **Who, and from where.** On an AWS PCS login node, every local account:
+    the instance metadata service answers every process there. On a
+    ParallelCluster head node, the accounts that `Imds.Secured` admits to
+    the role (root, ParallelCluster's administrative user and the default
+    user) and the three containers that hold the role's credentials.
+  - **Impact.** Such an account could lock the administrators out of
+    Grafana, and with the Cognito settings decide where Grafana's sign-in
+    goes. It could already read both parameters, and so sign in as admin:
+    that stays, and the README's Security section lists who can read them
+    on each kind of node.
+  - **Three more leftovers of the same policy.**
+    - It allowed `kms:Decrypt` on every key of the account, for calls
+      through Parameter Store. The parameters are under the account's
+      default key, which asks for no KMS permission.
+    - Its log actions named `/aws/parallelcluster/<cluster-name>*`, which
+      also matches the log groups of every cluster whose name starts with
+      this cluster's name.
+    - On AWS PCS there was no policy file: the README listed the login
+      node's permissions, most of them without a resource, and each user
+      wrote a policy from the list. A login node's role that has
+      `AmazonSSMManagedInstanceCore` for Session Manager lets every local
+      account read every parameter of the account.
+  - **Affected.** Clusters whose head node has the policy of v2.0 to
+    v3.4.4, and AWS PCS clusters whose login node's role follows the README
+    of v2.1 to v3.4.4. The issue is in the cluster's IAM configuration, not
+    in the installed release, so an upgrade alone doesn't end it.
+  - **The fix.**
+    - The head node's policy has three statements for the parameters: it
+      reads the cluster's two, it may create the admin password, and a
+      Deny refuses every `ssm:PutParameter` that overwrites. Parameter
+      Store refuses a `PutParameter` on an existing parameter unless the
+      request overwrites, so the role creates the password once and can
+      never replace it, or the Cognito settings, and it can't delete
+      either. The KMS statement is gone. The log actions name the
+      cluster's own log group, `<cluster-name>-` and the 12 digits that
+      ParallelCluster adds.
+    - A new template, `iam/monitoring-login-node-policy.json`, is the
+      login node's policy on AWS PCS: the AWS PCS actions on the cluster
+      only, the same reads and the same three parameter statements, and
+      what the SSM agent needs, so that the role needs no
+      `AmazonSSMManagedInstanceCore`.
+    - `iam/render-policy.sh --platform pcs <cluster-id> <region>` renders
+      it. Without the option the script renders the head node's policy, as
+      before. See [iam/README.md](iam/README.md).
+  - **Existing clusters.** Do this without waiting for the upgrade: the
+    installer of every release since v2.0 creates the password without
+    overwriting, so the new policies work with the release that a node
+    runs.
+    1. On ParallelCluster, render the policy again, at the top of a
+       checkout of this release, and make it the default version of the
+       policy that the head node has:
+
+       ```bash
+       ./iam/render-policy.sh <cluster-name> <region> > policy.json
+       aws iam create-policy-version \
+           --policy-arn arn:aws:iam::<account-id>:policy/pcluster-monitoring-<cluster-name> \
+           --policy-document file://policy.json --set-as-default
+       ```
+
+       A managed policy keeps at most five versions. If this one has five,
+       delete an old one that is not the default first, with
+       `aws iam delete-policy-version`. If you host `post-install.sh` in
+       your own S3 bucket, give `render-policy.sh` the account ID and the
+       bucket too, as when you created the policy. A head node that still
+       has the five AWS-managed policies of the earlier quick start gets
+       the rendered policy in their place: create it as the README's
+       quickstart says, and change the cluster configuration.
+    2. On AWS PCS, create the login node's policy and attach it to the
+       login node's role. Use the cluster's ID (`pcs_...`), not its name:
+
+       ```bash
+       ./iam/render-policy.sh --platform pcs <cluster-id> <region> > login-policy.json
+       aws iam create-policy --policy-name pcs-monitoring-<cluster-name> \
+           --policy-document file://login-policy.json
+       aws iam attach-role-policy --role-name <login-node-role> \
+           --policy-arn arn:aws:iam::<account-id>:policy/pcs-monitoring-<cluster-name>
+       ```
+
+       Then take away what the role had before: the policy that holds the
+       README's old list, and `AmazonSSMManagedInstanceCore`:
+
+       ```bash
+       aws iam delete-role-policy --role-name <login-node-role> --policy-name <old-policy-name>
+       aws iam detach-role-policy --role-name <login-node-role> \
+           --policy-arn arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+       ```
+
+       The first command removes an inline policy. If the old list is a
+       managed policy, detach it with `aws iam detach-role-policy`
+       instead. The login node keeps running through the change, and
+       Session Manager keeps working: the rendered policy has what the
+       SSM agent needs.
+    3. Check the role with the IAM policy simulator, with
+       `parallelcluster/<cluster-name>` or `pcs/<cluster-id>` for
+       `<platform>/<cluster>`:
+
+       ```bash
+       aws iam simulate-principal-policy --policy-source-arn <node-role-arn> \
+           --action-names ssm:PutParameter \
+           --resource-arns \
+               arn:aws:ssm:<region>:<account-id>:parameter/<platform>/<cluster>/grafana/admin-password \
+               arn:aws:ssm:<region>:<account-id>:parameter/<platform>/<cluster>/grafana/cognito \
+           --context-entries ContextKeyName=ssm:Overwrite,ContextKeyValues=true,ContextKeyType=string \
+           --query 'EvaluationResults[].ResourceSpecificResults[].EvalResourceDecision' --output text
+       ```
+
+       It prints `explicitDeny` twice. With the earlier policy it prints
+       `allowed` twice.
+  - **With a customer managed key** on the Cognito parameter, the role
+    needs `kms:Decrypt` on that key, which the earlier policy allowed and
+    this one doesn't: add the statement that iam/README.md describes
+    before you change the policy.
+- **The Pushgateway ran on every head and login node, and nothing used
+  it.** Since v3.0 nothing in the stack pushes to it. It still took pushes
+  without authentication, under any labels. v3.4.4 made Prometheus drop
+  pushed series under the stack's own names. Per-node names (`node_*`,
+  `DCGM_*`) and other names still passed, so a push could add series to the
+  panels that read node and GPU metrics, under the labels of any node.
+  - **Who, and from where.** On the head or login node, any local account,
+    and any SSM port-forwarding client through `/pushgateway/`.
+  - **Affected releases.** Every release up to v3.4.4.
+  - **The fix.** The Pushgateway is off unless `--pushgateway=on` turns it
+    on. Off means no container, no `pushgateway` scrape job in Prometheus
+    and no `/pushgateway/` route in nginx. Port 9091 is then free, and a
+    local process that listens there gets neither a scrape nor a request
+    from nginx. An install with the Pushgateway off removes the container
+    of an earlier install, after Prometheus and nginx have their new
+    configuration.
+  - **If you push metrics of your own,** pass `--pushgateway=on` to the
+    upgrade command above, and to the head or login node's `Args`,
+    lifecycle action arguments or user data for the next cluster. To turn
+    it on or off later, on the head or login node:
+
+    ```bash
+    sudo PUSHGATEWAY=on bash /opt/aws-parallelcluster-monitoring/installer/install.sh
+    ```
+
+    The installer saves the choice in
+    `/etc/aws-parallelcluster-monitoring/pushgateway.env`, and later runs
+    keep it. With the Pushgateway on, what v3.4.4's notes say about it
+    holds: every local account can push, and Prometheus drops the pushed
+    series under the stack's own names. The upgrade recreates the
+    container in either case, and the Pushgateway keeps pushed metrics in
+    memory only, so push again after the upgrade.
+  - **Verify:** the first and the fourth Verify commands.
+- **The docs' install snippets ran the `main` branch's script and the
+  newest release as root, at every node boot.** Every snippet named
+  `…/main/post-install.sh` as the script and `latest` as its argument. So
+  what a node ran as root when it booted was what the `main` branch and the
+  latest release held at that moment. Whoever could push to `main`, move a
+  tag or edit a release changed it for every cluster created from the docs,
+  without a change on the cluster's side.
+  - **Affected.** Clusters created from the docs of v2.6.1 to v3.4.4. The
+    docs of v2.0 to v2.6 named a release tag.
+  - **The fix,** in two parts.
+    - On GitHub, since 2026-12-18: a tag whose name starts with `v` can't
+      be moved or deleted, a published release can't be changed, and
+      `main` only takes commits whose CI checks passed.
+    - In the docs: every snippet names this release, in the address of
+      `post-install.sh` and as its argument. A node then installs the same
+      code at every boot. `latest` stays documented as the other choice,
+      with what it means. A test fails when a snippet names another
+      version than the example configuration.
+  - **Existing clusters** keep what their configuration names. To pin
+    them, put `vNEXT` in place of `main` in each script address and in
+    place of `latest` in its argument: in the queues' `Script` and `Args`
+    with `pcluster update-cluster`, and on AWS PCS in the compute node
+    groups' lifecycle action or user data. The README's note
+    "The version in these snippets" says how to upgrade a pinned cluster,
+    and why the AWS PCS login node is upgraded in place.
+- **Downloads that root runs had no integrity check.**
+  - **The Docker Compose binary.** On Amazon Linux 2 and 2023 the
+    installer downloads the Compose plugin from GitHub and runs it as
+    root. Nothing checked the file. The installer now compares it with the
+    SHA-256 of the pinned version, v5.8.1, for x86_64 and aarch64, and
+    stops the install on a mismatch. Affected: v2.0 to v3.4.4. A node that
+    already has a working Compose plugin keeps it.
+  - **The container images.** Five of the seven images named a version
+    and no digest, so a tag that is pushed again would bring other content
+    under the same name. Every image now names its version and the digest
+    of its image index, which covers amd64 and arm64, and CI requires it.
+    Affected: every release up to v3.4.4; nginx has had a digest since
+    v3.4.4 and dcgm-exporter since v2.12.
+  - **Docker's packages on RHEL 9 and Rocky Linux 9.** When the import of
+    the key of Docker's repository failed, the installer set `gpgcheck=0`
+    for that repository and went on, so `dnf` installed Docker's packages
+    without checking their signatures. A network error during the download
+    of the key was enough. The installer now tries the import three times
+    and then stops the install, as it does on Enterprise Linux 10.
+    Affected: v2.6.2 to v3.4.4. The fallback was not seen to fire in our
+    tests.
+  - **Check, on a RHEL 9 or Rocky Linux 9 node** installed by v2.6.2 to
+    v3.4.4. An upgrade doesn't run that step again, so it doesn't repair a
+    repository file that an earlier install changed:
+
+    ```bash
+    grep -c '^gpgcheck=0' /etc/yum.repos.d/docker-ce.repo
+    sudo sed -i 's/^gpgcheck=0/gpgcheck=1/' /etc/yum.repos.d/docker-ce.repo
+    ```
+
+    The first command prints `0` when the signature check is on. If it
+    prints another number, the second command turns the check on again;
+    `dnf` then imports the key that the file names at the next install.
+  - **What stays as it is.** The installer doesn't pin Docker and the
+    NVIDIA Container Toolkit to a version: they come from their
+    repositories as packages whose signatures the package manager checks,
+    and a pinned version breaks installs when a repository drops an old
+    build.
+  - **Verify:** the first Verify command, and on a new Amazon Linux node
+    the line `Verified SHA-256 of docker-compose-linux-<arch>` in
+    `/var/log/parallelcluster-monitoring-install.log`.
+- **Grafana's session cookie had no `Secure` attribute.** nginx serves
+  Grafana over HTTPS only, but a browser may send a cookie without that
+  attribute over plain HTTP to the same host, where it can be read on the
+  network path.
+  - **Who, and from where.** Someone on the network path between a user's
+    browser and the head or login node, when the browser is led to make an
+    HTTP request to the host that it reaches Grafana at. Over SSM port
+    forwarding, the host is `localhost`.
+  - **Affected releases.** Every release up to v3.4.4.
+  - **The fix.** `GF_SECURITY_COOKIE_SECURE=true`.
+  - **Verify:** the fifth Verify command.
+- **Prometheus answered requests from every web origin.** By default
+  Prometheus repeats the request's origin in its CORS header. So a web page
+  of another site, open in the browser of someone who reaches
+  `/prometheus/` through SSM port forwarding, could read the Prometheus
+  API: every metric of the cluster.
+  - **Affected releases.** Every release up to v3.4.4.
+  - **The fix.** Prometheus runs with an empty `--web.cors.origin`, and
+    sends no CORS header to any origin. Grafana queries Prometheus from its
+    server, and Prometheus's own pages come from the same origin, so
+    neither needs the header.
+  - **Verify:** the third Verify command.
+- **nginx's TLS key belonged to the cluster's default user, and every
+  installer run made a new one.** v3.4.4 gave the key the mode 0600. Its
+  owner stayed the default user, who could read and replace it. And every
+  installer run and upgrade made a new key and certificate, so a browser
+  that had accepted the certificate met an unknown one after each run.
+  - **Affected releases.** Every release up to v3.4.4.
+  - **The fix.** The key (0600), the certificate and their directory
+    belong to root. The installer keeps both while the node's host name
+    and addresses are the same and the certificate has more than 30 days
+    left, and makes new ones otherwise, or when a file is missing, damaged
+    or readable by other accounts. The upgrade from v3.4.4 keeps the key
+    and certificate that the node has.
+  - **Verify:** the sixth Verify command.
+- **Leftovers in how the stack handles secrets.**
+  - **The install trace went to standard output.** The installer runs
+    under `bash -x`, and the whole trace went where the script's output
+    goes: on ParallelCluster to `cfn-init.log` and, with cluster logs on,
+    to CloudWatch Logs; on AWS PCS to the lifecycle action's log or to
+    `cloud-init-output.log`. The trace shows every command that root runs
+    in the install, with its arguments. It now goes only to
+    `/var/log/parallelcluster-monitoring-install.log`, which only root can
+    read. Standard output has the installer's messages, and a failed
+    install prints the last 80 lines of those. Affected: every release up
+    to v3.4.4.
+  - **The new admin password was a command-line argument.** At the first
+    install the installer passed the password to the AWS CLI as an
+    argument, which every local account can read in the process list while
+    the call runs. It now passes it in a file that only root can read, on
+    tmpfs, and deletes the file right after. Affected: v2.0 to v3.4.4, at
+    the first install of a cluster.
+  - **The secrets directory belonged to Grafana's user.**
+    `/run/grafana-secrets` and its files, the admin password and the
+    Cognito client secret, belonged to uid 472, so Grafana's own process
+    could replace them. They now belong to root, and Grafana's container
+    reads them through the group 472. Affected: v2.0 to v3.4.4.
+  - **A second copy of the role's credentials.** The credentials timer
+    wrote the instance role's key twice. Nothing has read the second file,
+    `/run/prometheus-ec2-creds/credentials`, since v3.4.2. The timer no
+    longer writes it and deletes the one that is there.
+  - **The password's parameter outlives the cluster.** Nothing deletes
+    `/<platform>/<cluster>/grafana/admin-password` with the cluster, and on
+    ParallelCluster a new cluster of the same name takes the old password.
+    The README now says so, with the command:
+
+    ```bash
+    aws ssm delete-parameter --region <region> --name /<platform>/<cluster>/grafana/admin-password
+    ```
+
+  - **Verify:** the sixth and the seventh Verify commands.
+- **Grafana reported usage, checked for updates, and downloaded five apps
+  at whatever version was current.** At its first start on a new data
+  volume, Grafana 13.3 downloads five app plugins from grafana.com without
+  naming a version, and runs them. The stack's dashboards use none of
+  them. By Grafana's defaults it also sends usage counters to
+  stats.grafana.org once a day, and asks grafana.com for newer versions of
+  itself and of its plugins every 10 minutes.
+  - **Affected releases.** The app downloads: v2.12 to v3.4.4, which run
+    Grafana 13.3.2. The reports and the checks are Grafana's defaults,
+    which no release changed.
+  - **The fix.** Grafana sends no usage reports and checks for no updates.
+    Of the five apps it installs one, Metrics Drilldown, at the fixed
+    version 3.4.0, and doesn't load the other four (Advisor, Traces
+    Drilldown, Logs Drilldown and Profiles Drilldown). A node that already
+    has the five apps keeps their files in Grafana's data volume, and
+    Grafana no longer loads the four.
+  - **Verify:** the fifth Verify command.
+- **What this release leaves as it is.** After a reboot, a GPU node can run
+  jobs for some seconds before dcgm-exporter listens on port 9400: 7 and 14
+  seconds were measured. A job that listens there in that time can serve
+  `DCGM_*` series for its own node, and nothing else, since v3.4.4, and not
+  more than one scrape's limit, since this release. slurmd is not made to
+  wait for the exporters: that would keep a node out of Slurm whenever an
+  exporter is slow or broken.
+
+### Fixed
+
+- **Container logs were never rotated.** Docker's default log driver keeps
+  every line, on the disk that also holds Prometheus's data, outside
+  Prometheus's size cap. nginx logs every request and Grafana every query:
+  in a one-hour measurement, one browser tab left open on a node dashboard
+  added log lines at 244 to 513 MB a day. At that rate the 21.6 GB that
+  were free on the test head node's root volume last 6 to 12 weeks.
+  - **Affected releases.** Every release up to v3.4.4, on head and login
+    nodes above all.
+  - **The fix.** Every container's log is rotated: three files of at most
+    10 MB each, so at most 30 MB per container. `docker logs` works as
+    before.
+  - **Check:**
+    `sudo docker inspect --format '{{.Name}} {{.HostConfig.LogConfig.Config}}' $(sudo docker ps -q)`
+    prints `map[max-file:3 max-size:10m]` for every container.
+- **An upgrade left the replaced images on the disk.** Docker Compose
+  pulls the images that a new release names and keeps the old ones, for
+  good. The installer now removes the images that the node's containers
+  ran before the run and that the release no longer names, once the new
+  containers run. It uses `docker image rm` without force and never
+  prunes, so it leaves an image that a container uses, and every image
+  that isn't the stack's. The install log names each one:
+  `Removed image <reference>, which this release no longer runs`, or
+  `Kept image <reference>: in use or already removed`. Images that
+  upgrades before this release left stay: see Upgrade notes.
+- **Grafana logged two errors at every start.** `Failed to read plugin
+  provisioning files from directory` and `can't read alerting provisioning
+  files from directory`: the two directories didn't exist. They exist now,
+  each with a README, and the errors are gone. They never affected a
+  dashboard.
+- **The README's AWS PCS command for Slurm's metrics removed the cluster's
+  other Slurm settings.** `aws pcs update-cluster` replaces the whole list
+  of custom settings, and the command passed only the two that the stack
+  needs: a cluster with `MinJobAge` set lost it. The command now reads the
+  cluster's settings first and keeps them. If you ran the earlier command
+  on a cluster with other custom settings, set them again:
+
+  ```bash
+  settings="$(aws pcs get-cluster --region <region> --cluster-identifier <cluster-id> \
+          --query 'cluster.slurmConfiguration.slurmCustomSettings' --output json |
+      jq -c '(. // []) as $all
+          | ([$all[] | select(.parameterName == "CommunicationParameters") | .parameterValue | split(",")[]]
+             + ["enable_http"] | unique | join(",")) as $communication
+          | [$all[] | select(.parameterName != "MetricsType" and .parameterName != "CommunicationParameters")]
+            + [{parameterName: "MetricsType", parameterValue: "metrics/openmetrics"},
+               {parameterName: "CommunicationParameters", parameterValue: $communication}]')"
+  aws pcs update-cluster --region <region> --cluster-identifier <cluster-id> \
+      --slurm-configuration "{\"slurmCustomSettings\": ${settings}}"
+  ```
+
+- **The README's command for the admin password failed on AWS PCS.** It
+  named the cluster's name, and the installer names the parameter by the
+  cluster's ID, so the command answered `ParameterNotFound`. The README now
+  prints one command per platform:
+
+  ```bash
+  aws ssm get-parameter --region <region> \
+      --name /parallelcluster/<cluster-name>/grafana/admin-password \
+      --with-decryption --query Parameter.Value --output text
+  ```
+
+  ```bash
+  aws ssm get-parameter --region <region> \
+      --name /pcs/<cluster-id>/grafana/admin-password \
+      --with-decryption --query Parameter.Value --output text
+  ```
+
+### Changed
+
+- **Component versions.** Prometheus v3.17.0 (from v3.16.0), Grafana 13.3.3
+  (from 13.3.2), the Pushgateway v1.11.5 (from v1.11.4), dcgm-exporter
+  4.10.0 with DCGM 4.8.0 (from 4.9.0 with DCGM 4.7.0), and Docker Compose
+  v5.8.1 on Amazon Linux (from v5.8.0). node_exporter v1.13.1, nginx 1.30.9
+  and cloudwatch-exporter v0.19.0 are unchanged, and now pinned by digest.
+  The Pushgateway's v1.11.5 is a build with Go 1.27.3, which fixes
+  vulnerabilities in Go's standard library.
+- **The Pushgateway is off by default** (see Security).
+- **`ComputeNodeNotMonitored`'s description** names the scrape limit among
+  its causes.
+- **CI tools.** shellcheck v0.12.0, PyYAML 6.0.5, and the unit tests also
+  on Python 3.15. ci.yml also runs every Monday, on `main`.
+- **`test-clusters/`** gives the ParallelCluster head node
+  `AmazonSSMManagedInstanceCore` and the rendered policy, in place of five
+  broad AWS-managed policies, and the AWS PCS login node only its rendered
+  policy.
+
+### Added
+
+- **`iam/monitoring-login-node-policy.json`** and
+  **`iam/render-policy.sh --platform pcs`**, the policy of an AWS PCS login
+  node (see Security).
+- **`post-install.sh --pushgateway=on|off`**, and `PUSHGATEWAY=on|off` for
+  an `install.sh` re-run.
+- **`SECURITY.md`**: where to report a vulnerability.
+- **A watch on the pinned versions.** `.github/dependabot.yml` covers the
+  GitHub Actions and the Python packages of the CI tools.
+  `.github/ci/check-pins.py`, which `.github/workflows/pins.yml` runs every
+  Monday, covers what Dependabot can't read: every image of
+  `compose/*.yml` still resolves to its pinned digest for amd64 and arm64,
+  and no pin is behind the newest stable version of its upstream project.
+- **CI.** `.github/ci/check-configs.sh` also checks Grafana's settings,
+  Prometheus's CORS flag, the Pushgateway's profile, scrape job and nginx
+  route in both states, log rotation, a version and a digest on every
+  image, and which services share the host's PID namespace.
+
+### Documentation
+
+- README:
+  - every install snippet names this release, and one note says what that
+    means, how to upgrade, and how to follow the newest release with
+    `latest`;
+  - the quick start alternative with five broad AWS-managed policies is
+    gone;
+  - the AWS PCS quickstart: the settings command, the rendered policy for
+    the login node, and a new section on what a replaced login node loses
+    and how to reboot it through Slurm;
+  - the admin password: one command per platform, and the command that
+    deletes the parameter with the cluster;
+  - a section on the Pushgateway under Installer options;
+  - where Amazon RES stands: 2026.09 is its final release, which AWS
+    supports until 2027-09-30. This project keeps RES monitoring working
+    until then and adds nothing new to it;
+  - networks whose only way out is an HTTP proxy are not supported yet;
+  - the Security section says who can read the Grafana admin password and
+    the Cognito settings on each kind of node, and describes the scrape
+    limit, the Pushgateway's default, Grafana's cookie and downloads,
+    Prometheus's CORS answer and the TLS key;
+  - the Roadmap no longer lists a managed Grafana and Prometheus path.
+- `docs/public-access.md`: a gate in front of Grafana is a required step,
+  a security group for the load balancer that admits only your address
+  ranges, with a sign-in at the load balancer recommended on top. It says
+  what a load balancer that is open to the internet exposes, and how to
+  check the setup.
+- `iam/README.md` describes the three policies, what each allows and
+  doesn't, and their checks with IAM Access Analyzer and the IAM policy
+  simulator.
+- `cognito/README.md`, `docs/imds-secured-design.md`,
+  `docs/cost-estimates.md` and `docs/slurm-metrics.md` follow the changes
+  to the secrets' owners, the credentials file, the Pushgateway and the
+  scrape limit.
+- `docs/custom-ami.md` and `parallelcluster-setup/` name this release in
+  the AMI build component's address and in the example configuration.
+
+### Upgrade notes
+
+- **New clusters:** use the snippets of this release's README, which name
+  `vNEXT`. Give the head node `AmazonSSMManagedInstanceCore` and the
+  rendered policy, and an AWS PCS login node only its rendered policy.
+- **Running clusters:** run the upgrade under Security on the
+  ParallelCluster head node or the AWS PCS login node, then change the
+  role's policy as the Security entry on the node's role says. Compute
+  nodes need nothing.
+- **The Pushgateway goes,** with its container, its scrape job and its
+  nginx route, unless you pass `--pushgateway=on`. `/pushgateway/` then
+  answers 404. v3.4.4's third Verify command no longer lists port 9091
+  unless the Pushgateway is on.
+- **Every container of the head or login node is recreated once.** The
+  landing page and Grafana pause, Prometheus misses some scrapes, and the
+  containers' old logs go.
+- **The upgrade removes the images that it replaces:** from v3.4.4,
+  Prometheus v3.16.0, Grafana 13.3.2 and the Pushgateway's. It keeps the
+  images that this release still runs under the same version. Images that
+  earlier upgrades left stay. To see them, with the images in use:
+
+  ```bash
+  sudo docker image ls --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}} {{.ID}} {{.Size}}' | grep -E '^(prom/(prometheus|pushgateway|cloudwatch-exporter)|grafana/grafana|quay.io/prometheus/node-exporter|nginx|nvcr.io/nvidia/k8s/dcgm-exporter):'
+  ```
+
+  A line whose digest is one that the first Verify command prints is an
+  image in use; this release's own pulls show `<none>` as their tag. Every
+  other line is an older image: `sudo docker image rm <ID>` removes it,
+  and Docker refuses when a container uses it.
+- **Container logs are rotated:** at most three files of 10 MB per
+  container.
+- **Grafana:**
+  - it sends no usage reports and checks for no updates, and of its apps
+    it loads only Metrics Drilldown, at version 3.4.0. It no longer loads
+    the Traces, Logs and Profiles Drilldown apps and Advisor; their files
+    stay in the data volume of a node that had them;
+  - its session cookie is `Secure`: it works over HTTPS only, which is how
+    nginx serves Grafana.
+- **Prometheus:**
+  - it sends no CORS header, so a web page of another origin can't read
+    its API. Grafana is not affected;
+  - it refuses a scrape of a compute node or RES desktop over 50,000
+    samples or 10 MB. If you export that much from one node through
+    node_exporter's textfile collector, the node shows as down and
+    `ComputeNodeNotMonitored` fires: export less from that node;
+  - its targets page has a new scrape pool on ParallelCluster,
+    `ec2_instances_head_node`. The series of the head node keep
+    `job="ec2_instances"`;
+  - if you maintain your own `prometheus.yml`, take over the two limits of
+    the `ec2_instances` and `res_instances` jobs, the head node's scrape
+    configuration, and the `# BEGIN pushgateway` and `# END pushgateway`
+    lines, between which the installer puts the Pushgateway's job.
+- **nginx's TLS key and certificate are kept** across installer runs and
+  upgrades, and belong to root. A browser that accepted the certificate
+  keeps it.
+- **`/run/grafana-secrets` belongs to root,** with the group 472 and the
+  modes 0750 and 0640. Besides root, only a process with the group 472 can
+  read it, as Grafana's container does; uid 472 alone no longer can.
+- **`/run/prometheus-ec2-creds/credentials` is gone.** The containers read
+  `process.json` since v3.4.2. A script of your own that read the old file
+  must use `process.json`, through `credential_process`, as
+  `/etc/aws-parallelcluster-monitoring/aws/config` does.
+- **The install trace is no longer on standard output:** not in
+  `cfn-init.log`, CloudWatch Logs, the AWS PCS lifecycle log or
+  `cloud-init-output.log`. It is in
+  `/var/log/parallelcluster-monitoring-install.log`, for root. A failed
+  install prints the last 80 lines of the installer's output, not of the
+  trace.
+- **On RHEL 9 and Rocky Linux 9, an install fails when the key of Docker's
+  repository can't be imported,** after three attempts. It used to go on
+  without signature checks. On compute nodes, `--compute-failure=continue`
+  keeps such a failure like any other.
+- **On Amazon Linux, a new node's Compose plugin is v5.8.1,** checked
+  against its SHA-256. A node that has a working Compose plugin keeps it.
+- **The IAM policies changed.** The policies that existing roles have keep
+  working with this release. The new ones take rights away: see the
+  Security entry on the node's role for the commands. With a customer
+  managed key on the Cognito parameter, add `kms:Decrypt` on that key
+  first.
+- **The docs' snippets name a release.** A cluster created from them
+  installs that release at every boot, until you change the version. A
+  cluster created with `main` and `latest` keeps following the newest
+  release.
+- **`test-clusters/`:** `pc-create.sh`, its dry run included, creates the
+  IAM policy `PREFIX-pc-monitoring`, and `pcs-create.sh` creates
+  `PREFIX-pcs-login`. `teardown.sh` deletes both.
+
+### Validation
+
+Written by the live validation.
+
 ## v3.4.4 — 2026-12-18
 
 Security fixes, and two bug fixes. Prometheus no longer keeps series under

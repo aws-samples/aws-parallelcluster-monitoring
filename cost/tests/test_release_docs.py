@@ -21,6 +21,9 @@
   - The release notes of the release that made these changes print the
     same commands, and what they say the commands print follows from the
     configuration.
+  - The newest section of the CHANGELOG, the release that the snippets
+    name, prints the commands that the README prints, byte for byte, and
+    what it says of its Verify commands follows from the configuration.
 """
 import glob
 import json
@@ -120,6 +123,18 @@ def release_section():
     end = [i for i, line in enumerate(lines) if re.match(r"## v3\.4\.3 ", line)][0]
     start = max(i for i, line in enumerate(lines[:end]) if line.startswith("## "))
     return re.match(r"## (\S+) ", lines[start]).group(1), "\n".join(lines[start:end])
+
+
+def newest_section():
+    """(version, text) of the first release section of the CHANGELOG: the
+    release that is being built, or the one that was published last."""
+    lines = read(CHANGELOG).split("\n")
+    starts = [i for i, line in enumerate(lines) if line.startswith("## ")]
+    for n, start in enumerate(starts):
+        m = re.match(r"## (v\S+) ", lines[start])
+        if m:
+            return m.group(1), "\n".join(lines[start:starts[n + 1]])
+    raise AssertionError("CHANGELOG.md has no release section")
 
 
 def blocks_with(marker):
@@ -279,6 +294,17 @@ aws iam create-policy --policy-name pcs-monitoring-<cluster-name> \\
     --policy-document file://login-policy.json
 aws iam attach-role-policy --role-name <login-node-role> \\
     --policy-arn arn:aws:iam::<account-id>:policy/pcs-monitoring-<cluster-name>"""
+# The Slurm settings of an AWS PCS cluster: read, changed, written back.
+PCS_SETTINGS = r'''settings="$(aws pcs get-cluster --region <region> --cluster-identifier <cluster-id> \
+        --query 'cluster.slurmConfiguration.slurmCustomSettings' --output json |
+    jq -c '(. // []) as $all
+        | ([$all[] | select(.parameterName == "CommunicationParameters") | .parameterValue | split(",")[]]
+           + ["enable_http"] | unique | join(",")) as $communication
+        | [$all[] | select(.parameterName != "MetricsType" and .parameterName != "CommunicationParameters")]
+          + [{parameterName: "MetricsType", parameterValue: "metrics/openmetrics"},
+             {parameterName: "CommunicationParameters", parameterValue: $communication}]')"
+aws pcs update-cluster --region <region> --cluster-identifier <cluster-id> \
+    --slurm-configuration "{\"slurmCustomSettings\": ${settings}}"'''
 PASSWORD_PC = """aws ssm get-parameter --region <region> \\
     --name /parallelcluster/<cluster-name>/grafana/admin-password \\
     --with-decryption --query Parameter.Value --output text"""
@@ -319,6 +345,13 @@ class SnippetPinTest(unittest.TestCase):
 
     def setUp(self):
         self.version = example_version()
+
+    def test_the_snippets_name_the_newest_release_of_the_changelog(self):
+        # The release that is being built, whose heading holds a placeholder
+        # until it is published, or the one that was published last. So the
+        # docs of a release name that release, and a snippet that names an
+        # older one fails here.
+        self.assertEqual(self.version, newest_section()[0])
 
     def test_the_example_configuration_names_a_release(self):
         self.assertRegex(self.version, A_RELEASE)
@@ -449,7 +482,7 @@ class PcsCommandsTest(unittest.TestCase):
 
     def settings_block(self):
         blocks = [block for block in self.blocks if "aws pcs update-cluster" in block]
-        self.assertEqual(len(blocks), 1)
+        self.assertEqual(blocks, [PCS_SETTINGS])
         return blocks[0]
 
     def test_the_settings_update_reads_the_current_settings_first(self):
@@ -518,8 +551,7 @@ class PcsSettingsProgramTest(unittest.TestCase):
             raise unittest.SkipTest("needs jq, which is not on PATH")
 
     def run_program(self, settings):
-        block = [block for block in fenced_blocks(read(README)) if "aws pcs update-cluster" in block][0]
-        program = re.search(r"jq -c '(.*?)'\)\"", block, re.S).group(1)
+        program = re.search(r"jq -c '(.*?)'\)\"", PCS_SETTINGS, re.S).group(1)
         result = subprocess.run(["jq", "-c", program], input=json.dumps(settings), stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, universal_newlines=True)
         self.assertEqual((result.returncode, result.stderr), (0, ""))
@@ -543,6 +575,177 @@ class PcsSettingsProgramTest(unittest.TestCase):
                                                    for name, value in settings]
             with self.subTest(settings=settings):
                 self.assertEqual(self.run_program(given), expected)
+
+
+# The commands of the release after v3.4.4, in the order of its section.
+VERIFY_NEXT = r"""sudo docker ps --no-trunc --format '{{.Names}} {{.Image}}' | sort
+curl -s http://127.0.0.1:9090/api/v1/status/config | grep -o 'sample_limit: 50000' | wc -l
+curl -s -o /dev/null -D - -H 'Origin: https://example.org' http://127.0.0.1:9090/api/v1/status/buildinfo | grep -ci '^access-control-allow-origin'
+curl -sk -o /dev/null -w '%{http_code}\n' https://127.0.0.1/pushgateway/
+sudo docker exec grafana env | grep -E '^GF_(ANALYTICS_|PLUGINS_PREINSTALL=|PLUGINS_DISABLE_PLUGINS=|SECURITY_COOKIE_SECURE=)' | sort
+sudo stat -c '%u:%g %a %n' /opt/aws-parallelcluster-monitoring/nginx/ssl/nginx.key /run/grafana-secrets /run/grafana-secrets/admin-password
+sudo ls /run/prometheus-ec2-creds"""
+HEAD_POLICY_UPDATE = """./iam/render-policy.sh <cluster-name> <region> > policy.json
+aws iam create-policy-version \\
+    --policy-arn arn:aws:iam::<account-id>:policy/pcluster-monitoring-<cluster-name> \\
+    --policy-document file://policy.json --set-as-default"""
+LOGIN_ROLE_CLEANUP = """aws iam delete-role-policy --role-name <login-node-role> --policy-name <old-policy-name>
+aws iam detach-role-policy --role-name <login-node-role> \\
+    --policy-arn arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"""
+ROLE_CHECK = """aws iam simulate-principal-policy --policy-source-arn <node-role-arn> \\
+    --action-names ssm:PutParameter \\
+    --resource-arns \\
+        arn:aws:ssm:<region>:<account-id>:parameter/<platform>/<cluster>/grafana/admin-password \\
+        arn:aws:ssm:<region>:<account-id>:parameter/<platform>/<cluster>/grafana/cognito \\
+    --context-entries ContextKeyName=ssm:Overwrite,ContextKeyValues=true,ContextKeyType=string \\
+    --query 'EvaluationResults[].ResourceSpecificResults[].EvalResourceDecision' --output text"""
+PUSHGATEWAY_SWITCH = "sudo PUSHGATEWAY=on bash /opt/aws-parallelcluster-monitoring/installer/install.sh"
+GPGCHECK = """grep -c '^gpgcheck=0' /etc/yum.repos.d/docker-ce.repo
+sudo sed -i 's/^gpgcheck=0/gpgcheck=1/' /etc/yum.repos.d/docker-ce.repo"""
+OLD_IMAGES = ("sudo docker image ls --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}} {{.ID}} {{.Size}}' "
+              "| grep -E '^(prom/(prometheus|pushgateway|cloudwatch-exporter)|grafana/grafana|"
+              "quay.io/prometheus/node-exporter|nginx|nvcr.io/nvidia/k8s/dcgm-exporter):'")
+
+
+class NextReleaseNotesTest(unittest.TestCase):
+    """The notes of the release after v3.4.4: the section right above
+    v3.4.4's. They print the upgrade with the release's own version, and
+    the commands that the README also prints are the same there. What they
+    say of the pinned versions is checked while that release is the newest
+    one: after it, the tree's pins belong to a later release."""
+
+    def setUp(self):
+        lines = read(CHANGELOG).split("\n")
+        end = [i for i, line in enumerate(lines) if re.match(r"## v3\.4\.4 ", line)][0]
+        start = max(i for i, line in enumerate(lines[:end]) if line.startswith("## "))
+        self.heading = lines[start]
+        self.text = "\n".join(lines[start:end])
+        self.prose = " ".join(self.text.split())
+        self.blocks = fenced_blocks(self.text)
+        self.readme = fenced_blocks(read(README))
+
+    def version(self):
+        m = re.match(r"## (v\S+) — \d{4}-\d{2}-\d{2}$", self.heading)
+        self.assertIsNotNone(m, self.heading)
+        self.assertRegex(m.group(1), A_RELEASE)
+        return m.group(1)
+
+    def while_newest(self):
+        if newest_section()[0] != self.version():
+            self.skipTest("the tree's pins are those of a later release than %s" % self.version())
+
+    def test_the_heading(self):
+        self.version()
+        # A blank line before the heading, and before the next one.
+        text = read(CHANGELOG)
+        self.assertIn("\n\n%s\n\n" % self.heading, text)
+        self.assertRegex(text, r"\n\n## v3\.4\.4 ")
+
+    def test_the_commands_are_the_documented_blocks(self):
+        upgrade = UPGRADE % {"version": self.version()}
+        self.assertEqual(self.blocks, [
+            upgrade, upgrade + " --pushgateway=on", VERIFY_NEXT,
+            HEAD_POLICY_UPDATE, LOGIN_POLICY, LOGIN_ROLE_CLEANUP, ROLE_CHECK,
+            PUSHGATEWAY_SWITCH, GPGCHECK, PASSWORD_DELETE,
+            PCS_SETTINGS, PASSWORD_PC, PASSWORD_PCS, OLD_IMAGES])
+
+    def test_the_blocks_that_the_readme_also_prints_are_the_same(self):
+        for block in (LOGIN_POLICY, PUSHGATEWAY_SWITCH, PASSWORD_DELETE, PCS_SETTINGS, PASSWORD_PC, PASSWORD_PCS):
+            with self.subTest(block=block.split("\n")[0]):
+                self.assertEqual(self.readme.count(block), 1)
+                self.assertEqual(self.blocks.count(block), 1)
+        # No block holds both `iam create-policy` and the word compute:
+        # test_the_command_that_creates_the_policy would take it for the
+        # queues' policy command.
+        for block in self.blocks:
+            self.assertFalse("iam create-policy" in block and "compute" in block, block)
+
+    def test_the_notes_name_the_pinned_versions(self):
+        self.while_newest()
+        tags = pinned_tags()
+        dcgm, _, exporter = tags["nvcr.io/nvidia/k8s/dcgm-exporter"].partition("-")
+        compose = pinned_in_common_sh("COMPOSE_PLUGIN_VERSION")
+        self.assertIn("Prometheus is %s, Grafana %s, the Pushgateway %s and dcgm-exporter %s."
+                      % (tags["prom/prometheus"], tags["grafana/grafana"], tags["prom/pushgateway"], exporter),
+                      self.prose)
+        self.assertIn("**Component versions.** Prometheus %s (from v3.16.0), Grafana %s (from 13.3.2), the "
+                      "Pushgateway %s (from v1.11.4), dcgm-exporter %s with DCGM %s (from 4.9.0 with DCGM 4.7.0), "
+                      "and Docker Compose %s on Amazon Linux (from v5.8.0). node_exporter %s, nginx %s and "
+                      "cloudwatch-exporter %s are unchanged, and now pinned by digest."
+                      % (tags["prom/prometheus"], tags["grafana/grafana"], tags["prom/pushgateway"], exporter, dcgm,
+                         compose, tags["quay.io/prometheus/node-exporter"], tags["nginx"][:-len("-alpine")],
+                         tags["prom/cloudwatch-exporter"]), self.prose)
+
+    def test_the_first_verify_command_lists_the_containers_and_their_pins(self):
+        # The names that the notes give are the container names of
+        # compose/head.yml, with the images that it pins.
+        self.while_newest()
+        head = read(os.path.join(q.REPO, "compose", "head.yml"))
+        containers = dict(re.findall(r"^    container_name: (\S+)\n(?:      .*\n|    (?!image:).*\n)*?    image: (\S+)$",
+                                     head, re.M))
+        self.assertEqual(sorted(containers), ["cloudwatch-exporter", "grafana", "nginx", "node-exporter",
+                                              "prometheus", "pushgateway"])
+        for name, image in containers.items():
+            with self.subTest(container=name):
+                self.assertIn("`%s %s@sha256:…`" % (name, image.split("@")[0]), self.prose)
+        self.assertIn("With the Pushgateway on, also `pushgateway ", self.prose)
+        # The installer asks Docker in the same way: without --no-trunc,
+        # `docker ps` leaves the digests out.
+        self.assertIn("docker ps -a --no-trunc --filter", read(COMMON_SH))
+
+    def test_the_second_verify_command_counts_the_jobs_with_a_limit(self):
+        self.assertIn("The second prints `1`, or `2` with Amazon RES discovery on", self.prose)
+        for name, expected in (("prometheus.yml", 1), ("prometheus-pcs.yml", 1), ("prometheus-res.yml", 1)):
+            with self.subTest(config=name):
+                text = q.without_comments(read(os.path.join(q.PROMETHEUS, name)))
+                self.assertEqual(text.count("sample_limit: 50000"), expected)
+                self.assertEqual(text.count("body_size_limit: 10MB"), expected)
+
+    def test_the_fifth_verify_command_prints_six_settings(self):
+        self.assertIn("The fifth prints six lines", self.prose)
+        pattern = re.search(r"grep -E '(\^GF_[^']+)'", VERIFY_NEXT).group(1)
+        head = read(os.path.join(q.REPO, "compose", "head.yml"))
+        settings = sorted(line for line in re.findall(r"^      - '(GF_[^']+)'$", head, re.M)
+                          if re.search(pattern, line))
+        self.assertEqual(settings, [
+            "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false", "GF_ANALYTICS_CHECK_FOR_UPDATES=false",
+            "GF_ANALYTICS_REPORTING_ENABLED=false",
+            "GF_PLUGINS_DISABLE_PLUGINS=grafana-advisor-app,grafana-exploretraces-app,grafana-lokiexplore-app,"
+            "grafana-pyroscope-app",
+            "GF_PLUGINS_PREINSTALL=grafana-metricsdrilldown-app@3.4.0", "GF_SECURITY_COOKIE_SECURE=true"])
+        self.assertIn("`GF_PLUGINS_PREINSTALL=grafana-metricsdrilldown-app@3.4.0` and "
+                      "`GF_SECURITY_COOKIE_SECURE=true`", self.prose)
+
+    def test_the_other_verify_commands_name_what_the_scripts_write(self):
+        # The sixth and the seventh: the key that install_nginx_tls
+        # writes, the secrets directory and the one credentials file.
+        self.assertIn('key="$1/ssl/nginx.key"', read(COMMON_SH))
+        self.assertIn('SECRET_FILE="${SECRET_DIR}/admin-password"', read(PASSWORD_REFRESH))
+        credentials = read(os.path.join(q.REPO, "custom-metrics", "refresh-ec2-credentials.sh"))
+        self.assertIn('rm -f "${CREDS_DIR}/credentials"', credentials)
+        self.assertIn("The seventh prints `process.json` and nothing else.", self.prose)
+        # The third: the flag that takes the CORS header away.
+        self.assertIn("      - '--web.cors.origin='\n", read(os.path.join(q.REPO, "compose", "head.yml")))
+        # The fourth: nginx has the route only with the Pushgateway on.
+        self.assertTrue(os.path.isfile(os.path.join(q.REPO, "nginx", "pushgateway.location")))
+        self.assertIn("The fourth prints `404` with the Pushgateway off, and `200` with it on.", self.prose)
+
+    def test_the_role_check_names_the_installers_parameters(self):
+        for parameter in ("admin-password", "cognito"):
+            self.assertIn("arn:aws:ssm:<region>:<account-id>:parameter/<platform>/<cluster>/grafana/%s" % parameter,
+                          ROLE_CHECK)
+        self.assertIn("with `parallelcluster/<cluster-name>` or `pcs/<cluster-id>` for `<platform>/<cluster>`",
+                      self.prose)
+        # The condition key of the Deny in both policies.
+        for name in ("monitoring-head-node-policy.json", "monitoring-login-node-policy.json"):
+            self.assertIn('"ssm:Overwrite": "true"', read(os.path.join(q.REPO, "iam", name)))
+
+    def test_the_section_has_the_subsections_of_a_release(self):
+        # "Tests and CI" comes with the tests' own notes, when the section
+        # takes them in.
+        found = [name for name in re.findall(r"^### (.*)$", self.text, re.M) if name != "Tests and CI"]
+        self.assertEqual(found, ["Security", "Fixed", "Changed", "Added", "Documentation", "Upgrade notes",
+                                 "Validation"])
 
 
 class ReleaseNotesTest(unittest.TestCase):
