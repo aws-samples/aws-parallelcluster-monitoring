@@ -640,7 +640,9 @@ class NextReleaseNotesTest(unittest.TestCase):
         return m.group(1)
 
     def while_newest(self):
-        if newest_section()[0] != self.version():
+        # By the heading, not by the version: two releases in the making
+        # both carry the placeholder, and their headings differ by the date.
+        if newest_section()[1].split("\n", 1)[0] != self.heading:
             self.skipTest("the tree is that of a later release than %s" % self.version())
 
     def test_the_heading(self):
