@@ -49,15 +49,15 @@
 #              A ref, when given, must be the version the AMI holds;
 #              repo_slug isn't used. Head and login nodes refuse it. See
 #              "Offline boot mode" in docs/custom-ami.md.
-#   --pushgateway=on|off
-#              Head and login nodes: whether the Pushgateway runs, with its
-#              scrape job in Prometheus and its /pushgateway/ route in nginx.
-#              It is saved in
-#              /etc/aws-parallelcluster-monitoring/pushgateway.env and kept by
-#              later runs. Default: off, and a run that finds it off removes
-#              the Pushgateway's container. Any other value, here or in
-#              PUSHGATEWAY, exits 2 before anything is downloaded, on every
-#              node. Compute nodes ignore it.
+#   --imds-root-only
+#              AWS PCS login nodes: let only root reach the instance
+#              metadata service, and with it the credentials of the node's
+#              role. The monitoring stack runs as root and keeps working.
+#              Every other account on the node loses the role, the default
+#              user included unless it uses sudo. Off by default. Once on,
+#              it stays on through later runs and reboots, until
+#              aws-parallelcluster-monitoring-imds.service is disabled. On
+#              any other node it changes nothing, with a warning.
 #
 set -euo pipefail
 
@@ -92,12 +92,11 @@ while [[ $# -gt 0 ]]; do
             export PROMETHEUS_RETENTION_SIZE="${arg#*=}" ;;
         --offline)
             OFFLINE=1 ;;
-        --pushgateway=?*)
-            # Checked below, as the environment variable is;
-            # installer/install.sh saves it.
-            export PUSHGATEWAY="${arg#*=}" ;;
+        --imds-root-only)
+            # installer/install.sh applies it, on AWS PCS login nodes.
+            export MONITORING_IMDS_ROOT_ONLY=1 ;;
         -*)
-            echo "ERROR: unknown option '${arg}'. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --pushgateway=on|off" >&2
+            echo "ERROR: unknown option '${arg}'. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only" >&2
             exit 2 ;;
         *)
             npos=$((npos + 1))
@@ -115,7 +114,7 @@ if [[ "${role_given}" == 1 ]]; then
         login|compute) export MONITORING_ROLE="${role}" ;;
         *)
             echo "ERROR: --role must be login or compute, not '${role}'" >&2
-            echo "Usage: post-install.sh [ref] [repo_slug] [options]. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --pushgateway=on|off" >&2
+            echo "Usage: post-install.sh [ref] [repo_slug] [options]. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only" >&2
             exit 2
             ;;
     esac

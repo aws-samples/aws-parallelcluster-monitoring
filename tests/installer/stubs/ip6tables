@@ -1,0 +1,9 @@
+#!/bin/bash
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Stub ip6tables of the installer harness: the stub iptables under this
+# name, with its own /w/state/ip6tables-calls and /w/state/ip6tables-rules.
+# shellcheck source=tests/installer/stubs/iptables
+. "$(dirname "${BASH_SOURCE[0]}")/iptables"

@@ -23,7 +23,7 @@ from . import test_queries as q
 # nothing comes from the environment of whoever runs the tests.
 INSTALLER_INPUTS = ("PROMETHEUS_RETENTION_SIZE", "PCS_CLUSTER_ID", "PCS_COMPUTE_NODE_GROUP_ID", "MONITORING_ROLE",
                     "MONITORING_OFFLINE", "MONITORING_NODE_TYPE_FILE", "MONITORING_COMPONENT_FILE",
-                    "RES_ENVIRONMENT_NAME", "DCGM_EXPORTER_IMAGE", "PUSHGATEWAY", "COMPOSE_PROFILES")
+                    "RES_ENVIRONMENT_NAME", "DCGM_EXPORTER_IMAGE", "MONITORING_IMDS_ROOT_ONLY")
 
 # Appends "<name> <arguments>" to $STUB/<name>.log, and exits 0.
 RECORDER = '#!/bin/bash\necho "${0##*/} $*" >> "${STUB}/${0##*/}.log"\n'

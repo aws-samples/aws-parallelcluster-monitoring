@@ -61,6 +61,13 @@ if [[ "${MONITORING_OFFLINE:-0}" == 1 ]]; then
 fi
 log "Cluster: ${PLATFORM_CLUSTER_NAME}"
 log "Monitoring home: ${MONITORING_HOME}"
+# post-install.sh --imds-root-only (MONITORING_IMDS_ROOT_ONLY=1) is for AWS
+# PCS login nodes, where the head and login branch below applies it. On
+# ParallelCluster the cluster configuration has Imds/Secured for the head
+# node, and compute nodes and desktops are left as they are.
+if [[ "${MONITORING_IMDS_ROOT_ONLY:-0}" == 1 && "${PLATFORM}:${PLATFORM_NODE_TYPE}" != pcs:login ]]; then
+    warn "--imds-root-only applies to AWS PCS login nodes only: it changes nothing on this node (platform ${PLATFORM}, node type ${PLATFORM_NODE_TYPE})"
+fi
 
 # ---------------------------------------------------------------------------
 # 1. Install docker + compose plugin for this OS.
@@ -343,6 +350,26 @@ case "${PLATFORM_NODE_TYPE}" in
         /usr/local/bin/refresh-ec2-credentials.sh
         systemctl enable --now prometheus-creds-refresh.timer
         log "EC2 credential refresh timer active"
+
+        # post-install.sh --imds-root-only, on an AWS PCS login node, where
+        # every cluster user has an account: only root may reach the instance
+        # metadata service, and with it the credentials of the node's role
+        # (custom-metrics/imds-root-only.sh). What the stack needs the role
+        # for runs as root, and the containers read the file that the timer
+        # above writes. The script runs here, so that its messages are in
+        # the install log and a rule that can't be put in place fails the
+        # install, and its unit runs it again at every boot: the option
+        # stays on through later runs without it, until the unit is disabled.
+        if [[ "${MONITORING_IMDS_ROOT_ONLY:-0}" == 1 && "${PLATFORM}" == pcs ]]; then
+            install -m 0755 "${MONITORING_HOME}/custom-metrics/imds-root-only.sh" /usr/local/bin/monitoring-imds-root-only.sh
+            install -m 0644 "${MONITORING_HOME}/systemd/aws-parallelcluster-monitoring-imds.service" /etc/systemd/system/
+            systemctl daemon-reload
+            /usr/local/bin/monitoring-imds-root-only.sh \
+                || die "--imds-root-only: the firewall rule that keeps other users from the instance metadata service is not in place (see the lines above): every account on this node can still use the node's role"
+            systemctl enable --now aws-parallelcluster-monitoring-imds.service \
+                || die "--imds-root-only: could not enable aws-parallelcluster-monitoring-imds.service: the firewall rule is in place now, and a reboot drops it"
+            log "Only root can reach the instance metadata service on this login node (--imds-root-only). To turn that off: sudo systemctl disable --now aws-parallelcluster-monitoring-imds.service"
+        fi
 
         # Start the monitoring stack. Bind-mount source paths are resolved by
         # the __MONITORING_HOME__ substitution above (node-local /opt path), so

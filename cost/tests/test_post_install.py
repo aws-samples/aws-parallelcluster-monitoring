@@ -28,7 +28,7 @@ SLUG = "aws-samples/aws-parallelcluster-monitoring"
 # The absolute paths of post-install.sh that the sandbox moves.
 ROOTS = ("/etc/parallelcluster", "/var/log", "/var/lib/prometheus", "/opt", "/home/ubuntu")
 OPTIONS = ("Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, "
-           "--offline, --pushgateway=on|off")
+           "--offline, --imds-root-only")
 USAGE = "Usage: post-install.sh [ref] [repo_slug] [options]. " + OPTIONS
 RULE = "============================================================="
 # The line above the tail that a failed install prints.
@@ -114,7 +114,8 @@ ID = '#!/bin/bash\ngrep -qxF -- "${1:-}" "${STUB}/users" 2>/dev/null\n'
 # The stand-in for installer/install.sh.
 INSTALLER = r'''#!/bin/bash
 offline="${MONITORING_OFFLINE:-0}" role="${MONITORING_ROLE:-}" size="${PROMETHEUS_RETENTION_SIZE:-}"
-echo "stand-in installer: offline=${offline} role=${role} size=${size} pushgateway=${PUSHGATEWAY:-}"
+echo "stand-in installer: offline=${offline} role=${role} size=${size}"
+echo "imds-root-only: ${MONITORING_IMDS_ROOT_ONLY:-not set}"
 echo "files: ${MONITORING_NODE_TYPE_FILE:-none} ${MONITORING_COMPONENT_FILE:-none}"
 for ((i = 1; i <= ${FAKE_LINES:-0}; i++)); do echo "line ${i}"; done
 if [[ -n "${FAKE_NODE_TYPE:-}" ]]; then printf '%s\n' "${FAKE_NODE_TYPE}" > "${MONITORING_NODE_TYPE_FILE}"; fi
@@ -303,6 +304,28 @@ class ArgumentsTest(PostInstallCase):
             with self.subTest(args=args):
                 self.assert_refused(self.run_script(*args),
                                     "ERROR: --role must be login or compute, not '%s'\n%s\n" % (value, USAGE))
+
+    def test_imds_root_only_reaches_the_installer(self):
+        # installer/install.sh applies it, on AWS PCS login nodes.
+        for args in (("localtest", "--imds-root-only"), ("--imds-root-only", "localtest"),
+                     ("--role", "login", "--imds-root-only", "localtest", "example/fork"),
+                     ("localtest", "--compute-failure=continue", "--imds-root-only")):
+            with self.subTest(args=args):
+                result = self.run_script(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("imds-root-only: 1\n", result.stdout)
+                self.assertEqual(result.stderr, "")
+
+    def test_imds_root_only_is_off_by_default(self):
+        result = self.run_script("localtest")
+        self.assert_installed(result)
+        self.assertIn("imds-root-only: not set\n", result.stdout)
+
+    def test_imds_root_only_takes_no_value(self):
+        for option in ("--imds-root-only=yes", "--imds-root-only=1", "--imds-root-only="):
+            with self.subTest(option=option):
+                self.assert_refused(self.run_script("localtest", option),
+                                    "ERROR: unknown option '%s'. %s\n" % (option, OPTIONS))
 
     def test_unknown_options_are_refused(self):
         for option in ("--bogus", "--compute-failure=maybe", "--compute-failure", "--prometheus-retention-size=",

@@ -1,0 +1,43 @@
+#!/bin/bash
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Stub iptables of the installer harness, and through stubs/ip6tables its
+# stub ip6tables: the containers have no netfilter of their own. It records
+# "<name> <args>" in /w/state/<name>-calls, and keeps the rules of the OUTPUT
+# chain in /w/state/<name>-rules, one per line and the first rule first:
+#   [-w] -C OUTPUT <rule>  exit 0 when the chain has the rule; else exit 1,
+#                          with iptables' message
+#   [-w] -I OUTPUT <rule>  puts the rule first
+#   [-w] -D OUTPUT <rule>  deletes the first copy of the rule; exit 1, with
+#                          iptables' message, when the chain has none
+#   anything else          exit 0
+S=/w/state
+name="${0##*/}"
+echo "${name} $*" >> "${S}/${name}-calls"
+[[ "${1:-}" == -w ]] && shift
+op="${1:-}" chain="${2:-}"
+[[ $# -ge 2 && "${chain}" == OUTPUT ]] || exit 0
+shift 2
+rule="$*"
+rules="${S}/${name}-rules"
+touch "${rules}"
+case "${op}" in
+    -C)
+        if ! grep -q -x -F -- "${rule}" "${rules}"; then
+            echo "${name}: Bad rule (does a matching rule exist in that chain?)." >&2
+            exit 1
+        fi ;;
+    -I)
+        { echo "${rule}"; cat "${rules}"; } > "${rules}.new"
+        mv -f "${rules}.new" "${rules}" ;;
+    -D)
+        if ! grep -q -x -F -- "${rule}" "${rules}"; then
+            echo "${name}: Bad rule (does a matching rule exist in that chain?)." >&2
+            exit 1
+        fi
+        awk -v rule="${rule}" '$0 == rule && !done { done = 1; next } { print }' "${rules}" > "${rules}.new"
+        mv -f "${rules}.new" "${rules}" ;;
+esac
+exit 0
