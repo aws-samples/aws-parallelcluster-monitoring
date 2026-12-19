@@ -528,9 +528,13 @@ Compute nodes need nothing.
   them. By Grafana's defaults it also sends usage counters to
   stats.grafana.org once a day, and asks grafana.com for newer versions of
   itself and of its plugins every 10 minutes.
-  - **Affected releases.** The app downloads: v2.12 to v3.4.4, which run
-    Grafana 13.3.2. The reports and the checks are Grafana's defaults,
-    which no release changed.
+  - **Affected releases.** The app downloads: v2.9 to v3.4.4. v2.12 to
+    v3.4.4 run Grafana 13.3.2, which downloads the five apps. v2.9 to
+    v2.11 run Grafana 13.0.2, which downloads four of them at its first
+    start, all but Advisor. v2.0 to v2.8 run Grafana 11.2.2, which
+    downloads none. v0.9 and earlier name no Grafana version: what a node
+    downloads depends on the version that it pulled. The reports and the
+    checks are Grafana's defaults, which no release changed.
   - **The fix.** Grafana sends no usage reports and checks for no updates.
     Of the five apps it installs one, Metrics Drilldown, at the fixed
     version 3.4.0, and doesn't load the other four (Advisor, Traces
