@@ -11,8 +11,14 @@
 #   ssm get-parameter */cognito         a Cognito parameter whose client
 #                                       secret is the run's canary
 #                                       (/w/state/canary)
-#   ssm put-parameter */admin-password  stores --value in
-#                                       /w/state/admin-password
+#   ssm put-parameter */admin-password  --value must be file://<path>: the
+#                                       file's content is stored in
+#                                       /w/state/admin-password, and its
+#                                       owner, mode and path are recorded in
+#                                       /w/state/password-file. A value on
+#                                       the command line, which every local
+#                                       account could read in the process
+#                                       list, exits 252
 #   pcs get-cluster                     the field of the SLURMCTLD endpoint that
 #                                       --query names, as a cluster with IPv4
 #                                       networking answers: 10.0.0.10 for

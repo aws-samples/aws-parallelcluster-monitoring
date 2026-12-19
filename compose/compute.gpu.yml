@@ -56,7 +56,7 @@ services:
     # Image is overridable via DCGM_EXPORTER_IMAGE, which the installer sets
     # from post-install.sh --dcgm-exporter-image=IMAGE and keeps for later
     # runs on the node. The default is
-    # dcgm-exporter 4.9.0, which ships DCGM 4.7.0 and covers B300 (#50).
+    # dcgm-exporter 4.10.0, which ships DCGM 4.8.0 and covers B300 (#50).
     # NVCR publishes it as a Docker manifest list with no attestation
     # manifests, so Docker 29.x can pull it (#47). It is pinned by digest, so
     # a re-pushed tag can't change it. dcgm/counters.csv uses the DCGM 4.7
@@ -68,17 +68,30 @@ services:
     # DCP profiling metrics (SM_ACTIVE / SM_OCCUPANCY / TENSOR / FP64 /
     # FP32 / FP16 / DRAM_ACTIVE) used by gpu-health.json and the
     # Compute Pipeline row on gpu.json.
-    # DCGM_COUNTERS_FILE names the file in the tree's dcgm directory:
-    # counters.csv, or on a node whose install got --no-gpu-profiling
+    # The container mounts the dcgm directory, not counters.csv alone: a
+    # mount of the file would keep the file that the container started
+    # with after the installer replaces it. The directory has a path of
+    # its own in the container, because a mount on /etc/dcgm-exporter
+    # would hide the files that the image keeps there. When a release
+    # changes this command or this mount, Compose recreates nvidia-dcgm at
+    # the installer's next run on the node, and dcgm-exporter then reads
+    # the new counters file. dcgm-exporter reads the file only when it
+    # starts. A release that changes counters.csv alone takes effect at
+    # the installer's next run only because the installer restarts Docker
+    # on a GPU node at every run (installer/install.sh): without that
+    # restart, such a release must restart this container.
+    # DCGM_COUNTERS_FILE names the file in that directory: counters.csv, or
+    # on a node whose install got --no-gpu-profiling
     # counters-no-profiling.csv, which the installer writes from the first
     # without the profiling metrics (dcgm_exporter_settings in
     # installer/common.sh). While dcgm-exporter collects those, NVIDIA's
-    # profilers fail on the node.
+    # profilers fail on the node. The name is part of this command, so a
+    # node that turns the switch on or off gets its container recreated.
     command:
       - "-f"
-      - "/etc/aws-parallelcluster-monitoring/dcgm/counters.csv"
+      - "/etc/aws-parallelcluster-monitoring/dcgm/${DCGM_COUNTERS_FILE:-counters.csv}"
     volumes:
-      - "__MONITORING_HOME__/dcgm/${DCGM_COUNTERS_FILE:-counters.csv}:/etc/dcgm-exporter/counters.csv:ro"
+      - "__MONITORING_HOME__/dcgm:/etc/aws-parallelcluster-monitoring/dcgm:ro"
     deploy:
       resources:
         reservations:

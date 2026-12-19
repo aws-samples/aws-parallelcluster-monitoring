@@ -30,8 +30,8 @@ SLUG = "aws-samples/aws-parallelcluster-monitoring"
 ROOTS = ("/etc/parallelcluster", "/etc/aws-parallelcluster-monitoring", "/var/log", "/var/lib/prometheus", "/opt",
          "/home/ubuntu")
 OPTIONS = ("Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, "
-           "--offline, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE, --dcgm-exporter-image=IMAGE, "
-           "--no-gpu-profiling")
+           "--offline, --pushgateway=on|off, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE, "
+           "--dcgm-exporter-image=IMAGE, --no-gpu-profiling")
 USAGE = "Usage: post-install.sh [ref] [repo_slug] [options]. " + OPTIONS
 RULE = "============================================================="
 # The line above the tail that a failed install prints.
@@ -133,7 +133,7 @@ ID = '#!/bin/bash\ngrep -qxF -- "${1:-}" "${STUB}/users" 2>/dev/null\n'
 # The stand-in for installer/install.sh.
 INSTALLER = r'''#!/bin/bash
 offline="${MONITORING_OFFLINE:-0}" role="${MONITORING_ROLE:-}" size="${PROMETHEUS_RETENTION_SIZE:-}"
-echo "stand-in installer: offline=${offline} role=${role} size=${size}"
+echo "stand-in installer: offline=${offline} role=${role} size=${size} pushgateway=${PUSHGATEWAY:-}"
 echo "imds-root-only: ${MONITORING_IMDS_ROOT_ONLY:-not set}"
 echo "memory: ${PROMETHEUS_MEMORY_LIMIT:-not set}"
 echo "dcgm: image=${DCGM_EXPORTER_IMAGE:-not set} profiling=${MONITORING_GPU_PROFILING:-not set}"
@@ -393,9 +393,10 @@ class ArgumentsTest(PostInstallCase):
 
     def test_unknown_options_are_refused(self):
         for option in ("--bogus", "--compute-failure=maybe", "--compute-failure", "--prometheus-retention-size=",
-                       "--prometheus-retention-size", "--offline=yes", "-x", "--prometheus-memory-limit=",
-                       "--prometheus-memory-limit", "--prometheus-memory=6GB", "--dcgm-exporter-image=",
-                       "--dcgm-exporter-image", "--no-gpu-profiling=yes", "--no-gpu-profiling=", "--gpu-profiling"):
+                       "--prometheus-retention-size", "--offline=yes", "--pushgateway", "--pushgateway=", "-x",
+                       "--prometheus-memory-limit=", "--prometheus-memory-limit", "--prometheus-memory=6GB",
+                       "--dcgm-exporter-image=", "--dcgm-exporter-image", "--no-gpu-profiling=yes",
+                       "--no-gpu-profiling=", "--gpu-profiling"):
             for args in ((option, "localtest"), ("localtest", option)):
                 with self.subTest(args=args):
                     self.assert_refused(self.run_script(*args),
@@ -425,6 +426,36 @@ class ArgumentsTest(PostInstallCase):
 
     def test_an_empty_size_in_the_environment_is_no_size(self):
         self.assert_installed(self.run_script("localtest", PROMETHEUS_RETENTION_SIZE=""))
+
+    def test_the_pushgateway_choice_reaches_the_installer(self):
+        for value in ("on", "off"):
+            with self.subTest(option=value):
+                result = self.run_script("localtest", "--pushgateway=" + value)
+                self.assert_installed(result, pushgateway=value)
+                self.assertEqual(result.stderr, "")
+            with self.subTest(environment=value):
+                self.assert_installed(self.run_script("localtest", PUSHGATEWAY=value), pushgateway=value)
+        # Anywhere among the arguments, as every option.
+        self.assert_installed(self.run_script("--pushgateway=on", "localtest", "example/fork", "--role", "login"),
+                              "offline=0 role=login size=", pushgateway="on")
+
+    def test_without_the_option_the_installer_decides(self):
+        # No choice is handed on: the installer keeps a saved one, or off.
+        for env in ({}, {"PUSHGATEWAY": ""}):
+            with self.subTest(environment=env):
+                self.assert_installed(self.run_script("localtest", **env), pushgateway="")
+
+    def test_the_pushgateway_option_wins_over_the_environment(self):
+        self.assert_installed(self.run_script("localtest", "--pushgateway=off", PUSHGATEWAY="on"), pushgateway="off")
+        self.assert_installed(self.run_script("localtest", "--pushgateway=on", PUSHGATEWAY="maybe"), pushgateway="on")
+
+    def test_another_pushgateway_value_is_refused_before_any_download(self):
+        for value in ("maybe", "ON", "On", "1", "true", "on ", "off;id"):
+            message = "ERROR: --pushgateway must be on or off, not '%s'\n" % value
+            with self.subTest(option=value):
+                self.assert_refused(self.run_script("localtest", "--pushgateway=" + value), message)
+            with self.subTest(environment=value):
+                self.assert_refused(self.run_script("localtest", PUSHGATEWAY=value), message)
 
     def test_a_valid_memory_limit_reaches_the_installer(self):
         # installer/install.sh saves it, on head and login nodes.
@@ -1076,6 +1107,9 @@ class HandoffTest(PostInstallCase):
         log = q.read(self.log).split("\n")
         self.assertNotIn("an earlier run", log)
         output = ["stand-in installer: offline=0 role= size= pushgateway=",
+                  "imds-root-only: not set", "memory: not set", "dcgm: image=not set profiling=not set",
+                  "proxy: HTTPS_PROXY= https_proxy= HTTP_PROXY= http_proxy=", "no proxy: NO_PROXY= no_proxy= source=",
+                  "other: EXTRA= INJECTED=",
                   "files: %s" % " ".join(re.search(r"^files: (\S+) (\S+)$", result.stdout, re.M).groups()),
                   "line 1", "line 2", "line 3"]
         # The installer runs under bash -x. Its output goes to standard

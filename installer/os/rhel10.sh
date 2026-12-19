@@ -14,11 +14,10 @@ dnf -y install dnf-plugins-core
 dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
 
 # Import Docker's GPG key before dnf verifies packages, as rhel9.sh does.
-# Unlike rhel9.sh there is no fallback that turns gpgcheck off: that works
-# around a GPGME failure on some RHEL 9 AMIs (issue #41), and EL10's rpm
-# verifies signatures with rpm-sequoia. A failed import fails the install.
-# The key is downloaded first, with the retries of download (common.sh),
-# into a directory that only root can write, and rpm imports the file.
+# A failed download or import fails the install: nothing turns gpgcheck
+# off. The key is downloaded first, with the retries of download
+# (common.sh), into a directory that only root can write, and rpm imports
+# the file.
 docker_key_dir="$(mktemp -d)"
 if ! download https://download.docker.com/linux/centos/gpg "${docker_key_dir}/docker.gpg"; then
     rm -rf "${docker_key_dir}"

@@ -12,24 +12,23 @@ dnf -y install dnf-plugins-core
 
 dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
 
-# Import Docker's GPG key via rpm --import before dnf tries to verify
-# packages. This bypasses GPGME which can fail on some RHEL 9 AMIs with
-# "Invalid crypto engine" when gnupg2 isn't fully configured (issue #41).
-# If rpm --import also fails (same GPGME issue), fall back to disabling
-# gpgcheck on the Docker repo — acceptable because we fetch the repo
-# definition itself over HTTPS from docker.com.
-# The key is downloaded first, with the retries of download (common.sh),
-# into a directory that only root can write, and rpm imports the file: a
-# key that can't be downloaded fails the install, and is not taken for the
-# GPGME failure.
+# Import Docker's GPG key via rpm --import before dnf verifies packages.
+# This bypasses GPGME, which can fail on some RHEL 9 AMIs with "Invalid
+# crypto engine" when gnupg2 isn't fully configured (issue #41). The key is
+# downloaded first, with the retries of download (common.sh), into a
+# directory that only root can write, and rpm imports the file. When the
+# download or the import fails, the install stops, as on Enterprise Linux
+# 10 (rhel10.sh). Up to v3.4.4 this script then turned gpgcheck off for
+# Docker's repository, so dnf installed Docker's packages, which run as
+# root, without checking their signatures.
 docker_key_dir="$(mktemp -d)"
 if ! download https://download.docker.com/linux/centos/gpg "${docker_key_dir}/docker.gpg"; then
     rm -rf "${docker_key_dir}"
     die "Could not download Docker's GPG key from https://download.docker.com/linux/centos/gpg: ${DOWNLOAD_ERROR}"
 fi
-if ! rpm --import "${docker_key_dir}/docker.gpg" 2>/dev/null; then
-    log "WARN: rpm --import failed (GPGME issue); disabling gpgcheck for docker-ce repo"
-    sed -i 's/^gpgcheck=1/gpgcheck=0/' /etc/yum.repos.d/docker-ce.repo
+if ! rpm --import "${docker_key_dir}/docker.gpg"; then
+    rm -rf "${docker_key_dir}"
+    die "Could not import the key of Docker's repository; the install stops instead of installing Docker without signature checks"
 fi
 rm -rf "${docker_key_dir}"
 

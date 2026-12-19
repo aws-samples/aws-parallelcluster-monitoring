@@ -49,6 +49,15 @@
 #              A ref, when given, must be the version the AMI holds;
 #              repo_slug isn't used. Head and login nodes refuse it. See
 #              "Offline boot mode" in docs/custom-ami.md.
+#   --pushgateway=on|off
+#              Head and login nodes: whether the Pushgateway runs, with its
+#              scrape job in Prometheus and its /pushgateway/ route in nginx.
+#              It is saved in
+#              /etc/aws-parallelcluster-monitoring/pushgateway.env and kept by
+#              later runs. Default: off, and a run that finds it off removes
+#              the Pushgateway's container. Any other value, here or in
+#              PUSHGATEWAY, exits 2 before anything is downloaded, on every
+#              node. Compute nodes ignore it.
 #   --imds-root-only
 #              AWS PCS login nodes: let only root reach the instance
 #              metadata service, and with it the credentials of the node's
@@ -144,6 +153,10 @@ while [[ $# -gt 0 ]]; do
             export PROMETHEUS_RETENTION_SIZE="${arg#*=}" ;;
         --offline)
             OFFLINE=1 ;;
+        --pushgateway=?*)
+            # Checked below, as the environment variable is;
+            # installer/install.sh saves it.
+            export PUSHGATEWAY="${arg#*=}" ;;
         --imds-root-only)
             # installer/install.sh applies it, on AWS PCS login nodes.
             export MONITORING_IMDS_ROOT_ONLY=1 ;;
@@ -162,7 +175,7 @@ while [[ $# -gt 0 ]]; do
             # installer/install.sh saves it, on GPU compute nodes.
             export MONITORING_GPU_PROFILING=off ;;
         -*)
-            echo "ERROR: unknown option '${arg}'. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE, --dcgm-exporter-image=IMAGE, --no-gpu-profiling" >&2
+            echo "ERROR: unknown option '${arg}'. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --pushgateway=on|off, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE, --dcgm-exporter-image=IMAGE, --no-gpu-profiling" >&2
             exit 2 ;;
         *)
             npos=$((npos + 1))
@@ -180,7 +193,7 @@ if [[ "${role_given}" == 1 ]]; then
         login|compute) export MONITORING_ROLE="${role}" ;;
         *)
             echo "ERROR: --role must be login or compute, not '${role}'" >&2
-            echo "Usage: post-install.sh [ref] [repo_slug] [options]. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE, --dcgm-exporter-image=IMAGE, --no-gpu-profiling" >&2
+            echo "Usage: post-install.sh [ref] [repo_slug] [options]. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --pushgateway=on|off, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE, --dcgm-exporter-image=IMAGE, --no-gpu-profiling" >&2
             exit 2
             ;;
     esac
@@ -193,6 +206,14 @@ fi
 retention_re='^[1-9][0-9]*(B|KB|MB|GB|TB|PB|EB)$'
 if [[ -n "${PROMETHEUS_RETENTION_SIZE:-}" && ! "${PROMETHEUS_RETENTION_SIZE}" =~ ${retention_re} ]]; then
     echo "ERROR: Invalid Prometheus retention size '${PROMETHEUS_RETENTION_SIZE}': use a whole number followed by B, KB, MB, GB, TB, PB or EB, for example 20GB" >&2
+    exit 2
+fi
+# Whether the Pushgateway runs, from the option or the environment. As for
+# the size cap, a value that installer/install.sh would refuse (the same
+# two values as pushgateway_choice in installer/common.sh) stops here,
+# before the download replaces the tree.
+if [[ -n "${PUSHGATEWAY:-}" && "${PUSHGATEWAY}" != on && "${PUSHGATEWAY}" != off ]]; then
+    echo "ERROR: --pushgateway must be on or off, not '${PUSHGATEWAY}'" >&2
     exit 2
 fi
 # The memory limit of the prometheus container, from the option or the

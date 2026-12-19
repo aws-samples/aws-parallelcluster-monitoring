@@ -40,8 +40,8 @@
     also for its settings.
   - The release notes count the processes of the EFA collector of earlier
     releases as its script and its test do, and their upgrade note on
-    Docker's key names the Enterprise Linux release whose installs went on
-    without it.
+    Docker's key says how the scripts of Enterprise Linux 9 and 10 fetch
+    it, and no script turns the signature check off.
   - The README lists the sources of the proxy in the order in which
     post-install.sh takes them, and says that any failed pull gives the
     Docker daemon the proxy.
@@ -62,8 +62,13 @@
     AWS PCS node with a launch template, which joins the cluster all the
     same, and name the log that has the output of user data on a node of
     a PCS node group.
+  - The newest section of the CHANGELOG, the release that the snippets
+    name, prints the commands that the README prints, byte for byte, and
+    what it says of its Verify and Check commands follows from the
+    configuration and the scripts.
 """
 import glob
+import json
 import os
 import re
 import shutil
@@ -74,6 +79,7 @@ from urllib.parse import urlsplit
 from . import test_queries as q
 from .test_efa_metrics import COUNTERS as EFA_COUNTERS
 from .test_manual_reload import OPEN_FENCE, docs_in_scope, fenced_blocks, read
+from .test_nginx import images
 from .test_units import shell_function
 
 README = os.path.join(q.REPO, "README.md")
@@ -84,6 +90,7 @@ POST_INSTALL = os.path.join(q.REPO, "post-install.sh")
 PASSWORD_REFRESH = os.path.join(q.REPO, "custom-metrics", "refresh-grafana-password.sh")
 EXAMPLE_CONFIG = os.path.join(q.REPO, "parallelcluster-setup", "pcluster.yaml")
 COMMON_SH = os.path.join(q.REPO, "installer", "common.sh")
+HEAD_YML = os.path.join(q.REPO, "compose", "head.yml")
 COMPUTE_POLICY_FILE = os.path.join(q.REPO, "iam", "monitoring-compute-node-policy.json")
 SLURM_METRICS_DOC = os.path.join(q.REPO, "docs", "slurm-metrics.md")
 SNAPSHOT = os.path.join(q.REPO, "cost", "slurm_snapshot.py")
@@ -232,6 +239,18 @@ def installer_release():
 def release_notes():
     """The text of that section."""
     return installer_release()[1]
+
+
+def newest_section():
+    """(version, text) of the first release section of the CHANGELOG: the
+    release that is being built, or the one that was published last."""
+    lines = read(CHANGELOG).split("\n")
+    starts = [i for i, line in enumerate(lines) if line.startswith("## ")]
+    for n, start in enumerate(starts):
+        m = re.match(r"## (v\S+) ", lines[start])
+        if m:
+            return m.group(1), "\n".join(lines[start:starts[n + 1]])
+    raise AssertionError("CHANGELOG.md has no release section")
 
 
 def blocks_with(marker):
@@ -529,9 +548,9 @@ class SnippetPinTest(unittest.TestCase):
                 found.setdefault(name, []).append((ref, path))
         component = "parallelcluster-setup/build-custom-ami-component.sh"
         self.assertEqual(found, {
-            # The eleven snippets, and the one address of the `latest` choice.
+            # The sixteen snippets, and the one address of the `latest` choice.
             "README.md": [(self.version, "post-install.sh")] * 2 + [("main", "post-install.sh")]
-                         + [(self.version, "post-install.sh")] * 9,
+                         + [(self.version, "post-install.sh")] * 14,
             # The AMI build component, and a placeholder for the release
             # that an AMI holds.
             "docs/custom-ami.md": [(self.version, component)] * 3 + [("<tag>", "post-install.sh")],
@@ -563,14 +582,15 @@ class SnippetPinTest(unittest.TestCase):
         found = dict((name, versions) for name, versions in found.items() if versions)
         placeholder = "<tag-or-branch>"
         self.assertEqual(found, {
-            # Args: the quickstart's head node and queue and the two option
+            # Args: the quickstart's head node and queue and the four option
             # examples. Lifecycle arguments: the two JSON files, "Testing
-            # from a fork" and the option example. User data: the launch
-            # template, "Testing from a fork", the two option examples and
-            # the RES launch script. The lifecycle table: both columns.
-            "README.md": [self.version] * 4
-                         + [self.version] * 2 + [placeholder] + [self.version]
-                         + [self.version] + [placeholder] + [self.version] * 3
+            # from a fork" and the four option examples. User data: the
+            # launch template, "Testing from a fork", the five option
+            # examples and the RES launch script. The lifecycle table: both
+            # columns.
+            "README.md": [self.version] * 6
+                         + [self.version] * 2 + [placeholder] + [self.version] * 4
+                         + [self.version] + [placeholder] + [self.version] * 6
                          + [self.version] * 2,
             "parallelcluster-setup/pcluster.yaml": [self.version] * 2,
         })
@@ -598,6 +618,14 @@ class SnippetPinTest(unittest.TestCase):
         # build time: an Image Builder script component takes no argument.
         self.assertIn('REF="${MONITORING_REF:-latest}"',
                       read(os.path.join(q.REPO, "parallelcluster-setup", "build-custom-ami-component.sh")))
+
+    def test_the_notes_of_the_installer_release_tell_new_clusters_to_take_the_snippets(self):
+        # The snippets of a release's README name that release. The notes
+        # say so, and give `latest` as the other choice, as the README does.
+        version, notes = installer_release()
+        self.assertEqual(" ".join(list_item(notes, "New clusters:").split()),
+                         "- **New clusters:** use the snippets of this release's README, which name `%s` in both "
+                         "the Script URL and Args, or `latest` to follow the newest release." % version)
 
 
 class BroadPolicyTest(unittest.TestCase):
@@ -1059,7 +1087,7 @@ class InstallerOptionsDocsTest(unittest.TestCase):
         options = messages[0].split(", ")
         self.assertEqual(options[:4], ["--role login|compute", "--compute-failure=continue",
                                        "--prometheus-retention-size=SIZE", "--offline"])
-        self.assertEqual(len(options), 9)
+        self.assertEqual(len(options), 10)
         # The first cell of each row of the table, in the order of the message.
         rows = [line for line in section(read(README), "Installer options").split("\n")
                 if re.match(r"\| `--", line)]
@@ -1155,7 +1183,7 @@ class ProxyDocsTest(unittest.TestCase):
                       "in both", between)
         self.assertIn("end with `Cannot detect platform` and exit status 1", between)
         # The placeholder is the one of the desktop's install command.
-        self.assertIn('    %s bash "${tmp}" latest' % RES_NAME,
+        self.assertIn('    %s bash "${tmp}" %s' % (RES_NAME, example_version()),
                       section(read(README), "2. Run the exporters on the RES desktops"))
 
     def test_the_docs_say_where_a_failed_install_shows_with_a_pcs_launch_template(self):
@@ -1336,23 +1364,30 @@ class CommandBlocksTest(unittest.TestCase):
             with self.subTest(block=block.split("\n")[0]):
                 self.assertIn(block, readme)
 
-    def test_the_third_verify_command_counts_two_discoveries(self):
+    def test_the_third_verify_command_counts_the_discoveries_of_each_platform(self):
+        # prometheus.yml, of a ParallelCluster head node, has the two
+        # discoveries of the compute fleet and the head node's own. The
+        # installer adds the two of prometheus-res.yml with Amazon RES
+        # discovery on.
         prose = " ".join(release_notes().split())
-        self.assertIn("`2 refresh_interval: 1m`, or `4` with Amazon RES discovery on", prose)
-        for name in ("prometheus.yml", "prometheus-pcs.yml", "prometheus-res.yml"):
+        self.assertIn("`3 refresh_interval: 1m` on a ParallelCluster head node and `2 refresh_interval: 1m` on an "
+                      "AWS PCS login node, and two more with Amazon RES discovery on", prose)
+        for name, count in (("prometheus.yml", 3), ("prometheus-pcs.yml", 2), ("prometheus-res.yml", 2)):
             with self.subTest(config=name):
                 config = q.without_comments(read(os.path.join(q.PROMETHEUS, name)))
-                self.assertEqual(config.count("refresh_interval: 60s"), 2)
-                self.assertEqual(config.count("refresh_interval:"), 2)
+                self.assertEqual(config.count("refresh_interval: 60s"), count)
+                self.assertEqual(config.count("refresh_interval:"), count)
 
 
 class RetriedDownloadsDocsTest(unittest.TestCase):
     """The downloads that the docs say are tried again, against the calls of
     download."""
 
-    # A word of a call's two arguments, and what the docs call the file.
+    # A word of a call's two arguments, and what the docs call the file. The
+    # Compose plugin goes to a temporary file next to its place, which gets
+    # the plugin's name once its checksum matches.
     CALLS = (("${TARBALL}", "the monitoring tree"),
-             ("${COMPOSE_PLUGIN_PATH}", "the Docker Compose plugin"),
+             ("${url} ${tmp}", "the Docker Compose plugin"),
              ("${tmpdir}/${asset}", "the Slurm exporter"),
              ("https://download.docker.com/linux/", "the key of Docker's package repository"),
              ("${nvidia}/", "the key and the repository definitions of the NVIDIA Container Toolkit"))
@@ -1444,21 +1479,24 @@ class FailedComponentsDocsTest(unittest.TestCase):
 
 class DockerKeyNoteTest(unittest.TestCase):
 
-    def test_the_upgrade_note_names_the_release_whose_installs_went_on(self):
-        # Both Enterprise Linux scripts stop when Docker's key can't be
-        # downloaded. Only the script of Enterprise Linux 9 ever went on
-        # without checking signatures, as it still does when rpm can't
-        # import the key that it has: the change of behavior is that
-        # release's, and the note says so.
+    def test_the_upgrade_note_says_how_the_key_is_fetched(self):
+        # Both Enterprise Linux scripts download Docker's key with download
+        # and import the file, and stop when either fails. No script turns
+        # the signature check off: v3.4.5 took that out of the script of
+        # Enterprise Linux 9, and its notes say so. This release's note
+        # says what it changes: who fetches the key, and how often.
         scripts = dict((name, read(os.path.join(OS_SCRIPTS, name))) for name in ("rhel9.sh", "rhel10.sh"))
         for name in sorted(scripts):
             with self.subTest(script=name):
                 self.assertIn('    die "Could not download Docker\'s GPG key from ', scripts[name])
-        self.assertEqual([name for name in sorted(scripts) if "gpgcheck=0" in scripts[name]], ["rhel9.sh"])
+                self.assertIn('rpm --import "${docker_key_dir}/docker.gpg"', scripts[name])
+                self.assertNotIn("rpm --import https://", scripts[name])
+                self.assertNotIn("gpgcheck=0", scripts[name])
         notes = " ".join(read(CHANGELOG).split())
-        self.assertEqual(notes.count("**On Enterprise Linux 9, a GPG key of Docker's repository that can't be "
-                                     "downloaded fails the install,** after four attempts. Before, the install "
-                                     "went on without checking the packages' signatures."), 1)
+        self.assertEqual(notes.count("**On Enterprise Linux 9 and 10, the key of Docker's repository is downloaded "
+                                     "with four attempts,** and imported from the downloaded file. v3.4.5 let `rpm` "
+                                     "fetch the key, three times on Enterprise Linux 9 and once on Enterprise Linux "
+                                     "10."), 1)
 
 
 class FixedEntriesTest(unittest.TestCase):
@@ -1719,8 +1757,10 @@ class VersionSkewDocsTest(unittest.TestCase):
         self.assertIn('    if [[ "${REF}" == "latest" ]]; then\n        RESOLVED="$(resolve_latest)" || exit 1\n',
                       read(POST_INSTALL))
         text = " ".join(section(read(README), "Quickstart — ParallelCluster").replace("\n> ", "\n").split())
-        self.assertIn("Nodes that boot after a new release run that release, while nodes already running keep theirs.",
-                      text)
+        self.assertIn("**Or follow the newest release, with `latest`.**", text)
+        self.assertIn("Each node then installs the release that "
+                      "<https://github.com/aws-samples/aws-parallelcluster-monitoring/releases/latest> points to when "
+                      "the node boots.", text)
         self.assertIn("the nodes of a queue that installs `latest` run each new release from their next boot",
                       " ".join(section(read(README), "Installed versions").split()))
 

@@ -120,6 +120,12 @@
 #                               the names in /w/state/containers-<project>:
 #                               the containers that an up of that project
 #                               started
+#   ps ... --format {{.Image}}  as the installer lists the images of its
+#                               containers: /w/state/old-images when a
+#                               scenario wrote that file, in full with
+#                               --no-trunc, and otherwise without the
+#                               digests, as the real CLI prints a
+#                               container's image. Nothing without the file
 #   ps (any other)              prints nothing
 #   anything else               exit 0
 S=/w/state
@@ -318,10 +324,20 @@ case "${1:-}" in
             echo 'time=2026-01-01T00:00:00.000Z level=ERROR source=node_exporter.go:254 msg="listen tcp :9100: bind: address already in use" (stub: crash-loop)' >&2
         fi ;;
     ps)
-        for a in "$@"; do
-            if [[ "${a}" == label=com.docker.compose.project=* ]]; then
-                cat "${S}/containers-${a#label=com.docker.compose.project=}" 2>/dev/null
+        if [[ " $* " == *" --format {{.Image}} "* ]]; then
+            if [[ -f "${S}/old-images" ]]; then
+                if [[ " $* " == *" --no-trunc "* ]]; then
+                    cat "${S}/old-images"
+                else
+                    sed -E 's/@sha256:[0-9a-f]{64}$//' "${S}/old-images"
+                fi
             fi
-        done ;;
+        else
+            for a in "$@"; do
+                if [[ "${a}" == label=com.docker.compose.project=* ]]; then
+                    cat "${S}/containers-${a#label=com.docker.compose.project=}" 2>/dev/null
+                fi
+            done
+        fi ;;
 esac
 exit 0

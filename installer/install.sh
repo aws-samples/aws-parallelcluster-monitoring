@@ -162,6 +162,10 @@ case "${PLATFORM_NODE_TYPE}" in
         # while the Prometheus of the last install still runs: an upgrade
         # doesn't put it under a limit that it already exceeds.
         prometheus_memory="$(prometheus_memory_limit)"
+        # Whether the Pushgateway runs (pushgateway_choice): off unless
+        # --pushgateway=on, or an earlier run, turned it on. Read here for
+        # the same reason.
+        pushgateway="$(pushgateway_choice)"
         # Pick the right Prometheus config for the platform.
         if [[ "${PLATFORM}" == "pcs" ]]; then
             cp "${MONITORING_HOME}/prometheus/prometheus-pcs.yml" \
@@ -405,6 +409,10 @@ case "${PLATFORM_NODE_TYPE}" in
         cd "${MONITORING_HOME}"
         release_web_ports_from_apache2
         release_prometheus_port_from_cockpit
+        # The images that the stack's containers run now, before Compose
+        # replaces them: what this release no longer runs is removed at the
+        # end (remove_replaced_images).
+        old_images="$(stack_images monitoring-head)"
         # The images that the node doesn't have, pulled with retries before
         # Compose starts or replaces a container (pull_missing_images). When
         # one can't be pulled, the stack is as the last install left it.
@@ -514,8 +522,8 @@ case "${PLATFORM_NODE_TYPE}" in
             # --no-gpu-profiling), or that an earlier run saved
             # (dcgm_exporter_settings). An image must be dcgm-exporter 4.9.0
             # or later, because dcgm/counters.csv uses the DCGM 4.7 field
-            # names. Without one, compute.gpu.yml uses its default, 4.9.0,
-            # which covers B300. See #50.
+            # names. Without one, compute.gpu.yml uses its default, 4.10.0
+            # (DCGM 4.8.0), which covers B300. See #50.
             installing_component dcgm-exporter
             dcgm_exporter_settings
             compose_up_compute "${MONITORING_HOME}/compose/compute.gpu.yml"

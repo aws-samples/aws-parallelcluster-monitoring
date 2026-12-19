@@ -2,16 +2,17 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 #
-# Checks on every push to main and on every pull request: lint, the
-# configuration files, the dashboards and the Markdown links, the unit tests,
-# the installer, run in OS containers that have no network, and the head
-# node's containers, started in a network namespace of their own. They need
-# no AWS account and no secrets. Each step runs one command from the
+# Checks on every push to main, on every pull request and every week: lint,
+# the configuration files, the dashboards (their links, and their panels'
+# units, schema, metric sources and rates) and the Markdown links, the unit
+# tests, the installer, run in OS containers that have no network, and the
+# head node's containers, started in a network namespace of their own. They
+# need no AWS account and no secrets. Each step runs one command from the
 # repository root, so a check can be repeated locally with the same command;
 # the checks in .github/ci/check-configs.sh, the installer runs and the
-# smoke test of the head node's stack need Docker.
-# tests/README.md says what each check covers. The installer runs that
-# install from package repositories are in installer-full.yml.
+# smoke test of the head node's stack need Docker. tests/README.md says what
+# each check covers. The installer runs that install from package
+# repositories are in installer-full.yml.
 #
 # The tools are pinned here by version and SHA-256, the Python images by
 # digest, and the operating system images of the installer runs by digest in

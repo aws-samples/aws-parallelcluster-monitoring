@@ -43,13 +43,13 @@ set -euo pipefail
 
 # <os> <role> <scenario>...
 PR_SET='
-al2023     pc-head       prebaked res-twice retention fail-late fail-early offline-head logs credentials slurm-metrics
+al2023     pc-head       prebaked res-twice retention pushgateway fail-late fail-early offline-head logs credentials slurm-metrics
 al2023     pc-head       download-retry pull-retry stay-up imds-root-only proxy memory
 al2023     pc-compute    prebaked latest-redirect latest-unresolvable fail-late fail-early download-retry pull-retry
 al2023     pc-compute    stay-up proxy
 al2023     pc-compute    offline-no-marker offline-latest offline-mismatch offline-runtime-down offline-continue
 al2023     pc-gpu        offline-gpu-no-toolkit gpu-options
-al2023     pcs-login     prebaked res-twice retention fail-late credentials
+al2023     pcs-login     prebaked res-twice retention pushgateway fail-late credentials
 al2023     pcs-login     pcs-address role-tag stay-up imds-root-only memory
 al2023     pcs-compute   prebaked fail-late fail-early imds-root-only
 al2023     pcs-gpu       gpu-options

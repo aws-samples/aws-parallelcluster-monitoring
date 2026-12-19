@@ -44,10 +44,10 @@ readonly CREDS_GROUP="monitoring-creds"
 # readonly: the unit tests point it at a temporary directory.
 MONITORING_ETC_DIR=/etc/aws-parallelcluster-monitoring
 
-# Container image tags are pinned in the compose files themselves
-# (compose/{head,compute,compute.gpu}.yml). The installer does not
-# rewrite them — keeping them in compose YAML means `cat compose/*.yml`
-# is the single source of truth for what's running.
+# Container images are pinned, by version and by digest, in the compose
+# files themselves (compose/{head,compute,compute.gpu}.yml). The installer
+# does not rewrite them — keeping them in compose YAML means
+# `cat compose/*.yml` is the single source of truth for what's running.
 
 # ---------------------------------------------------------------------------
 # Logging helpers
@@ -514,6 +514,21 @@ install_nvidia_container_toolkit() {
 }
 
 # ---------------------------------------------------------------------------
+# Print the pinned SHA-256 of the Compose plugin binary of an architecture,
+# as `uname -m` names it:
+#   compose_plugin_sha256 x86_64|aarch64
+# Returns 1 for any other architecture. A function, so that a test can
+# stand in for it.
+# ---------------------------------------------------------------------------
+compose_plugin_sha256() {
+    case "$1" in
+        x86_64)  echo "${COMPOSE_PLUGIN_SHA256_X86_64}" ;;
+        aarch64) echo "${COMPOSE_PLUGIN_SHA256_AARCH64}" ;;
+        *) return 1 ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
 # Install the Docker Compose v2 plugin binary at the pinned version,
 # idempotently. Used by the OS scripts whose repos don't ship the plugin as a
 # package (Amazon Linux 2 / 2023). If the pinned version is already installed
@@ -525,7 +540,7 @@ install_nvidia_container_toolkit() {
 # doesn't match is removed, and the install stops.
 # ---------------------------------------------------------------------------
 install_compose_plugin_binary() {
-    local want="${COMPOSE_PLUGIN_VERSION#v}" have="" url
+    local want="${COMPOSE_PLUGIN_VERSION#v}" have="" arch asset expected tmp url
     if [[ -x "${COMPOSE_PLUGIN_PATH}" ]]; then
         have="$(docker compose version --short 2>/dev/null | sed 's/^v//')"
     fi
@@ -539,11 +554,20 @@ install_compose_plugin_binary() {
         || die "No pinned SHA-256 for ${asset}: the Docker Compose plugin binary is installed on x86_64 and aarch64 only"
     log "Installing Docker Compose plugin ${COMPOSE_PLUGIN_VERSION}"
     install -d -m 0755 "$(dirname "${COMPOSE_PLUGIN_PATH}")"
-    url="https://github.com/docker/compose/releases/download/${COMPOSE_PLUGIN_VERSION}/docker-compose-linux-$(uname -m)"
+    url="https://github.com/docker/compose/releases/download/${COMPOSE_PLUGIN_VERSION}/${asset}"
+    tmp="$(mktemp "${COMPOSE_PLUGIN_PATH}.XXXXXX")"
     # A download that fails leaves the plugin of another version in place.
-    download "${url}" "${COMPOSE_PLUGIN_PATH}" \
-        || die "Could not download the Docker Compose plugin ${COMPOSE_PLUGIN_VERSION} from ${url}: ${DOWNLOAD_ERROR}"
-    chmod +x "${COMPOSE_PLUGIN_PATH}"
+    if ! download "${url}" "${tmp}"; then
+        rm -f "${tmp}"
+        die "Could not download the Docker Compose plugin ${COMPOSE_PLUGIN_VERSION} from ${url}: ${DOWNLOAD_ERROR}"
+    fi
+    if ! printf '%s  %s\n' "${expected}" "${tmp}" | sha256sum -c --status -; then
+        rm -f "${tmp}"
+        die "${asset}: SHA-256 mismatch with the published checksum, refusing to install"
+    fi
+    log "Verified SHA-256 of ${asset}"
+    chmod 0755 "${tmp}"
+    mv -f "${tmp}" "${COMPOSE_PLUGIN_PATH}"
 }
 
 # ---------------------------------------------------------------------------
@@ -1385,6 +1409,101 @@ _monitoring_proxy() {
     if [[ "${http}" != "${proxy}" ]]; then also=", and ${http} for http:// addresses"; fi
     log "Proxy: ${proxy}${also} (${source}). No proxy for: ${list}"
     return 0
+}
+
+# ---------------------------------------------------------------------------
+# Print whether this head or login node runs the Pushgateway: on or off.
+# Nothing in the stack has pushed to it since v3.0, and it takes pushes
+# without authentication from every local account and every SSM
+# port-forwarding client, so it runs only where the operator turns it on.
+# The first source that gives a value wins:
+#   1. PUSHGATEWAY (post-install.sh --pushgateway=on|off). It is saved to
+#      ${MONITORING_ETC_DIR}/pushgateway.env, so later re-runs and upgrades
+#      keep it. Any value but on and off stops the install.
+#   2. The value an earlier run saved there.
+#   3. off.
+# ---------------------------------------------------------------------------
+pushgateway_choice() {
+    local env_file="${MONITORING_ETC_DIR}/pushgateway.env" saved=""
+    if [[ -n "${PUSHGATEWAY:-}" ]]; then
+        [[ "${PUSHGATEWAY}" == on || "${PUSHGATEWAY}" == off ]] \
+            || die "Invalid PUSHGATEWAY value '${PUSHGATEWAY}': use on or off"
+        if ! { install -d -m 0755 "${MONITORING_ETC_DIR}" \
+                && printf 'PUSHGATEWAY=%s\n' "${PUSHGATEWAY}" > "${env_file}.new" \
+                && chmod 0644 "${env_file}.new" \
+                && mv -f "${env_file}.new" "${env_file}"; }; then
+            die "Could not save the Pushgateway choice to ${env_file}"
+        fi
+        echo "${PUSHGATEWAY}"
+        return 0
+    fi
+    if [[ -r "${env_file}" ]]; then
+        saved="$(sed -n 's/^PUSHGATEWAY=//p' "${env_file}" | tail -n 1)" || saved=""
+        if [[ "${saved}" == on || "${saved}" == off ]]; then
+            echo "${saved}"
+            return 0
+        fi
+        warn "Ignoring ${env_file}: no valid PUSHGATEWAY line"
+    fi
+    echo off
+}
+
+# ---------------------------------------------------------------------------
+# Turn the Pushgateway on or off in the install tree, before the stack
+# starts:
+#   set_pushgateway on|off
+#   - prometheus.yml: its scrape job (prometheus/scrape-pushgateway.yml) in
+#     the block "pushgateway" (set_scrape_block), or an empty block;
+#   - nginx: its route, nginx/pushgateway.location, copied to nginx/conf.d/,
+#     where nginx.conf includes *.location, or no such file;
+#   - Compose: COMPOSE_PROFILES=pushgateway, the profile of its service in
+#     compose/head.yml, exported for the installer's compose commands, or
+#     empty.
+# With the Pushgateway off, nothing of the stack listens on 127.0.0.1:9091,
+# and any local account could. So no scrape job and no nginx route may then
+# name that port: Prometheus would store what that account serves, and
+# nginx would serve it at Grafana's origin. The running nginx and
+# Prometheus load both files when the installer reloads them.
+# ---------------------------------------------------------------------------
+set_pushgateway() {
+    local state="$1" config="${MONITORING_HOME}/prometheus/prometheus.yml"
+    local location="${MONITORING_HOME}/nginx/conf.d/pushgateway.location" snippet=""
+    if [[ "${state}" == on ]]; then
+        snippet="${MONITORING_HOME}/prometheus/scrape-pushgateway.yml"
+    fi
+    if ! set_scrape_block "${config}" pushgateway "${snippet}"; then
+        if [[ "${state}" == on ]]; then
+            warn "${config} has no pushgateway block (the lines '  # BEGIN pushgateway' and '  # END pushgateway'): keeping its scrape jobs as they are. To scrape the Pushgateway, add the job of ${snippet} to it"
+        else
+            warn "${config} has no pushgateway block (the lines '  # BEGIN pushgateway' and '  # END pushgateway'): keeping its scrape jobs as they are. The Pushgateway is off, so nothing of the stack listens on 127.0.0.1:9091: remove a job that scrapes that port"
+        fi
+    fi
+    if [[ "${state}" == on ]]; then
+        install -m 0644 "${MONITORING_HOME}/nginx/pushgateway.location" "${location}" \
+            || die "Could not install ${location}"
+        export COMPOSE_PROFILES=pushgateway
+        log "Pushgateway: on"
+    else
+        rm -f "${location}"
+        export COMPOSE_PROFILES=
+        log "Pushgateway: off (post-install.sh --pushgateway=on turns it on)"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# With the Pushgateway off, stop and remove its container: the one that a
+# release before this option always ran, or that an earlier run with
+# --pushgateway=on started. Compose leaves a container alone when its
+# service's profile isn't active, so `up -d` doesn't remove it. Called last,
+# after nginx and Prometheus have loaded a configuration without the
+# Pushgateway's route and scrape job, so that nothing of the stack points at
+# 127.0.0.1:9091 when the port becomes free. Without a container, Compose
+# prints "No stopped containers" and succeeds. A failure only warns: the
+# Pushgateway then keeps running, and no route or job leads to it.
+# ---------------------------------------------------------------------------
+remove_pushgateway_container() {
+    docker compose -f "${MONITORING_HOME}/compose/head.yml" -p monitoring-head rm --stop --force pushgateway \
+        || warn "Could not remove the Pushgateway's container: it may still run, without a route in nginx or a scrape job in Prometheus. See 'docker ps -a'"
 }
 
 # ---------------------------------------------------------------------------
@@ -2242,6 +2361,9 @@ dcgm_exporter_settings() {
 # are the failed components: on a GPU node, dcgm-exporter can fail at start,
 # when the NVIDIA runtime's hook runs, while node_exporter runs. "exporters"
 # stays when both run.
+# After an up that succeeded, the images that it replaced are removed
+# (remove_replaced_images). Not in offline mode, where the images are the
+# AMI's and nothing is pulled.
 # When Compose succeeds, a container that then doesn't stay up
 # (containers_stay_up, 3 s between its two reads) is a warning, in the
 # output and in syslog, and not a failure: a node whose image runs its own
@@ -2249,16 +2371,18 @@ dcgm_exporter_settings() {
 # metrics, and failing would keep such nodes from joining the cluster.
 # ---------------------------------------------------------------------------
 compose_up_compute() {
-    local rc=0 name down="" msg
+    local rc=0 name down="" msg old_images=""
     installing_component exporters
     if [[ "${MONITORING_OFFLINE:-0}" == 1 ]]; then
         docker compose -f "$1" -p monitoring-compute up -d --pull never || rc=$?
     elif pull_missing_images -f "$1" -p monitoring-compute; then
+        old_images="$(stack_images monitoring-compute)"
         docker compose -f "$1" -p monitoring-compute up -d || rc=$?
     else
         rc=1
     fi
     if [[ "${rc}" == 0 ]]; then
+        remove_replaced_images "$1" monitoring-compute "${old_images}"
         if ! containers_stay_up monitoring-compute 3; then
             msg="These containers of the monitoring stack don't stay up: ${CONTAINERS_NOT_UP}. The install goes on. Until they run, this node's metrics are missing, or come from the process that holds the port"
             warn "${msg}"

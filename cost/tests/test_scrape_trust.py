@@ -24,10 +24,12 @@ must reach Prometheus only from the monitoring node's own sources:
     don't listen. Each target keeps the instance label that the name gave
     it, so no series changes.
   - RuleSourceTest: every selector of prometheus/rules/pcs-compat.yml names
-    its source, MonitoringInstallFailed reads only a compute node's
-    node_exporter, and MonitoringVersionSkew that and the monitoring node's
-    own. The README's sentence on what a process on a compute node can
-    raise counts the alerts.
+    its source (the Slurm snapshot, Slurm's native series, the Slurm
+    exporter, Prometheus's up for the native jobs, or a rule output),
+    MonitoringInstallFailed reads only a compute node's node_exporter, and
+    MonitoringVersionSkew that and the monitoring node's own. The README's
+    sentence on what a process on a compute node can raise counts the
+    alerts.
   - MonitoringHealthDashboardTest: the Monitoring Health dashboard shows the
     versions that the nodes report, every selector names its job, and its
     list of compute nodes is what MonitoringVersionSkew watches.
@@ -116,12 +118,10 @@ TARGETS = (
 PER_NODE_RE = re.compile(r"node_.+|DCGM_.+")
 # Read by a dashboard or a rule, and neither reserved nor per node:
 # Prometheus's own up, the install failure that a compute node's
-# node_exporter serves, whose alert names its source, the installed version
-# that every node's node_exporter serves, whose alert and panels name their
-# sources, and dcgm_nv, a hidden query of the GPU dashboard that no exporter
-# serves.
-OTHER_NAMES = {"up", "aws_parallelcluster_monitoring_install_failed", "aws_parallelcluster_monitoring_info",
-               "dcgm_nv"}
+# node_exporter serves, whose alert names its source, and the installed
+# version that every node's node_exporter serves, whose alert and panels
+# name their sources.
+OTHER_NAMES = {"up", "aws_parallelcluster_monitoring_install_failed", "aws_parallelcluster_monitoring_info"}
 
 # Every file with static targets, and how many are on the monitoring node.
 STATIC_TARGET_FILES = (("prometheus.yml", 3), ("prometheus-pcs.yml", 3), ("prometheus-res.yml", 0),
@@ -549,23 +549,23 @@ class ReservedNamesTest(unittest.TestCase):
         dropped = sorted(n for n in names if reserved(n)) + [
             "up", "aws_parallelcluster_monitoring_install_failed", "aws_parallelcluster_monitoring_info",
             "node_textfile_mtime_seconds"]
-        for config in q.CONFIGS:
-            text = q.read(os.path.join(q.PROMETHEUS, config))
-            rules = relabel_rules(q.jobs(text)["pushgateway"])
-            with self.subTest(config=config):
-                # The first rule is the one that test_queries.py checks.
-                self.assertEqual(q.drop_rule_problems(config, text), [])
-                self.assertEqual(rules, [
-                    {"source_labels": ["__name__"], "regex": q.DROP_REGEX, "action": "drop"},
-                    {"source_labels": ["__name__"], "regex": PUSH_DROP_REGEX, "action": "drop"}])
-                # honor_labels lets a push copy any target's labels.
-                for labels in ({"job": "userjob"},
-                               {"job": "ec2_instances", "instance_name": "HeadNode", "instance": "10.0.0.10:9100"},
-                               {"job": "slurm_openmetrics", "instance": "localhost:6820"}):
-                    self.assertEqual([n for n in dropped if relabel(rules, dict(labels, __name__=n)) is not None],
-                                     [])
-                    for name in ("node_cpu_seconds_total", "DCGM_FI_DEV_GPU_UTIL", "my_metric"):
-                        self.assertIsNotNone(relabel(rules, dict(labels, __name__=name)), name)
+        # The job as the installer puts it into both configurations when
+        # the Pushgateway is on.
+        text = q.pushgateway_fragment()
+        rules = relabel_rules(q.jobs(text)["pushgateway"])
+        # The first rule is the one that test_queries.py checks.
+        self.assertEqual(q.drop_rule_problems(q.PUSHGATEWAY_FRAGMENT, text), [])
+        self.assertEqual(rules, [
+            {"source_labels": ["__name__"], "regex": q.DROP_REGEX, "action": "drop"},
+            {"source_labels": ["__name__"], "regex": PUSH_DROP_REGEX, "action": "drop"}])
+        # honor_labels lets a push copy any target's labels.
+        for labels in ({"job": "userjob"},
+                       {"job": "ec2_instances", "instance_name": "HeadNode", "instance": "10.0.0.10:9100"},
+                       {"job": "slurm_openmetrics", "instance": "localhost:6820"}):
+            with self.subTest(labels=labels):
+                self.assertEqual([n for n in dropped if relabel(rules, dict(labels, __name__=n)) is not None], [])
+                for name in ("node_cpu_seconds_total", "DCGM_FI_DEV_GPU_UTIL", "my_metric"):
+                    self.assertIsNotNone(relabel(rules, dict(labels, __name__=name)), name)
 
 
 class SameNodeTargetsTest(unittest.TestCase):

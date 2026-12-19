@@ -133,7 +133,7 @@ Build:
 >     AdditionalIamPolicies:
 >       - Policy: arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess
 > ```
-> **Newer GPUs (e.g. B300):** the default `dcgm-exporter` image (4.9.0, with DCGM 4.7.0) covers B300. To pre-bake a different build, set `DCGM_EXPORTER_IMAGE` (by digest, to bypass the Docker 29.x OCI-index pull issue) in the component's environment — the script honors it, same as the boot-time installer. The override must be dcgm-exporter 4.9.0 or later, because `dcgm/counters.csv` uses the DCGM 4.7 field names. The AMI then holds only that image, so name the same image at boot, with `--dcgm-exporter-image=IMAGE` in the queue's `Args`: without it, a node pulls the default image at boot, and a node in the [offline boot mode](#offline-boot-mode) fails.
+> **Newer GPUs (e.g. B300):** the default `dcgm-exporter` image (4.10.0, with DCGM 4.8.0) covers B300. To pre-bake a different build, set `DCGM_EXPORTER_IMAGE` (by digest, to bypass the Docker 29.x OCI-index pull issue) in the component's environment — the script honors it, same as the boot-time installer. The override must be dcgm-exporter 4.9.0 or later, because `dcgm/counters.csv` uses the DCGM 4.7 field names. The AMI then holds only that image, so name the same image at boot, with `--dcgm-exporter-image=IMAGE` in the queue's `Args`: without it, a node pulls the default image at boot, and a node in the [offline boot mode](#offline-boot-mode) fails.
 
 ## Step 4 — Build the image
 

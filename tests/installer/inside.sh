@@ -638,7 +638,7 @@ case "${SCENARIO}" in
     opts)
         [[ "${ROLE}" == pc-compute ]] || setup_error "opts needs pc-compute"
         fake_runtime=1 ;;
-    retention|memory)
+    retention|memory|pushgateway)
         [[ "${monitoring_node}" == 1 ]] || setup_error "${SCENARIO} needs a head or login role"
         fake_runtime=1 ;;
     apt-lock)
@@ -797,6 +797,9 @@ version_checks() {
     check "$1 log has 'Monitoring version of this node: localtest (${VERSION_PROM}, for Prometheus)'" \
         has_line "[monitoring-install] Monitoring version of this node: localtest (${VERSION_PROM}, for Prometheus)" "${LOG}"
 }
+# The Pushgateway choice that the installer saves (pushgateway_choice).
+PUSHGATEWAY_ENV=/etc/aws-parallelcluster-monitoring/pushgateway.env
+PUSHGATEWAY_RM="docker compose -f ${TREE}/compose/head.yml -p monitoring-head rm --stop --force pushgateway"
 # Checks of the head and login stack after an install (log in ${LOG}): how
 # the installer starts nginx, reloads nginx and Prometheus, and what it
 # leaves on the node for Grafana's socket, the containers' AWS credentials
@@ -893,6 +896,18 @@ role_checks() {
     check_eq "[common] ${TREE}/.installed-ref: the version that post-install.sh downloaded" \
         "$(cat "${TREE}/.installed-ref" 2>/dev/null)" localtest
     version_checks "[common]"
+    # The installer's trace goes to the install log, which only root can
+    # read, and not to what post-install.sh prints: on a node, that ends in
+    # cfn-init.log and CloudWatch Logs, or in the lifecycle action's log.
+    check "[common] what post-install.sh printed has no line of the installer's trace" \
+        no_trace "/w/${last_label}.out" "/w/${last_label}.err"
+    check "[common] the install log has the installer's trace" grep -q -E '^\+ ' "${LOG}"
+    # It goes there to the end: the installer's shell keeps tracing to the
+    # log after it took BASH_XTRACEFD out of its environment (trace_checks).
+    check "[common] the install log has the trace of the installer's last command ('+ log Done.')" \
+        has_text '+ log Done.' "${LOG}"
+    check "[common] post-install.sh printed the installer's output ('[monitoring-install] Done.' last)" \
+        ends_done "/w/${last_label}.out"
     if [[ "${ROLE}" == pcsla-* ]]; then
         check "[pcsla] log has 'PCS identity from node lifecycle action: cluster ${PCS_CLUSTER}, node group ${LA_GROUP}, role ${node_type} (${LA_ROLE_SOURCE})'" \
             has_text "[monitoring-install] PCS identity from node lifecycle action: cluster ${PCS_CLUSTER}, node group ${LA_GROUP}, role ${node_type} (${LA_ROLE_SOURCE})" "${LOG}"
@@ -994,6 +1009,13 @@ scenario_default() {
     # and on images with curl-minimal the package curl conflicts with it.
     check_not "[os] no dnf, yum or apt-get call names the package bc or curl" \
         grep -q -E ' (bc|curl)( |$)' "${S}/pkg-calls"
+    if [[ "${ID}" == amzn ]]; then
+        # Amazon Linux has no package of the Compose plugin: the installer
+        # downloads the binary and installs it only when its SHA-256 is the
+        # pinned one.
+        check "[os] log has 'Verified SHA-256 of docker-compose-linux-x86_64'" \
+            has_text '[monitoring-install] Verified SHA-256 of docker-compose-linux-x86_64' "${LOG}"
+    fi
     owner="$(stat -c %U "${TREE}" 2>/dev/null)"
     check_eq "[user] owner of the monitoring tree" "${owner:-none}" "${user}"
     check "[user] ${user} is in the docker group" bash -c "id -nG '${user}' | tr ' ' '\n' | grep -qx docker"
@@ -1335,7 +1357,7 @@ scenario_fail_early() {
 }
 
 # The options that the unknown-option message lists.
-OPTIONS_LIST="Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE, --dcgm-exporter-image=IMAGE, --no-gpu-profiling"
+OPTIONS_LIST="Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --pushgateway=on|off, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE, --dcgm-exporter-image=IMAGE, --no-gpu-profiling"
 fetched_localtest() { has_line "curl GET https://github.com/${SLUG}/archive/refs/tags/localtest.tar.gz rc=0" "${S}/curl-calls"; }
 # role_refused <label> <value>: --role with a bad value exits 2 before any
 # download, with its message and the usage line.
@@ -1380,7 +1402,7 @@ scenario_opts() {
     local err
     : > "${S}/curl-calls"
     : > "${S}/logger-calls"
-    for opt in --bogus --compute-failure=maybe --compute-failure --prometheus-retention-size= --prometheus-retention-size --offline=yes --imds-root-only=yes --proxy --proxy= \
+    for opt in --bogus --compute-failure=maybe --compute-failure --prometheus-retention-size= --prometheus-retention-size --offline=yes --pushgateway --pushgateway= --imds-root-only=yes --proxy --proxy= \
                --prometheus-memory-limit --prometheus-memory-limit= --dcgm-exporter-image --dcgm-exporter-image= --no-gpu-profiling=yes; do
         post_install unknown localtest "${opt}"
         err=/w/unknown.err
@@ -1398,6 +1420,15 @@ scenario_opts() {
     check_eq "[opts] PROMETHEUS_RETENTION_SIZE=0GB: rc" "${rc}" 2
     check "[opts] PROMETHEUS_RETENTION_SIZE=0GB: stderr names '0GB'" \
         has_line "ERROR: Invalid Prometheus retention size '0GB': use a whole number followed by B, KB, MB, GB, TB, PB or EB, for example 20GB" /w/badsize-env.err
+    # So does a Pushgateway choice other than on or off.
+    post_install badpush localtest --pushgateway=maybe
+    check_eq "[opts] '--pushgateway=maybe': rc" "${rc}" 2
+    check "[opts] '--pushgateway=maybe': stderr has \"ERROR: --pushgateway must be on or off, not 'maybe'\"" \
+        has_line "ERROR: --pushgateway must be on or off, not 'maybe'" /w/badpush.err
+    PUSHGATEWAY=yes post_install badpush-env localtest
+    check_eq "[opts] PUSHGATEWAY=yes: rc" "${rc}" 2
+    check "[opts] PUSHGATEWAY=yes: stderr names 'yes'" \
+        has_line "ERROR: --pushgateway must be on or off, not 'yes'" /w/badpush-env.err
     # So does a proxy address that isn't one.
     post_install badproxy localtest --proxy=proxy.example.com:3128
     check_eq "[opts] '--proxy=proxy.example.com:3128': rc" "${rc}" 2
@@ -1728,6 +1759,121 @@ scenario_memory() {
     check_not "[memory] after: docker-calls has no 'inspect -f {{.HostConfig.Memory}} prometheus'" \
         has_text '{{.HostConfig.Memory}}' "${S}/docker-calls"
     rm -f "${S}/prometheus-memory" "${S}/prometheus-rss"
+}
+
+# ---------------------------------------------------------------------------
+# --pushgateway / PUSHGATEWAY
+# ---------------------------------------------------------------------------
+# pushgateway_state <label> <on|off> [output file]: what the last install
+# left for the Pushgateway. docker-calls and curl-calls hold that run only.
+pushgateway_state() {
+    local l="$1" want="$2" out="${3:-${LOG}}" cfg="${TREE}/prometheus/prometheus.yml"
+    local location="${TREE}/nginx/conf.d/pushgateway.location" calls="${S}/docker-calls" up_all reload removed
+    up_all="$(first_line "docker compose -f ${TREE}/compose/head.yml -p monitoring-head up -d" "${calls}")"
+    reload="$(first_line "docker exec nginx nginx -s reload" "${calls}")"
+    removed="$(first_line "${PUSHGATEWAY_RM}" "${calls}")"
+    check "[pushgateway] ${l}: docker-calls has the stack's 'up -d'" test -n "${up_all}"
+    check_eq "[pushgateway] ${l}: BEGIN and END pushgateway lines in prometheus.yml" \
+        "$(grep -c -x -E '  # (BEGIN|END) pushgateway' "${cfg}" || true)" 2
+    if [[ "${want}" == on ]]; then
+        check_eq "[pushgateway] ${l}: pushgateway jobs in prometheus.yml" "$(count_text "job_name: 'pushgateway'" "${cfg}")" 1
+        check_eq "[pushgateway] ${l}: drop rules between the BEGIN and END lines" \
+            "$(sed -n '/^  # BEGIN pushgateway$/,/^  # END pushgateway$/p' "${cfg}" | grep -c -x -F '        action: drop' || true)" 2
+        check "[pushgateway] ${l}: the job scrapes 127.0.0.1:9091" has_line "      - targets: ['127.0.0.1:9091']" "${cfg}"
+        check "[pushgateway] ${l}: nginx/conf.d/pushgateway.location is nginx/pushgateway.location" \
+            same_content "${TREE}/nginx/pushgateway.location" "${location}"
+        check_eq "[pushgateway] ${l}: its mode" "$(stat -c %a "${location}" 2>/dev/null)" 644
+        check "[pushgateway] ${l}: output has 'Pushgateway: on'" has_line '[monitoring-install] Pushgateway: on' "${out}"
+        check "[pushgateway] ${l}: the container is not removed" test -z "${removed}"
+        check "[pushgateway] ${l}: curl-calls has the DELETE of the legacy push group, which needs the Pushgateway" \
+            has_line 'curl DELETE http://127.0.0.1:9091/metrics/job/cost rc=0' "${S}/curl-calls"
+    else
+        check_eq "[pushgateway] ${l}: pushgateway jobs in prometheus.yml" "$(count_text "job_name: 'pushgateway'" "${cfg}")" 0
+        check_not "[pushgateway] ${l}: prometheus.yml names port 9091 nowhere outside its comments" \
+            grep -q -F '9091' <<<"$(grep -v -E '^ *#' "${cfg}")"
+        check "[pushgateway] ${l}: no nginx/conf.d/pushgateway.location" test ! -e "${location}"
+        check "[pushgateway] ${l}: output has 'Pushgateway: off (post-install.sh --pushgateway=on turns it on)'" \
+            has_line '[monitoring-install] Pushgateway: off (post-install.sh --pushgateway=on turns it on)' "${out}"
+        check "[pushgateway] ${l}: 'compose … rm --stop --force pushgateway' comes after the stack's 'up -d' and nginx's reload" \
+            test -n "${removed}" -a -n "${reload}" -a "${removed:-0}" -gt "${up_all:-0}" -a "${removed:-0}" -gt "${reload:-0}"
+        check_not "[pushgateway] ${l}: curl-calls has no request to the Pushgateway's port" \
+            grep -q -F 'http://127.0.0.1:9091/' "${S}/curl-calls"
+    fi
+    check_not "[pushgateway] ${l}: no 'docker rm', 'stop' or 'kill' of a container by name" \
+        grep -q -E '^docker (kill|stop|rm)( |$)' "${calls}"
+    save_config "pushgateway-${l}"
+}
+# pushgateway_saved <label> <on|off>: the choice that the installer saved.
+pushgateway_saved() {
+    check_eq "[pushgateway] $1: ${PUSHGATEWAY_ENV} owner, group and mode" \
+        "$(stat -c '%u:%g %a' "${PUSHGATEWAY_ENV}" 2>/dev/null)" "0:0 644"
+    check_eq "[pushgateway] $1: ${PUSHGATEWAY_ENV}" "$(cat "${PUSHGATEWAY_ENV}" 2>/dev/null)" "PUSHGATEWAY=$2"
+}
+pushgateway_reset_calls() { : > "${S}/docker-calls"; : > "${S}/curl-calls"; }
+scenario_pushgateway() {
+    local before
+    unset PUSHGATEWAY
+    pushgateway_reset_calls
+    post_install boot localtest
+    check_rc "[pushgateway] boot: post-install" "${rc}" /w/boot.out /w/boot.err
+    check "[pushgateway] boot: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    role_checks
+    pushgateway_state boot off
+    check "[pushgateway] boot: no ${PUSHGATEWAY_ENV} (nothing was chosen)" test ! -e "${PUSHGATEWAY_ENV}"
+
+    # Turned on in place, as the README shows.
+    pushgateway_reset_calls
+    PUSHGATEWAY=on installer on
+    check_rc "[pushgateway] on: install.sh with PUSHGATEWAY=on" "${rc}" /w/on.out
+    check "[pushgateway] on: output ends with '[monitoring-install] Done.'" ends_done /w/on.out
+    pushgateway_state on on /w/on.out
+    pushgateway_saved on on
+
+    # Later runs keep it on: an install.sh re-run, and a post-install.sh
+    # re-run, which installs a new tree, as an upgrade does.
+    pushgateway_reset_calls
+    installer keep
+    check_rc "[pushgateway] keep: install.sh without the variable" "${rc}" /w/keep.out
+    pushgateway_state keep on /w/keep.out
+    pushgateway_saved keep on
+    pushgateway_reset_calls
+    post_install upgrade localtest
+    check_rc "[pushgateway] upgrade: post-install.sh re-run without the option" "${rc}" /w/upgrade.out /w/upgrade.err
+    check "[pushgateway] upgrade: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    pushgateway_state upgrade on
+    pushgateway_saved upgrade on
+
+    # Off again, with the option.
+    pushgateway_reset_calls
+    post_install off localtest --pushgateway=off
+    check_rc "[pushgateway] off: post-install.sh --pushgateway=off" "${rc}" /w/off.out /w/off.err
+    check "[pushgateway] off: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    pushgateway_state off off
+    pushgateway_saved off off
+
+    # Another value stops post-install.sh before any download.
+    before="$(tree_digest "${TREE}")"
+    pushgateway_reset_calls
+    post_install bad-opt localtest --pushgateway=maybe
+    check_eq "[pushgateway] bad-opt: post-install.sh --pushgateway=maybe rc" "${rc}" 2
+    check "[pushgateway] bad-opt: stderr has \"ERROR: --pushgateway must be on or off, not 'maybe'\"" \
+        has_line "ERROR: --pushgateway must be on or off, not 'maybe'" /w/bad-opt.err
+    check "[pushgateway] bad-opt: no curl call (nothing downloaded)" test ! -s "${S}/curl-calls"
+    check "[pushgateway] bad-opt: no docker call" test ! -s "${S}/docker-calls"
+    check "[pushgateway] bad-opt: no install log written" test ! -e "${LOG}"
+    check_eq "[pushgateway] bad-opt: ${TREE} unchanged (paths, modes, owners, mtimes, contents)" "$(tree_digest "${TREE}")" "${before}"
+    pushgateway_saved bad-opt off
+
+    # And install.sh, in place, before it changes prometheus.yml or the stack.
+    before="$(sha256sum < "${TREE}/prometheus/prometheus.yml")"
+    pushgateway_reset_calls
+    PUSHGATEWAY=maybe installer bad-env
+    check_rc_nonzero "[pushgateway] bad-env: install.sh with PUSHGATEWAY=maybe" "${rc}"
+    check "[pushgateway] bad-env: output has \"[monitoring-install][ERROR] Invalid PUSHGATEWAY value 'maybe': use on or off\"" \
+        has_line "[monitoring-install][ERROR] Invalid PUSHGATEWAY value 'maybe': use on or off" /w/bad-env.out
+    check_not "[pushgateway] bad-env: no 'compose … up' call" grep -q -E '^docker compose .* up( |$)' "${S}/docker-calls"
+    check_eq "[pushgateway] bad-env: prometheus.yml unchanged" "$(sha256sum < "${TREE}/prometheus/prometheus.yml")" "${before}"
+    pushgateway_saved bad-env off
 }
 
 # ---------------------------------------------------------------------------
@@ -2338,8 +2484,10 @@ scenario_pull_retry() {
         check "[pull] flaky${n}: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
         # The images of the rendered file, from the pinned Compose itself.
         images="$(/usr/local/libexec/monitoring-installer-test/docker-compose -f "${file}" config --images 2>/dev/null)"
+        # Five on a head node: the Pushgateway is off, so Compose doesn't
+        # list its image, and the installer doesn't pull it.
         check_eq "[pull] flaky${n}: images of ${file##*/}" "$(grep -c . <<<"${images}")" \
-            "$([[ "${monitoring_node}" == 1 ]] && echo 6 || echo 1)"
+            "$([[ "${monitoring_node}" == 1 ]] && echo 5 || echo 1)"
         while read -r image; do
             check_eq "[pull] flaky${n}: pulls of ${image}" "$(pulls_of "${image}")" "$((n + 1))"
             check "[pull] flaky${n}: ${image}: '... attempt 2 of 3 in 15 s'" \
@@ -3210,8 +3358,10 @@ gpu_state() {
         "monitoring-compute DCGM_EXPORTER_IMAGE=${image} DCGM_COUNTERS_FILE=${counters}"
     rendered="$(DCGM_EXPORTER_IMAGE="${image}" DCGM_COUNTERS_FILE="${counters}" \
         /usr/local/libexec/monitoring-installer-test/docker-compose -f "${TREE}/compose/compute.gpu.yml" config 2>&1)"
-    check "[gpu-options] ${l}: with that, Compose mounts dcgm/${counters} as the counters file of dcgm-exporter" \
-        grep -q -x -F -- "        source: ${TREE}/dcgm/${counters}" <<<"${rendered}"
+    check "[gpu-options] ${l}: with that, Compose mounts the tree's dcgm directory for dcgm-exporter" \
+        grep -q -x -F -- "        source: ${TREE}/dcgm" <<<"${rendered}"
+    check "[gpu-options] ${l}: and names dcgm/${counters} of it as the counters file in dcgm-exporter's command" \
+        grep -q -x -F -- "      - /etc/aws-parallelcluster-monitoring/dcgm/${counters}" <<<"${rendered}"
     check "[gpu-options] ${l}: that file is in the tree" test -s "${TREE}/dcgm/${counters}"
     if [[ -n "${image}" ]]; then
         check "[gpu-options] ${l}: and runs dcgm-exporter from ${image}" grep -q -x -F -- "    image: ${image}" <<<"${rendered}"
@@ -3352,6 +3502,12 @@ scenario_prebaked() {
     [[ "${monitoring_node}" == 1 ]] && compose_file="${TREE}/compose/head.yml"
     for phase in boot rerun; do
         : > "${S}/pkg-calls"
+        if [[ "${phase}" == rerun ]]; then
+            # As on an upgrade: one of the node's containers runs an image
+            # that the tree no longer names, the others the tree's images.
+            { echo "${old_image}"; docker compose -f "${compose_file}" config --images; } > "${S}/old-images"
+            : > "${S}/docker-calls"
+        fi
         if [[ "${phase}" == rerun && "${monitoring_node}" == 1 ]]; then
             # A script of an earlier release that this one no longer has:
             # the download adds and replaces files in the tree, and removes
@@ -3398,8 +3554,13 @@ scenario_prebaked() {
     # The re-run removed the replaced image, and only that one.
     check_eq "[rerun] images that the node's containers ran before the re-run" "$(wc -l < "${S}/old-images")" \
         "$(($(grep -c -E '^ +image: ' "${compose_file}") - $(grep -c -E "^ +profiles: " "${compose_file}") + 1))"
-    check_eq "[rerun] docker-calls: 'docker image' calls" "$(grep -E '^docker image ' "${S}/docker-calls")" \
+    # 'docker image inspect' is the installer's look at each image of the
+    # file before it starts Compose (pull_missing_images): the node has
+    # them all, so nothing is pulled.
+    check_eq "[rerun] docker-calls: 'docker image' calls other than 'inspect'" \
+        "$(grep -E '^docker image ' "${S}/docker-calls" | grep -v -E '^docker image inspect ')" \
         "docker image rm ${old_image}"
+    check_not "[rerun] docker-calls has no 'docker pull' call" grep -q -E '^docker pull ' "${S}/docker-calls"
     check "[rerun] log has 'Removed image ${old_image}, which this release no longer runs'" \
         has_line "[monitoring-install] Removed image ${old_image}, which this release no longer runs" "${LOG}"
     check_eq "[rerun] post-install.sh work dirs left in /tmp" "$(workdirs_left)" 0
@@ -3418,6 +3579,7 @@ case "${SCENARIO}" in
     fail-dcgm)              scenario_fail_dcgm ;;
     opts)                   scenario_opts ;;
     retention)              scenario_retention ;;
+    pushgateway)            scenario_pushgateway ;;
     memory)                 scenario_memory ;;
     download-retry)         scenario_download_retry ;;
     pull-retry)             scenario_pull_retry ;;

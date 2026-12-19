@@ -32,7 +32,7 @@ case "${ID}:${VERSION_ID}" in
         # the Rocky Linux image gets curl, and Red Hat's keeps curl-minimal,
         # as Amazon Linux 2023 does. The package curl conflicts with
         # curl-minimal, so an OS script that asks for curl fails there, as
-        # installer/os/rhel9.sh did up to v3.4.4.
+        # installer/os/rhel9.sh did while its package list named curl.
         if [[ "${ID}" == rocky ]] && rpm -q curl-minimal >/dev/null 2>&1; then
             dnf -y -q install --allowerasing curl
         fi

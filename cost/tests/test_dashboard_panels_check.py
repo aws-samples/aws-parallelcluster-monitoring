@@ -287,6 +287,20 @@ class RepositoryTest(unittest.TestCase):
             status = cdp.main(["--root", q.REPO])
         self.assertEqual(status, 0, out.getvalue())
 
+    def test_the_installer_writes_the_names_that_its_list_gives(self):
+        # .github/ci/metric-names/installer.txt: the series of the installed
+        # version and of a kept failure, which the installer and
+        # post-install.sh write as textfiles of node_exporter.
+        path = os.path.join(q.REPO, ".github", "ci", "metric-names", "installer.txt")
+        names = [line for line in q.read(path).split("\n") if line and not line.startswith("#")]
+        self.assertEqual(names, ["aws_parallelcluster_monitoring_info",
+                                 "aws_parallelcluster_monitoring_install_failed"])
+        writers = (q.read(os.path.join(q.REPO, "installer", "common.sh")),
+                   q.read(os.path.join(q.REPO, "post-install.sh")))
+        for name, writer in zip(names, writers):
+            with self.subTest(name=name):
+                self.assertIn("# TYPE %s gauge" % name, writer)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,14 +13,18 @@
 #                Pushgateway's scrape job; promtool check rules on
 #                prometheus/rules/; promtool test rules on every rule unit
 #                test file; promtool check rules on the dashboards' queries
-#   compose      docker compose config on the rendered compose files, and
-#                the head node's listen addresses, Grafana's Unix socket,
-#                Prometheus's configuration mount and memory limit,
-#                credential-group grants, how the containers that call AWS
-#                get credentials and the saved proxy, the image pins, and
-#                the image and the counters file of dcgm-exporter with and
-#                without the installer's two options for GPU nodes
-#   nginx        nginx -T on nginx/conf.d, and check-nginx-proxy.py on its
+#   compose      docker compose config on the rendered compose files, with
+#                and without the Pushgateway's profile, and the head node's
+#                listen addresses, Grafana's Unix socket, its outbound
+#                connections, apps and session cookie, Prometheus's
+#                configuration mount and memory limit, credential-group
+#                grants, how the containers that call AWS get credentials
+#                and the saved proxy, log rotation, the image pins, which
+#                services share the host's PID namespace, and the image and
+#                the counters file of dcgm-exporter with and without the
+#                installer's two options for GPU nodes
+#   nginx        nginx -T on nginx/conf.d, without and with the
+#                Pushgateway's route, and check-nginx-proxy.py on its
 #                output: every proxy_pass target is the listen address or
 #                the Unix socket of a service in the matching rendering of
 #                compose/head.yml
@@ -198,14 +202,15 @@ render_compose() {
         -e "s|__PROMETHEUS_MEMORY_LIMIT__|${PROMETHEUS_MEMORY_LIMIT}|g" \
         "compose/$1.yml" > "${TMP}/$1.yml"
     no_placeholders "${TMP}/$1.yml"
-    echo "== docker compose config: compose/$1.yml"
+    echo "== docker compose config: compose/$1.yml${profiles:+ with COMPOSE_PROFILES=${profiles}}"
     # install.sh exports DCGM_EXPORTER_IMAGE, empty unless the node was
     # given an image, and DCGM_COUNTERS_FILE (dcgm_exporter_settings in
     # installer/common.sh): here, a node without either option.
     # head.yml's env_file exists only on the node, so environment files
     # aren't read.
-    DCGM_EXPORTER_IMAGE="" DCGM_COUNTERS_FILE=counters.csv "${compose[@]}" -f "${TMP}/$1.yml" -p ci config \
-        --no-env-resolution --format json > "${TMP}/$1.json"
+    COMPOSE_PROFILES="${profiles}" DCGM_EXPORTER_IMAGE="" DCGM_COUNTERS_FILE=counters.csv \
+        "${compose[@]}" -f "${TMP}/$1.yml" -p ci config \
+        --no-env-resolution --format json > "${TMP}/${out}.json"
 }
 
 check_compose() {
@@ -216,6 +221,8 @@ check_compose() {
     for f in head compute compute.gpu; do
         render_compose "${f}"
     done
+    # The head node with the Pushgateway on (post-install.sh --pushgateway=on).
+    render_compose head head-pushgateway pushgateway
     # compose/compute.gpu.yml twice more: without the two variables, as the
     # AMI build runs Compose, and for a node whose install got
     # --dcgm-exporter-image and --no-gpu-profiling.
@@ -324,30 +331,35 @@ check_compose() {
            and ([.services | to_entries[]
                  | select((.value.env_file // []) | map(.path) | index(\"/etc/aws-parallelcluster-monitoring/proxy.env\") != null)
                  | .key] | sort) == \$aws"
-    expect head "no service reads the static credentials file or takes keys from its environment" \
-        '[.services[] | (.environment // {}) | to_entries[]
-          | select(.value == "/run/prometheus-ec2-creds/credentials"
-                   or (.key | test("^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)$")))] == []'
+    for f in head head-pushgateway; do
+        expect "${f}" "no service reads the static credentials file or takes keys from its environment" \
+            '[.services[] | (.environment // {}) | to_entries[]
+              | select(.value == "/run/prometheus-ec2-creds/credentials"
+                       or (.key | test("^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)$")))] == []'
+    done
     expect compute.gpu "the default dcgm-exporter image is pinned by digest" \
         '.services["dcgm-exporter"].image | test("@sha256:[0-9a-f]{64}$")'
-    # The counters file of dcgm-exporter, which the installer names in
-    # DCGM_COUNTERS_FILE: every counter, or without the profiling metrics.
-    local counters='[.services["dcgm-exporter"].volumes[] | {type, source, target, read_only}]
-         == [{"type":"bind","source":"/opt/aws-parallelcluster-monitoring/dcgm/COUNTERS","target":"/etc/dcgm-exporter/counters.csv","read_only":true}]'
-    expect compute.gpu "dcgm-exporter reads the install tree's dcgm/counters.csv, read-only" \
-        "${counters/COUNTERS/counters.csv}"
+    # The counters file of dcgm-exporter. The container mounts the install
+    # tree's dcgm directory, read-only, and its command names the file in
+    # it, which the installer gives in DCGM_COUNTERS_FILE: every counter,
+    # or without the profiling metrics.
+    local mount='[.services["dcgm-exporter"].volumes[] | {type, source, target, read_only}]
+         == [{"type":"bind","source":"/opt/aws-parallelcluster-monitoring/dcgm","target":"/etc/aws-parallelcluster-monitoring/dcgm","read_only":true}]'
+    local counters='.services["dcgm-exporter"].command == ["-f", "/etc/aws-parallelcluster-monitoring/dcgm/COUNTERS"]'
+    expect compute.gpu "dcgm-exporter mounts the install tree's dcgm directory, read-only" "${mount}"
+    expect compute.gpu "dcgm-exporter reads dcgm/counters.csv of that directory" "${counters/COUNTERS/counters.csv}"
     expect compute.gpu-options "with --no-gpu-profiling, dcgm-exporter reads dcgm/counters-no-profiling.csv" \
         "${counters/COUNTERS/counters-no-profiling.csv}"
     expect compute.gpu-options "with --dcgm-exporter-image, dcgm-exporter runs that image" \
         ".services[\"dcgm-exporter\"].image == \"${DCGM_IMAGE_OPTION}\""
-    # The image and the mount are all that the options change, and without
-    # the variables Compose renders what it renders for a node without
-    # the options.
+    # The image and the command are all that the options change, and
+    # without the variables Compose renders what it renders for a node
+    # without the options.
     cmp -s "${TMP}/compute.gpu.json" "${TMP}/compute.gpu-unset.json" \
         || fail "compute.gpu: without DCGM_EXPORTER_IMAGE and DCGM_COUNTERS_FILE, Compose renders another file than with an empty image and counters.csv"
     echo "ok   compute.gpu: without the two variables, as in the AMI build, Compose renders the same file"
-    [[ "$(jq -S 'del(.services["dcgm-exporter"].image, .services["dcgm-exporter"].volumes)' "${TMP}/compute.gpu.json")" \
-        == "$(jq -S 'del(.services["dcgm-exporter"].image, .services["dcgm-exporter"].volumes)' "${TMP}/compute.gpu-options.json")" ]] \
+    [[ "$(jq -S 'del(.services["dcgm-exporter"].image, .services["dcgm-exporter"].command)' "${TMP}/compute.gpu.json")" \
+        == "$(jq -S 'del(.services["dcgm-exporter"].image, .services["dcgm-exporter"].command)' "${TMP}/compute.gpu-options.json")" ]] \
         || fail "compute.gpu: the two options change more than the image and the counters file of dcgm-exporter"
     echo "ok   compute.gpu: the two options change the image and the counters file of dcgm-exporter, and nothing else"
     # Compose pulls an image only when the node doesn't have it. A tag that

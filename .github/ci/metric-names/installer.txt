@@ -1,0 +1,9 @@
+# The metric names that the installer writes itself, to node_exporter's
+# textfile directory (/var/lib/prometheus/node-exporter):
+#   - the version that the node installed, at the end of every install that
+#     succeeds (write_version_metric in installer/common.sh);
+#   - the component of a failed install that --compute-failure=continue kept
+#     (post-install.sh).
+# .github/ci/check-dashboard-panels.py takes these names as produced.
+aws_parallelcluster_monitoring_info
+aws_parallelcluster_monitoring_install_failed

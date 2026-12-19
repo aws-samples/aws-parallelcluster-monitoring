@@ -574,7 +574,11 @@ class GpuTest(unittest.TestCase):
         service = text[text.index("\n  dcgm-exporter:\n"):]
         command = re.search(r'^    command:\n((?:      - "[^"\n]*"\n)+)', service, re.M)
         volumes = re.search(r'^    volumes:\n((?:      - "[^"\n]*"\n)+)', service, re.M)
-        self.assertEqual(re.findall(r'"([^"]*)"', command.group(1)), ["-f", COUNTERS_DIR + "/counters.csv"])
+        # The file's name comes from the installer: counters.csv, or the
+        # file without the profiling metrics (post-install.sh
+        # --no-gpu-profiling).
+        self.assertEqual(re.findall(r'"([^"]*)"', command.group(1)),
+                         ["-f", COUNTERS_DIR + "/${DCGM_COUNTERS_FILE:-counters.csv}"])
         self.assertEqual(re.findall(r'"([^"]*)"', volumes.group(1)),
                          ["__MONITORING_HOME__/dcgm:" + COUNTERS_DIR + ":ro"])
         self.assertTrue(os.path.isfile(COUNTERS))

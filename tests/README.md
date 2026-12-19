@@ -88,9 +88,9 @@ tests/installer/matrix.sh full
 
 | Set | Runs | What |
 |---|---|---|
-| `pr` | 74 | Every scenario that starts from a node with a container runtime, on Amazon Linux 2023, Amazon Linux 2 and Ubuntu 24.04. The containers run with `--network none` |
+| `pr` | 76 | Every scenario that starts from a node with a container runtime, on Amazon Linux 2023, Amazon Linux 2 and Ubuntu 24.04. The containers run with `--network none` |
 | `network` | 28 | The scenarios that install Docker, the Compose plugin and the NVIDIA Container Toolkit from package repositories: a first boot on each of the nine OS images, the AMI bake, the boots from a baked AMI, and Ubuntu's bootstrap while another process holds apt's locks |
-| `full` | 102 | Both |
+| `full` | 104 | Both |
 
 `matrix.sh` runs as many at a time as the host has CPUs; `--jobs 4` sets
 another number. With 4 at a time, `pr` takes about two minutes and `full`
@@ -98,7 +98,7 @@ about seven. The first run takes a few minutes more, for the images.
 `matrix.sh --list full` prints the runs, and `--ref v3.4.4` tests the tree of
 a commit, branch or tag instead of the working tree.
 
-The last line of the output is `# 74/74 runs passed`, and the exit status is
+The last line of the output is `# 76/76 runs passed`, and the exit status is
 0, when every run passes. For each failed run, `matrix.sh` prints its failed
 checks and the end of its install log. Everything else is in the results
 directory, which the output names (set `HARNESS_RESULTS` to choose it):
@@ -286,7 +286,8 @@ on five kinds of mistake:
   producers are the recording rules, the Slurm snapshot and the cost
   collector, node_exporter, the DCGM counters, the CloudWatch exporter's
   metrics, Prometheus's own series, and the lists of the Slurm exporter's
-  and of Slurm's own names in `.github/ci/metric-names/`;
+  names, of Slurm's own and of the two series that the installer writes,
+  in `.github/ci/metric-names/`;
 - **rate**: `rate()`, `irate()` or `increase()` over a series that isn't a
   counter.
 
@@ -348,7 +349,7 @@ why `check-pins.py` exists.
 
 | Workflow | When | What |
 |---|---|---|
-| [ci.yml](../.github/workflows/ci.yml) | Every push to `main` and every pull request | Lint; the configuration files; the dashboards and links; the unit tests on Python 3.7, on Python 3.14 and in an Amazon Linux 2 image, which has bash 4.2 and gawk 4.0; the installer harness, set `pr`; the head node stack smoke test |
+| [ci.yml](../.github/workflows/ci.yml) | Every push to `main`, every pull request, and every Monday | Lint; the configuration files; the dashboards and links; the unit tests on Python 3.7, 3.14 and 3.15 and in an Amazon Linux 2 image, which has bash 4.2 and gawk 4.0; the installer harness, set `pr`; the head node stack smoke test |
 | [installer-full.yml](../.github/workflows/installer-full.yml) | Every Monday, on demand, and on pushes to `main` and pull requests that change the installer, the AMI build component or the harness | The installer harness, set `full`; the lookup and the download of the latest release from GitHub, with `post-install.sh`'s own functions |
 | [pins.yml](../.github/workflows/pins.yml) | Every Monday, on demand, and on pull requests that change a compose file, `installer/common.sh`, a workflow or the check | `check-pins.py images`; on Mondays and on demand also `check-pins.py upstream` |
 
@@ -362,6 +363,7 @@ no longer serves as pinned, or a pinned version that has a newer release.
 - The parts of the running stack that the smoke test leaves out, as said
   above, and anything that needs AWS: `cognito/setup-grafana-client.sh`,
   `parallelcluster-setup/build-ami.sh` and the scripts in `test-clusters/`.
+  Of `test-clusters/screenshots.js`, CI checks only that it parses.
 - A real proxy, a real firewall rule for the instance metadata service and
   a real GPU: the harness checks the commands that the installer runs and
   the files that it writes for them.

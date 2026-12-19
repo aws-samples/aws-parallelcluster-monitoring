@@ -80,17 +80,18 @@ def discovery_entries(text):
 class DiscoverySettingsTest(unittest.TestCase):
     """The settings of every EC2 service discovery of the three configs."""
 
-    # Two per job: node_exporter on port 9100 and the GPU exporter on 9400.
-    # A new entry gets the settings of the others, and its file's count
-    # changes here.
-    ENTRIES = {"prometheus.yml": 2, "prometheus-pcs.yml": 2, "prometheus-res.yml": 2}
+    # Two per job of compute nodes or desktops: node_exporter on port 9100
+    # and the GPU exporter on 9400. prometheus.yml has one more, for the
+    # ParallelCluster head node's own node_exporter. A new entry gets the
+    # settings of the others, and its file's count changes here.
+    ENTRIES = {"prometheus.yml": 3, "prometheus-pcs.yml": 2, "prometheus-res.yml": 2}
 
     def entries(self, config):
         return discovery_entries(q.read(os.path.join(q.PROMETHEUS, config)))
 
-    def test_there_are_six_discoveries(self):
+    def test_there_are_seven_discoveries(self):
         self.assertEqual(sorted(self.ENTRIES), sorted(q.ALL_CONFIGS))
-        self.assertEqual(sum(self.ENTRIES.values()), 6)
+        self.assertEqual(sum(self.ENTRIES.values()), 7)
         for config, count in sorted(self.ENTRIES.items()):
             with self.subTest(config=config):
                 entries = self.entries(config)

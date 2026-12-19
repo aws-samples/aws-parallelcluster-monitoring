@@ -225,9 +225,13 @@ scrape_configs:
   - job_name: 'ec2_instances_head_node'
     scrape_interval: 5s
     ec2_sd_configs:
+      # refresh_interval and proxy_from_environment: as for the compute
+      # fleet's discoveries above. Behind a proxy, Prometheus would not find
+      # the head node itself without the second.
       - port: 9100
         region: __AWS_REGION__
-        refresh_interval: 10s
+        refresh_interval: 60s
+        proxy_from_environment: true
         filters:
           - name: instance-state-name
             values: [running]

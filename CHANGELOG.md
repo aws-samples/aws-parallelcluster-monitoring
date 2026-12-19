@@ -1,5 +1,955 @@
 # Changelog
 
+## vNEXT — YYYY-MM-DD
+
+An installer that fails less, and says so when it fails. Downloads and
+image pulls are tried again, and Ubuntu nodes wait for the package
+manager's locks. Three installs that reported success while the stack
+didn't work now fail and name the cause: an AWS PCS login node that gets no
+address for the Slurm controller, a `monitoring-role` tag that names no
+role, and a head or login node whose containers don't stay up. AWS PCS
+clusters with IPv6 networking get their Slurm panels, clusters whose only
+way out is a proxy install and work, and Amazon RES desktops on Rocky
+Linux 9 install. Prometheus gets a memory limit, half of the node's memory
+by default, so that it can no longer take the memory of slurmctld or of
+the users' sessions. New: five installer options, the installed version as
+a metric, with an alert and a dashboard for compute nodes on another
+version, and a smoke test in CI that starts the head node's containers.
+Upgrade every ParallelCluster head node and AWS PCS login node. Compute
+nodes that install `latest` run this release from their next boot. Read
+the Upgrade notes first: the upgrade recreates three containers, puts
+Prometheus under its limit, and makes three kinds of install fail that
+ended with `Done.` before.
+
+### Fixed
+
+- **Upgrade.** Run this release's installer on each ParallelCluster head
+  node and AWS PCS login node:
+
+  ```bash
+  tmp="$(mktemp)" &&
+      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+      sudo bash "${tmp}" vNEXT
+  ```
+
+  From v3.4.4 it recreates the `prometheus`, `grafana` and
+  `cloudwatch-exporter` containers, once, and no other: see Upgrade notes
+  for what users see meanwhile. On a node that reaches GitHub only through
+  a proxy, give the proxy to this one run, with
+  `sudo HTTPS_PROXY=http://<proxy>:<port> bash "${tmp}" vNEXT` as the last
+  line: `sudo` drops the variables of your shell. The installer saves the
+  proxy, and later runs need nothing. `latest` resolves to vNEXT once it is
+  released.
+- **Verify**, after the upgrade, on the head or login node:
+
+  ```bash
+  sudo docker inspect -f '{{.HostConfig.Memory}}' prometheus
+  curl -s http://127.0.0.1:9090/metrics | grep '^go_gc_gomemlimit_bytes'
+  curl -s http://127.0.0.1:9090/api/v1/status/config | grep -o 'refresh_interval: [0-9a-z]*' | sort | uniq -c
+  grep -v '^#' /var/lib/prometheus/node-exporter/monitoring_version.prom
+  ```
+
+  1. The first command prints Prometheus's memory limit in bytes: half of
+     the node's memory, in whole MiB. On a node with 8 GiB that is
+     `4099932160`, 3,910 MiB. An earlier release prints `0`.
+  2. The second prints the memory limit that Prometheus gives itself, 90%
+     of the first number: `go_gc_gomemlimit_bytes 3.689938944e+09` on that
+     node.
+  3. The third prints `3 refresh_interval: 1m` on a ParallelCluster head
+     node and `2 refresh_interval: 1m` on an AWS PCS login node, and two
+     more with Amazon RES discovery on: Prometheus asks the EC2 API once a
+     minute, in each of its discoveries. An earlier release prints `10s`.
+  4. The fourth prints
+     `aws_parallelcluster_monitoring_info{version="vNEXT"} 1`.
+- **One failed download or image pull failed a node.** No download but the
+  `latest` lookup was tried again or had a time limit, and Docker Compose
+  pulled each missing image once. One error of GitHub or of a registry
+  failed the install. On ParallelCluster, a compute node whose install
+  fails is replaced, repeated failures put the cluster in protected mode,
+  and a failure on the head node rolls the cluster's creation back.
+  - **Affected releases.** Every release before this one.
+  - **The fix.** Every download that the installer makes itself gets four
+    attempts, 5, 15 and 30 s apart, with 15 s to connect and 300 s per
+    attempt: the monitoring tree, the Docker Compose plugin, the Slurm
+    exporter, the key of Docker's package repository, and the key and the
+    repository definitions of the NVIDIA Container Toolkit. The installer
+    tries again after a network error, a timeout and the HTTP statuses
+    408, 429 and 5xx, also when a proxy on the way answers with one of
+    them itself, as it does when it can't reach the host. Any other status
+    ends the download at once, so a branch name in place of a tag still
+    costs one request. A status of a proxy is never taken for GitHub's
+    answer that there is no such tag: a proxy that refuses the host, with
+    403 where its rules don't allow it, ends the download at the first
+    attempt, with the address and the proxy's status.
+    Before Compose starts the containers, the installer pulls each image
+    that the node doesn't have, with three attempts, 15 and 45 s apart.
+    The last failure names the address or the image, the attempts and the
+    last error. The README's quickstart now names
+    `--compute-failure=continue`, which lets a compute node join the
+    cluster when its install fails all the same. The default stays `fail`.
+  - **Check:** there is one line that starts with
+    `WARN: could not download` or `[monitoring-install] Could not pull`
+    per attempt that failed and was followed by another, and none when
+    nothing failed. The lines of the monitoring tree's download are in the
+    output of `post-install.sh`, which downloads the tree before the
+    install log starts. Those of the installer's own downloads and of the
+    image pulls are in the install log,
+    `/var/log/parallelcluster-monitoring-install.log`. The README's
+    [Failed installs on compute nodes](README.md#failed-installs-on-compute-nodes)
+    lists the messages.
+- **Ubuntu nodes failed at boot when another apt process held a lock.**
+  The installer's `apt-get` calls failed at once, with exit status 100 and
+  `Could not get lock`, while the daily `apt-get update` or the unattended
+  upgrade ran.
+  - **Who.** Nodes that install Docker at boot from an image that was
+    made from a running instance, such as custom AMIs for AWS PCS and
+    Amazon RES: systemd starts the missed daily runs within the hour
+    after their boot. By the times measured on Ubuntu 24.04, about 1 boot
+    in 40 meets the upgrade's lock. The first boot of Canonical's own
+    image, and ParallelCluster's Ubuntu AMI, which has Docker, are not
+    affected. GPU nodes ran apt at every boot, for the NVIDIA Container
+    Toolkit.
+  - **Affected releases.** Every release before this one on Ubuntu 22.04
+    and 24.04. On Ubuntu 26.04, which v2.13 added, the installer waited
+    for the lock of dpkg and not for the lock of the package lists.
+  - **The fix.** Every `apt-get` call of the installer waits for both
+    locks, for up to 10 minutes, and logs each wait. One script,
+    `installer/os/ubuntu.sh`, serves the three Ubuntu releases: the lock
+    fix of v2.13 had reached one copy of three. On every operating
+    system, a GPU node that has the NVIDIA Container Toolkit no longer
+    runs a package manager for it.
+  - **Check**, in the install log of an Ubuntu node,
+    `/var/log/parallelcluster-monitoring-install.log`: a node that met a
+    lock has one line
+    `[monitoring-install] apt-get <command>: another apt or dpkg process holds a lock (<apt's message>); trying again in 10 s`
+    for each wait for the lock of the package lists, and apt's own
+    `Waiting for cache lock` lines for the lock of dpkg, and its log ends
+    with `[monitoring-install] Done.` all the same. A node that met no
+    lock has neither kind of line.
+- **Amazon RES desktops on Rocky Linux 9 failed the install.** On a
+  desktop, the installer took `ec2-user` for the default user unless the
+  image had an `ubuntu` user. On a Rocky Linux 9 desktop without Docker in
+  its image, it installed Docker and stopped at
+  `usermod: user 'ec2-user' does not exist`, with exit status 6: no
+  exporter ran, and the launch script reported a failure.
+  - **Affected releases.** v2.10, which added Amazon RES desktops, and
+    every later release before this one.
+  - **The fix.** A desktop gets the default user as the other platforms
+    find it: `ubuntu`, `rocky` or `ec2-user`. Adding that user to the
+    `docker` group can no longer stop an install: a failure there is one
+    warning. The README names the operating systems that the installer
+    accepts on a desktop, and says that it refuses RHEL 8.
+  - **Check**, on a Rocky Linux 9 desktop: the install log ends with
+    `[monitoring-install] Done.`, and the `node-exporter` container runs.
+    With RES discovery on, the desktop's target is `up` in
+    `https://localhost:8443/prometheus/targets` on the head or login
+    node, through the SSM port forward, and the desktop is in the **RES
+    Node List** dashboard.
+- **On AWS PCS with IPv6 networking, Prometheus scraped the wrong host and
+  the install reported success.** On such a cluster the PCS API gives the
+  Slurm controller an IPv6 address and an empty IPv4 one. The installer
+  read only the IPv4 one, wrote the five Slurm targets as `:6817`, and
+  ended with `Done.`. Prometheus then asked port 6817 of the login node
+  itself, where nothing listens. Cluster Summary **Jobs Running** and
+  **Jobs Pending** and Slurm Detail **Total Running Now** and **Total
+  Pending Now** read 0 while jobs ran, next to the right node counts,
+  which come from the Slurm snapshot.
+  - **Affected releases.** v2.1, which added AWS PCS, and every later
+    release before this one, on clusters with `networkType=IPV6`.
+  - **The fix.** The installer takes the controller's IPv6 address when
+    the cluster has no IPv4 one, and writes the targets as
+    `[<address>]:6817`. When the API gives neither, the install fails
+    before anything is installed, and says what the API returned.
+  - **Not fixed:** nginx still serves HTTPS on IPv4 only. Where you can't
+    reach the login node at an IPv4 address, use SSM port forwarding.
+  - **Check**, on the login node: the Slurm targets are `up` in
+    `https://localhost:8443/prometheus/targets`, through the SSM port
+    forward.
+- **A `monitoring-role` tag that named no role installed nothing, and
+  reported success.** On an AWS PCS node with a launch template, a tag
+  such as `Login` made the installer install Docker, warn
+  `Unknown node type` and exit with status 0: a login node without its
+  stack, and nothing that said so. `head` ran the stack without an address
+  for the Slurm controller, with the result of the entry above.
+  - **Affected releases.** v2.1 and every later release before this one.
+  - **The fix.** The tag is `login`, `compute` or `none`. Any other
+    value, an empty one included, fails the install before anything is
+    installed, with the value and the three names. `none`, the way to
+    leave a node out, now ends at once: one log line, exit status 0, and
+    nothing installed, where the installer installed Docker first.
+  - **Check:** a node whose tag is `none` logs
+    `[monitoring-install] The monitoring-role tag of this node is none: nothing is installed`,
+    and its install log has no `Done.` line. A node whose tag is `Login`
+    fails its user data script, with
+    `[monitoring-install][ERROR] The monitoring-role tag of this node is 'Login': it must be login, compute or none`.
+    On a node of a PCS node group that line is in
+    `/var/log/amazon/pcs/bootstrap.log` and in `journalctl -t user-data`,
+    and on a node launched outside PCS in
+    `/var/log/cloud-init-output.log`.
+- **The install didn't check that its containers stay up.** With another
+  node_exporter on port 9100, as some images ship one, the install ended
+  with `Done.` while the stack's `node-exporter` container restarted in a
+  loop. Prometheus scraped the other exporter. On a head or login node it
+  then had no cost and no Slurm snapshot series, Cluster Costs read "Not
+  reporting", and nothing said why.
+  - **Affected releases.** Every release before this one.
+  - **The fix.** After Compose has started the containers, the installer
+    looks at each of them twice. On a head or login node, one that
+    restarts or has exited fails the install, with the container, its
+    port, the process that holds the port and the container's last log
+    lines. On a compute node and on a RES desktop the install goes on,
+    with one warning in its log and in the journal: an image with its own
+    node_exporter works today, with that exporter's metrics, and a failure
+    would keep such nodes from booting. After starts that failed, Docker
+    waits before the next one, up to 60 s, and Compose doesn't start a
+    container in that wait. So when the installer finds a container
+    there and nothing holds its port, as right after the other process
+    was stopped, it waits for Docker's start, for up to 65 s, and then
+    checks the container as any other.
+  - **Check:** the install log of a node whose containers stay up has no
+    line with `does not stay up`. Where another process holds a
+    container's port, the install of a head or login node ends with
+    `[monitoring-install][ERROR] These containers of the monitoring stack don't stay up: …`,
+    which names the container, its port and that process. On a compute
+    node the same list is in one `[monitoring-install][WARN]` line of the
+    install log, and in the journal under the tag
+    `aws-parallelcluster-monitoring`.
+- **Clusters whose only way out is a proxy could not install, and the
+  stack's own calls to AWS failed.** The installer's downloads went
+  through the proxy of its environment, but the Docker daemon had none:
+  the first image pull timed out, and on ParallelCluster with
+  `Networking/Proxy` the cluster's creation failed. With a proxy given to
+  Docker by hand, the stack still did not work: Prometheus found no
+  compute node, because its EC2 service discovery ignored the proxy,
+  cloudwatch-exporter and the cost collector timed out, and Cluster Costs
+  read "Not reporting".
+  - **Affected releases.** Every release before this one.
+  - **The fix.** The installer saves the proxy of its environment, or of
+    the new option `--proxy=URL`, in
+    `/etc/aws-parallelcluster-monitoring/proxy.env`, and later runs use
+    it. The Docker daemon gets it when an image pull fails without it.
+    Prometheus uses it for EC2 service discovery, cloudwatch-exporter for
+    its calls to CloudWatch, Grafana for everything that it sends out,
+    which is above all the calls of its CloudWatch data source, and the
+    cost collector and the two jobs that read Parameter Store for theirs.
+    Scrapes, and requests to the node itself and to the instance
+    metadata service, stay direct. The README's new sections
+    [Clusters behind a proxy](README.md#clusters-behind-a-proxy) and
+    [Network requirements](README.md#network-requirements) say where the
+    proxy comes from, what uses it and which hosts it must allow.
+  - **Not supported:** a proxy that needs a user name or a password, and
+    one that re-signs TLS with a certificate authority of its own.
+  - **Check**, on the head or login node:
+
+    ```bash
+    cat /etc/aws-parallelcluster-monitoring/proxy.env
+    sudo docker info --format '{{.HTTPSProxy}}'
+    curl -s http://127.0.0.1:9090/api/v1/targets | grep -o '"health":"[a-z]*"' | sort | uniq -c
+    ```
+
+    It prints the six lines of the saved file, the proxy of the Docker
+    daemon, which is empty where Docker could pull without one, and the
+    scrape targets by health, the compute nodes among those that are up.
+- **Nothing bounded Prometheus's memory.** Prometheus keeps the newest
+  hours of every series in memory: about 130 MB plus 4 KB per series were
+  measured, as a minimum. On a cluster with more series than the head or
+  login node could hold, Prometheus took the node's memory, and the
+  kernel then chose what to stop: slurmctld on a ParallelCluster head
+  node, the users' sessions on an AWS PCS login node.
+  - **Affected releases.** Every release before this one.
+  - **The fix.** The `prometheus` container has a memory limit: half of
+    the node's memory by default, or what the new option
+    `--prometheus-memory-limit=SIZE` sets. Prometheus sets its own Go
+    memory limit to 90% of it. At the limit the kernel stops Prometheus
+    inside its container, Docker starts it again, and the rest of the
+    node keeps its memory. The README's new section
+    [Prometheus memory use](README.md#prometheus-memory-use) says what a
+    limit holds, how to change it and what to do when it is reached.
+  - **Check:** the first and the second Verify command. To see whether
+    Prometheus was stopped and started again:
+
+    ```bash
+    sudo docker inspect -f '{{.State.OOMKilled}} {{.RestartCount}}' prometheus
+    ```
+
+    It prints `false 0` while nothing stopped it.
+
+### Added
+
+- **`--imds-root-only`,** for AWS PCS login nodes, off by default. On a
+  login node, the instance metadata service answers every local process,
+  so every account can use the node's role, and with it read and replace
+  the Grafana admin password and the Cognito settings. With the option,
+  a firewall rule lets only root reach the metadata service, and a
+  systemd unit puts the rule back at every boot. The stack runs as root
+  and keeps working. Every other account loses the role, the default
+  user included unless it uses `sudo`. Members of the `docker` group can
+  still start a container as root. To check, as the default user:
+
+  ```bash
+  curl -s -o /dev/null -w '%{http_code}\n' --max-time 5 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token
+  sudo curl -s -o /dev/null -w '%{http_code}\n' --max-time 5 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token
+  ```
+
+  It prints `000`, then `200`. To turn it off:
+
+  ```bash
+  sudo systemctl disable --now aws-parallelcluster-monitoring-imds.service
+  ```
+
+- **`--no-gpu-profiling`,** for GPU compute nodes. dcgm-exporter's ten
+  profiling metrics (`DCGM_FI_PROF_*`) hold each GPU's performance
+  counters, so NVIDIA's profilers fail on every monitored GPU node:
+  Nsight Compute with
+  `Profiling failed because a driver resource was unavailable`, and the
+  GPU metrics of Nsight Systems with `Already under profiling`. Only
+  stopping the exporter's container, as root, freed them. That holds for
+  v2.4, which added these metrics, and every later release before this
+  one. With the option, dcgm-exporter starts without the ten metrics, and
+  the profilers work next to it. Eight panels of GPU Node Details then
+  stay empty for those nodes. The README's new section
+  [NVIDIA profilers on GPU nodes](README.md#nvidia-profilers-on-gpu-nodes)
+  describes both ways around the conflict. To check, on the GPU node:
+
+  ```bash
+  sudo docker inspect -f '{{.Config.Image}}' nvidia-dcgm
+  curl -s http://127.0.0.1:9400/metrics | grep -c '^DCGM_FI_PROF_'
+  ```
+
+  With the option the second command prints `0`.
+- **`--dcgm-exporter-image=IMAGE`,** for GPU compute nodes: the image to
+  run in place of the pinned one. Until now only the variable
+  `DCGM_EXPORTER_IMAGE` set it, which an AWS PCS node lifecycle action
+  can't pass, and no run saved it, so the next installer run on the node
+  went back to the pinned image. That holds for v2.0, v2.1, and v2.9.1
+  and every later release before this one. The installer now saves the
+  image, from the option or the variable, in
+  `/etc/aws-parallelcluster-monitoring/dcgm-exporter.env`, and later runs
+  on the node keep it. The first Check command above prints the image
+  that runs.
+- **`--proxy=URL` and `--prometheus-memory-limit=SIZE`:** see Fixed.
+- **The installed version, as a metric, with an alert and a dashboard.**
+  Every install that succeeds writes
+  `aws_parallelcluster_monitoring_info{version="<version>"} 1` to
+  `/var/lib/prometheus/node-exporter/monitoring_version.prom`, on every
+  node. The new alert `MonitoringVersionSkew` fires for a compute node
+  that has reported another version than the head or login node for 24
+  hours, or none. The new dashboard **Monitoring Health**, on both
+  platforms, shows the version of the head or login node, the versions
+  that the nodes report, and the compute nodes on another version. To
+  list the versions on the head or login node:
+
+  ```bash
+  curl -s 'http://127.0.0.1:9090/api/v1/query?query=count%20by%20(version,instance_name)(aws_parallelcluster_monitoring_info)'
+  ```
+
+- **CI: a smoke test of the head node's stack.** A new job, `Head node
+  stack smoke test`, starts nginx, Grafana, Prometheus, the Pushgateway
+  and node_exporter from the tree, rendered as the installer renders it,
+  for ParallelCluster and for AWS PCS, and checks them as a local client
+  through nginx: the landing page, Grafana's health and sign-in, the list
+  of dashboards, Grafana's data sources and a query through them,
+  Prometheus's rules and its targets on the node, its memory limit, and
+  every route of nginx. The containers run in a network namespace of
+  their own, so nothing listens on the runner. Until now no test started
+  a container of the stack. It catches the kind of defect that v3.4.1
+  fixed, an nginx route to a port that nothing serves, by behavior.
+- **Tests.** Each fix of this release comes with a test that fails
+  without it. The installer harness has ten new scenarios, for downloads
+  and pulls that fail, apt's locks, the address of the Slurm controller,
+  the role tag, containers that don't stay up, the metadata rule, the
+  proxy, the memory limit and the GPU options: `tests/installer/matrix.sh
+  pr` now makes 76 runs, where it made 52, and `full` 104, where it made
+  76. These cases had no test while the installer's behavior for them was
+  not settled, and have one now: an AWS PCS cluster whose API gives no
+  address, a `monitoring-role` tag with another value, an Amazon RES
+  desktop with neither `ec2-user` nor `ubuntu`, a login node that can't
+  read its instance ID, a download that fails once, the package manager's
+  locks on Ubuntu, and an Enterprise Linux 9 image with `curl-minimal`.
+
+### Changed
+
+- **EC2 service discovery asks the EC2 API once a minute,** in each of
+  its discoveries, where it asked every 10 seconds since the first
+  release. On a ParallelCluster head node that is 3 `DescribeInstances`
+  calls a minute in place of 18, and on an AWS PCS login node 2 in place
+  of 12. Amazon RES discovery adds 2 calls a minute, where it added 12.
+  A new compute node shows up, and one that is gone drops out, within a
+  minute.
+- **The EFA collector no longer starts a process per counter.** On an
+  instance with 32 EFA devices it started about 1,500 processes every
+  30 seconds, about a tenth of a core. It now reads the counters with the
+  shell's own means. Its output is the same. Affected: v2.7, which added
+  the collector, and every later release before this one.
+- **One copy where there were several.** The three Ubuntu scripts are
+  one. The default user of a node is found in one place for AWS PCS,
+  Amazon RES and the AMI build, and the NVIDIA Container Toolkit is
+  installed by one function, at boot and in the AMI build. On an AWS PCS
+  login node, the instance ID of the node's own scrape target comes from
+  the platform's detection, and the installer warns when it is unknown,
+  where it wrote `unknown` without a word.
+- **Leftovers are gone.** The installer no longer copies the whole
+  `custom-metrics/` directory to `/usr/local/bin`: each script was
+  already installed by name, and the copy brought back scripts that a
+  newer release had deleted, from an old tree. It no longer installs
+  `bc`, which nothing used, or `curl`, which every supported image has:
+  on Enterprise Linux 9 images with `curl-minimal`, that install
+  conflicted. `www/aws-logo.svg` and the `Grafana` tag of
+  `parallelcluster-setup/pcluster.yaml` had no reader.
+
+### Documentation
+
+- README:
+  - the quickstart names `--compute-failure=continue`;
+  - the AWS PCS quickstart says how to run several login nodes: the stack
+    on one, with `--role login`, and the others with `--role compute`. It
+    lists the three values of the `monitoring-role` tag, describes
+    `--imds-root-only`, and says what IPv6 networking supports;
+  - "Installer options" has the five new options, and "Failed installs
+    on compute nodes" what the installer tries again, the check of the
+    containers and the three installs that now fail;
+  - new sections: "Installed versions", "Prometheus memory use",
+    "Clusters behind a proxy", "Network requirements" and "NVIDIA
+    profilers on GPU nodes";
+  - the Amazon RES section names the operating systems of desktops, and
+    the Dashboards table has Monitoring Health.
+- `docs/slurm-metrics.md` has a new section, "Clusters with many jobs":
+  what the Slurm snapshot costs at 2,000, 20,000 and 100,000 jobs, at
+  Slurm's default `MaxJobCount`, its two time limits, and what stops when
+  a run passes them.
+- `docs/cost-estimates.md` says that the cost collector gets the saved
+  proxy, and that a drop-in still works.
+- `docs/custom-ami.md` says that a GPU node keeps the NVIDIA Container
+  Toolkit of its AMI, and that an AMI built with another dcgm-exporter
+  image needs `--dcgm-exporter-image` at boot.
+- `tests/README.md` describes the new scenarios and the smoke test.
+- `cognito/README.md` and `docs/imds-secured-design.md` name
+  `--imds-root-only` where they say that every account on an AWS PCS
+  login node can use the node's role.
+
+### Upgrade notes
+
+- **New clusters:** use the snippets of this release's README, which name
+  `vNEXT` in both the Script URL and Args, or `latest` to follow the
+  newest release.
+- **Running clusters:** run the upgrade under Fixed on the ParallelCluster
+  head node or the AWS PCS login node. Compute nodes that install `latest`
+  run this release from their next boot. Compute nodes that pin an
+  earlier release keep working, and show in the new alert (below).
+- **The upgrade recreates three containers,** `prometheus`, `grafana` and
+  `cloudwatch-exporter`, once, because their definitions change: the
+  memory limit, and the file with the saved proxy. Grafana doesn't answer
+  for some seconds, and `/grafana/` returns 502 meanwhile. Prometheus
+  replays its write-ahead log when it starts: the dashboards have a gap
+  of some seconds, or of several minutes on a large Prometheus. nginx,
+  the Pushgateway and node_exporter keep running. From v3.4.3 or earlier,
+  the Upgrade notes of the releases in between apply too.
+- **Prometheus has a memory limit:** half of the node's memory, in whole
+  MiB. A Prometheus that needs more is then stopped and started again by
+  Docker, where it took the node's memory before: see
+  [Prometheus memory use](README.md#prometheus-memory-use). A node whose
+  Prometheus already uses more than 80% of that default at the upgrade
+  gets the node's whole memory as its limit instead, saved in
+  `/etc/aws-parallelcluster-monitoring/prometheus-memory.env`, and a
+  warning with both numbers. To set another limit:
+
+  ```bash
+  sudo PROMETHEUS_MEMORY_LIMIT=6GB bash /opt/aws-parallelcluster-monitoring/installer/install.sh
+  ```
+
+  When the limit stops Prometheus while the installer waits for it, for
+  example if it needs more memory to replay its write-ahead log than it
+  used before, the upgrade fails, and its last line names the limit:
+  [Prometheus memory use](README.md#prometheus-memory-use) has the three
+  forms of that line. Run the installer again with a higher limit, with
+  the command above.
+- **New compute nodes show up within about a minute,** and a node that is
+  gone leaves the targets within a minute. Both took up to 10 seconds.
+- **Three installs fail that ended with `Done.` before,** on the nodes
+  where the stack didn't work. Each line starts with
+  `[monitoring-install][ERROR]`:
+  - `These containers of the monitoring stack don't stay up: <containers>. …`,
+    on a head or login node, also at this upgrade. Stop the process that
+    holds the container's port, which the message names, or take it out
+    of the image, and run the installer again. That run can take a minute
+    longer: it waits until Docker has started the container, which Docker
+    does up to 60 s after the last start that failed. Until that run
+    succeeds,
+    the node is between two releases: its containers and their
+    configuration are this release's, and the Slurm snapshot, the
+    collectors and their units are still those of the release that it
+    had.
+  - `The PCS API gave no address for the Slurm controller of cluster <cluster-id>: …`,
+    on an AWS PCS login node. Check that the cluster is `ACTIVE` and that
+    the node's role allows `pcs:GetCluster`.
+  - `The monitoring-role tag of this node is '<value>': it must be login, compute or none`,
+    on an AWS PCS node with a launch template, compute nodes included.
+    Correct the tag. `--compute-failure=continue` doesn't keep this
+    failure. AWS PCS doesn't act on a user data script that fails: the
+    node still joins the cluster and takes jobs, without monitoring. The
+    failure shows on the node, where `cloud-init status --long` names the
+    failed `scripts-user` module and the line is in
+    `/var/log/amazon/pcs/bootstrap.log` and in `journalctl -t user-data`,
+    and on the login node, where the node's port 9100 target is down and
+    the alert `ComputeNodeNotMonitored` names the node after 15 minutes.
+
+  On a compute node and on a RES desktop, a container that doesn't stay
+  up is one warning, in the install log and in the journal, and the
+  install succeeds as before.
+- **`monitoring-role=none` installs nothing,** Docker included, and the
+  install log has no `Done.` line.
+- **Downloads and image pulls are tried again.** A node that can't reach
+  GitHub fails, with a pinned version, after 50 s when its connections are
+  refused, and after about 21 minutes when every attempt hangs until its
+  limit. With `latest`, the lookup of the release fails first: after 15 s
+  when its connections are refused, and after 105 s when its attempts
+  hang, as since v3.3. A tag that GitHub can't serve for a while
+  is no longer taken for a missing tag: the installer tries a branch of
+  that name only when GitHub answers that there is no such tag. Behind a
+  proxy, a status that the proxy answers itself is tried again when it is
+  408, 429 or 5xx. With any other, such as the 403 of an allow list that
+  lacks the host, the download ends at the first attempt, with
+  `ERROR: could not download <url> after 1 attempt: the proxy answered with HTTP status 403 (…)`.
+  The installer pulls missing images itself, one after the other, before
+  Compose starts the containers.
+- **Ubuntu nodes wait for the package manager's locks,** for up to 10
+  minutes, where the install failed at once.
+- **A GPU node whose image has the NVIDIA Container Toolkit keeps that
+  version,** at boot and in an AMI build. The installer no longer runs the
+  package manager for it, so it no longer brings a newer toolkit.
+- **On Enterprise Linux 9 and 10, the key of Docker's repository is
+  downloaded with four attempts,** and imported from the downloaded file.
+  v3.4.5 let `rpm` fetch the key, three times on Enterprise Linux 9 and
+  once on Enterprise Linux 10. A key that can't be downloaded or imported
+  stops the install, as in v3.4.5, now with
+  `Could not download Docker's GPG key from <url>: <error>` for the
+  download.
+- **Every install takes a few seconds longer:** the check of the
+  containers waits 10 s on a head or login node and 3 s on a compute
+  node. On a node where a container's earlier starts failed and nothing
+  holds its port now, it waits up to 65 s more, for Docker to start the
+  container again.
+- **Packages and files.** `bc` and `curl` are no longer installed.
+  Scripts that an earlier release copied to `/usr/local/bin` stay there,
+  and no new ones are copied in bulk. On Ubuntu the install log names
+  `ubuntu.sh` in place of `ubuntu22.sh`, `ubuntu24.sh` or `ubuntu26.sh`,
+  and the lines `NVIDIA GPU detected — installing nvidia-container-toolkit`
+  and `Fast path: jq and bc already present` have changed. If you watch
+  the log for them, change the pattern. An AMI build on a Rocky Linux
+  image adds `rocky` to the `docker` group, where it added `root`.
+- **A new alert, `MonitoringVersionSkew`.** A day after the upgrade of the
+  head or login node, it lists the compute nodes that still install an
+  earlier release: they report no version. It clears when they install
+  this release. From then on it also lists compute nodes on a newer
+  release than the head or login node: after the next release, the nodes
+  of queues that install `latest`, until the head or login node is
+  upgraded. No Alertmanager is configured, so no notification is
+  sent.
+- **A new dashboard, Monitoring Health, and new files:**
+  `/var/lib/prometheus/node-exporter/monitoring_version.prom` on every
+  node, `/opt/aws-parallelcluster-monitoring/.installed-ref` on nodes
+  that download the tree, and
+  `/etc/aws-parallelcluster-monitoring/proxy.env` on every head and login
+  node, empty without a proxy.
+- **A node whose install environment names a proxy now saves it and uses
+  it,** for later runs and for the stack's calls to AWS: EC2 service
+  discovery, CloudWatch, the cost collector and the two jobs that read
+  Parameter Store. Grafana takes the proxy for everything that it sends
+  out, so also for a sign-in with Cognito SSO. A head or login node that
+  has such a variable and also a direct route needs the proxy to allow
+  the AWS endpoints of
+  [Network requirements](README.md#network-requirements) and, with
+  Cognito SSO, the user pool's domain, or the saved file removed:
+
+  ```bash
+  sudo rm -f /etc/aws-parallelcluster-monitoring/proxy.env
+  sudo bash /opt/aws-parallelcluster-monitoring/installer/install.sh
+  ```
+
+  When an image pull fails on a node that knows a proxy and whose Docker
+  daemon has none, the installer gives Docker the proxy and restarts it.
+  A proxy address with a user name or a password is not saved.
+- **AWS PCS clusters with IPv6 networking get their Slurm panels:** the
+  job panels showed 0 before.
+- **A GPU node that once got `DCGM_EXPORTER_IMAGE` keeps that image** at
+  later installs, until
+  `/etc/aws-parallelcluster-monitoring/dcgm-exporter.env` is deleted. A
+  value with other characters than letters, digits and `. _ / : @ -`
+  stops the install.
+- **Five new options, all off by default:** `--imds-root-only`,
+  `--proxy=URL`, `--prometheus-memory-limit=SIZE`,
+  `--dcgm-exporter-image=IMAGE` and `--no-gpu-profiling`. A
+  `post-install.sh` of an earlier release stops at them with exit status
+  2, so pass them only with vNEXT or later, or with `latest`.
+
+### Left for later releases
+
+- HTTPS over IPv6 on the head or login node: nginx serves HTTPS on IPv4
+  only.
+- Several AWS PCS login nodes: scraping and listing the other login nodes
+  from the one that runs the stack, and choosing that one automatically.
+  This release documents how to run them.
+- One EC2 discovery shared by the scrape jobs of a node. The interval
+  alone removes five calls of six.
+- An alert when Prometheus nears its memory limit.
+- Registries without limits on anonymous pulls, for the container images.
+- A proxy that needs a user name or a password, and one that re-signs
+  TLS.
+- More copies of the same logic: the calls to the instance metadata
+  service, the platform detection of the password script, and three
+  node-detail dashboards.
+
+### Validation
+
+This release was validated live on 2026-12-19 in us-east-1, on six
+clusters, and on EC2 instances that stood in for Amazon RES desktops and
+for a node launched outside a cluster. The ParallelCluster head nodes and
+the AWS PCS login nodes were c6i.large with Amazon Linux 2023, the
+ParallelCluster ones with `Imds.Secured: true` and CloudWatch logs on:
+- ParallelCluster 3.16.3, native Slurm metrics, and four queues with one
+  static node each: a c6i.large and a g4dn.xlarge with a Tesla T4 whose
+  queues install v3.4.4, and a c6i.large and a g4dn.xlarge whose queues
+  install this release, the second with `--no-gpu-profiling` and
+  `--dcgm-exporter-image`. The head node was created with v3.4.4, got
+  Amazon RES discovery turned on, and was upgraded in place;
+- AWS PCS, Slurm 26.05, IPv6 networking, the AWS PCS sample AMI for Amazon
+  Linux 2023: a login node from a launch template, created with v3.4.4 and
+  upgraded in place, and a static c6i.xlarge compute node from a launch
+  template, which installed this release at its first boot. For their
+  checks the cluster also got a second login node in standard
+  configuration, which installed this release from the README's node
+  lifecycle action with `--imds-root-only`, and a node from a launch
+  template with the tag `monitoring-role=Login`;
+- ParallelCluster 3.16.3, the Slurm exporter path, a static c6i.large
+  compute node, and `Networking/Proxy/HttpProxyAddress` on both nodes:
+  their subnet had no route out of its VPC, and a Squid proxy in another
+  subnet was the only way out. Created with this release;
+- three clusters of ParallelCluster 3.16.3 with the Slurm exporter path and
+  no compute node, created without the stack. Two then installed this
+  release with the upgrade command, and one v3.4.4 with its own, each next
+  to another node_exporter on port 9100;
+- stand-in instances, installed with the README's command for an Amazon RES
+  desktop: two with Ubuntu 24.04 and one with Ubuntu 22.04, from
+  Canonical's images; two with Rocky Linux 9.9; a c5n.9xlarge with Amazon
+  Linux 2023 and one EFA device; and one with Amazon Linux 2023 behind the
+  proxy. One more, with instance metadata tags, ran the README's user data
+  for an AWS PCS launch template.
+
+The commands of this section, and those that this release adds or changes
+in the README, ran as printed: by the cluster's default user on the nodes,
+by root for the user data and the desktop command, and from a workstation
+for the AWS CLI, with the branch under test in place of vNEXT, with that
+branch or v3.4.4 in place of `main` and `latest` in the README's install
+commands, and with the placeholders replaced. The command that sets
+Prometheus's memory limit also ran with `1GB`, `64MB` and `32MB`, and
+behind the proxy the desktop command got the proxy for its `curl` and the
+option `--proxy`. The test fixtures ran on the test nodes only: another
+node_exporter on port 9100 of nodes that had never run the stack; an
+`apt-get` that held the lock of the package lists, and the unattended
+upgrade on images a week old; rules on the test proxy that refused or reset
+the connections to one host; a `monitoring-role` tag with a wrong value;
+and log lines written to the log group of the cluster behind the proxy.
+These checks passed:
+- **The upgrade from v3.4.4.** On the ParallelCluster head node and on the
+  AWS PCS login node, the upgrade command ended without an error in under
+  30 seconds. Probed four times a second, the landing page and Grafana's
+  health endpoint answered every time, and Prometheus didn't answer for at
+  most 1.0 second. Neither node has a proxy, and on both the upgrade
+  recreated the `prometheus` container and no other, where these notes say
+  three. The Verify commands then printed what Fixed describes. These nodes
+  have 3,814 MiB of memory: the limit was 1,907 MiB, Prometheus's own limit
+  90% of it, and the interval `1m`, in four discoveries with Amazon RES
+  discovery on and in two without it. On the head node on v3.4.4 they had
+  printed `0`, `10s` and no version. Amazon RES discovery was still on
+  after the upgrade. An hour later the containers of both nodes had the
+  start times of right after the upgrade, and on the head node the instance
+  role's key had changed in between.
+- **Dashboards and series across the upgrade.** Signed in as admin through
+  nginx with a session cookie, every dashboard rendered without an error
+  before and after the upgrade: 13 and then 14 on ParallelCluster, 12 and
+  then 13 on AWS PCS. The new one is Monitoring Health. Run through Grafana
+  before and after the upgrade, the 577 panel queries of the
+  ParallelCluster cluster returned the same series, none failed, and the
+  label sets of `up` were the same. On AWS PCS none of the 337 queries
+  failed, and no scrape job lost a metric name. 11 queries gained series,
+  those that Slurm's own metrics feed. 4 queries of the Storage dashboard
+  lost the series of an EFS file system of the account, which is not the
+  cluster's: its CloudWatch metric comes and goes by itself, as that of the
+  account's other file system did before the upgrade and after it.
+- **Compute nodes of both releases.** The head node and the login node on
+  v3.4.4 scraped the compute nodes that had installed this release, and the
+  upgraded head node kept every metric name of the two compute nodes on
+  v3.4.4. After the upgrade, ParallelCluster replaced a terminated node of
+  a queue that installs this release: the new node's install ended with
+  `Done.`, its target was up, and it reported this release's version. With
+  discovery once a minute, the old node's target had its last sample 45
+  seconds after the termination, and the new node's target its first sample
+  8 seconds after its launch.
+- **Downloads and image pulls.** With the test proxy resetting the
+  connections to the host of the tree's download, the upgrade command
+  logged three failed attempts with their waits, fetched the tree and ended
+  with `Done.` after 46 seconds. With the resets kept, it ended with exit
+  status 1 after 50 seconds: three warnings, with waits of 5, 15 and 30
+  seconds, and the error that names the address, the four attempts and
+  curl's message. On a head node with no way out and no saved proxy, the
+  same download timed out four times and the command failed after 110
+  seconds. During these runs the stack kept answering. An installer run on
+  that node failed the same way at the Slurm exporter's download, and its
+  error named that address. An image pull that the proxy refused twice was
+  tried again after 15 and after 45 seconds, and then succeeded.
+- **Ubuntu and apt's locks.** On Ubuntu 24.04, with the lock of the package
+  lists held by another `apt-get`, v3.4.4 ended with exit status 100 after
+  1.1 seconds. This release logged its wait six times, 10 seconds apart,
+  went on when the lock was released after 60 seconds, and ended with
+  `Done.`. Started 5 seconds after the unattended upgrade, which held
+  dpkg's lock for 94 seconds, the install waited 86 seconds and ended with
+  `Done.`. On Ubuntu 22.04 one install met both locks: it waited 120
+  seconds for dpkg's, then 60 seconds for that of the lists, and ended with
+  `Done.`. The install logs had the lines that the Check names.
+- **Rocky Linux 9.** On a stand-in for a desktop with Rocky Linux 9.9 and
+  no Docker, v3.4.4 ended with exit status 6 and `usermod: user 'ec2-user'
+  does not exist`. This release ended with `Done.` at its first run:
+  node_exporter answered, the tree belonged to `rocky`, and `rocky` was in
+  the `docker` group.
+- **AWS PCS with IPv6 networking.** On v3.4.4 the API gave the controller
+  an IPv6 address and an empty IPv4 one, the five Slurm targets were
+  `:6817` and down, and Cluster Summary and Slurm Detail showed 0 jobs
+  running and 0 pending while `squeue` showed 1 and 2. After the upgrade
+  the five targets were at the controller's IPv6 address and up, and the
+  four panels showed 1 and 2. nginx served HTTPS on IPv4 only, and every
+  render went through SSM port forwarding.
+- **The `monitoring-role` tag.** On the instance with instance metadata
+  tags, with the values `Login`, `head` and an empty one, the README's user
+  data for this release ended with exit status 1 and the message of Fixed,
+  and the node had no Docker and the packages that it had before. With
+  `none` it ended with exit status 0 and the one line, without Docker. With
+  `compute` it ended with `Done.`, and node_exporter answered. v3.4.4 with
+  `Login` warned `Unknown node type` and ended with `Done.`. As the user
+  data of such an instance at its boot, the script failed, cloud-init
+  reported it, and `/var/log/cloud-init-output.log` had the error line. On
+  the node that AWS PCS launched with the tag `Login`, the script failed
+  with the same line and installed nothing.
+- **Containers that don't stay up.** On a head node with another
+  node_exporter on port 9100, v3.4.4 ended with `Done.` while its
+  `node-exporter` container restarted in a loop. Four minutes later
+  Prometheus had no cost and no Slurm snapshot series, and Cluster Costs
+  read "Not reporting". This release ended with exit status 1, and its last
+  lines named the container, port 9100, the process that held it and the
+  container's last log lines. On one of the two head nodes that ran this
+  release, the same command ended with `Done.` once that process was
+  stopped. On a stand-in for a desktop with such an exporter, the install
+  ended with `Done.` and one warning with the same names, which `journalctl
+  -t aws-parallelcluster-monitoring` printed too, as the default user.
+- **A fresh install.** On the head node that ended with `Done.` above, the
+  Verify commands printed what Fixed describes, 14 dashboards rendered
+  without an error on the Slurm exporter path, Cluster Costs read OK, and
+  the checks of "No regression" below passed. The cluster behind the proxy
+  and the second login node, where 14 and 13 dashboards rendered, were
+  fresh installs too.
+- **Clusters behind a proxy.** The cluster's creation completed. Both
+  install logs had the line that names the proxy, and the line that the
+  Docker daemon got it after a pull had failed without it. The Check
+  printed the six lines of the saved file, the Docker daemon's proxy, and
+  six targets up and one down, port 9400 of the compute node, which has no
+  GPU. EC2 service discovery found both nodes, cloudwatch-exporter scraped
+  without an error, the cost collector's run had no failed stage and
+  Cluster Costs read OK, the job that reads the admin password ended
+  without an error, and Grafana's CloudWatch data source was healthy for
+  metrics and for logs. The proxy variables were in the three containers
+  and in no other, and 14 dashboards rendered without an error. With the
+  saved file removed, on that head node, the three containers were
+  recreated without the variables: discovery found no node,
+  cloudwatch-exporter and the cost collector timed out, and Cluster Costs'
+  status was "Not reporting", as Fixed says of earlier releases. The
+  upgrade command with the notes' proxy line then saved the proxy and
+  recreated the three containers, with Grafana away for at most 6.0
+  seconds, and three minutes later the stack worked again. Later runs
+  without a proxy variable used the saved proxy and recreated nothing. On
+  the instance behind the proxy, with no proxy variable, `--proxy` made the
+  install work: the pull failed, the Docker daemon got the proxy, the pull
+  succeeded, and node_exporter answered. A proxy address with a user name
+  and a password was refused as an option and not saved from a variable,
+  each with its message. On the cluster's compute node, the commands that
+  set and that remove the saved proxy worked as printed. The requests of
+  the installer and of the stack in the proxy's log went to hosts that the
+  README lists, but for one of Grafana's. Cluster Logs showed log lines of
+  a test fixture: the cluster's own log group was empty, because
+  ParallelCluster's CloudWatch agent doesn't use the proxy.
+- **Prometheus's memory limit.** With `6GB` and with `1GB`, the command of
+  the Upgrade notes recreated the `prometheus` container with that limit
+  and saved it, and nginx and Grafana answered throughout. At `64MB`
+  Prometheus kept running, with 7,100 series and through a render of every
+  dashboard: the container used 54 to 57 MB. At `32MB` the installer ended
+  after 67 seconds with exit status 1 and the first of the README's three
+  lines, which names the limit of 32 MiB. The kernel's log had 12 "Memory
+  cgroup out of memory" lines, all for Prometheus, and none for the node as
+  a whole. The Check printed `true` and a count that grew, slurmctld kept
+  its process and answered, and nginx, Grafana and the other containers
+  kept running without a restart. After the saved file was deleted and the
+  installer had run again, the default limit was back, Prometheus was
+  ready, and its data from before the test was there, with a gap of 195
+  seconds. `6G` stopped the installer with its message and changed nothing.
+- **EC2 service discovery and the EFA collector.** In ten minutes with
+  Amazon RES discovery on, Prometheus refreshed its EC2 discoveries 240
+  times before the upgrade and 40 times after it, without a failure. On the
+  c5n.9xlarge, v3.4.4's collector and this release's printed the same 23
+  series from the same counters, byte for byte: the first with 23 `cat` and
+  25 `basename` calls, the second with none. node_exporter served the 23
+  series.
+- **Installed versions.** Every node that installed this release reported
+  its version, and the command of Added listed the versions per kind of
+  node. After the upgrade of the head node, Monitoring Health showed its
+  version, the versions that the nodes report, and the two compute nodes on
+  v3.4.4, which report none. `MonitoringVersionSkew` was pending for those
+  two, and not for the two on this release. On AWS PCS, where every node
+  ran this release, the alert's expression returned nothing.
+- **The GPU options.** On the T4 node on v3.4.4, Nsight Compute failed with
+  exit status 9 and `Profiling failed because a driver resource was
+  unavailable` while dcgm-exporter ran, and worked while its container was
+  stopped, with the README's two commands. On the node with
+  `--no-gpu-profiling` it worked next to the exporter. That node's Check
+  printed the image that `--dcgm-exporter-image` had named, and `0`. It
+  exported 27 `DCGM_*` names, where the other node exported 37: exactly the
+  ten profiling names were missing, and exactly the README's eight panels
+  of GPU Node Details were empty for it. A later installer run kept both
+  settings and recreated no container.
+- **`--imds-root-only`.** On the second login node the check printed `000`
+  and `200`, and `200` twice on the login node without the option. An
+  account without sudo got no answer from the metadata service, the AWS CLI
+  found no credentials as the default user and the node's role with `sudo`,
+  and the unit was active with one rule each for IPv4 and IPv6. Twelve
+  minutes later the stack still had what it needs: its credentials had been
+  written again, the job that reads the admin password ended without an
+  error, the cost collector's run succeeded, and the targets were up. After
+  `scontrol reboot` the same instance came back, the check printed `000`
+  and `200`, and the unit was active 2.5 seconds after boot, half a minute
+  before the network. A later installer run without the option kept the
+  rule. The command of Added removed both rules, and the check printed
+  `200` twice. A node that replaced it, from the README's own arguments,
+  had no unit and no rule.
+- **Several login nodes.** With the stack on a second login node, slurmctld
+  answered 36.2 requests a minute where it had answered 32.2: one more node
+  query, job query, statistics query and partition query a minute.
+- **The new options.** v3.4.4's `post-install.sh` stopped at each of the
+  five with exit status 2 and `unknown option`, and changed nothing. This
+  release's stopped before any download, with exit status 2 and a message
+  of its own, at a memory limit of `6G` or `0GB`, at a proxy address with a
+  user name and a password or without a scheme, and at an image name with
+  spaces. On a compute node, the command that sets the memory limit ended
+  with `Done.` and saved nothing.
+- **No regression.** v3.4.2's Verify commands, v3.4.3's Check commands and
+  v3.4.4's Verify commands printed what those notes describe, on the
+  upgraded head node and on the fresh one, and before the upgrade on
+  v3.4.4. On the upgraded login node, v3.4.2's and v3.4.4's Verify commands
+  and v3.4.3's reload Check did. v3.4.4's check of Amazon RES discovery
+  printed `1` and the name before and after the upgrade, its commands
+  turned discovery off, and the README's command turned it on again,
+  without recreating a container. On both upgraded nodes, the landing page,
+  the redirect from `http://`, Grafana's health and login pages,
+  `/prometheus/` and `/pushgateway/` (200 on the node and through SSM port
+  forwarding, 403 through the node's private address) and `/slurmexporter/`
+  (nginx's 404) answered as before the upgrade. On the head node, EC2
+  service discovery, cloudwatch-exporter and the queries of Cluster Logs
+  worked before and after it.
+- **Tests.** The installer harness's full matrix passed on the validated
+  commit, with 102 runs. On GitHub, the seven required checks, the new
+  `Head node stack smoke test`, the installer's full matrix and code
+  scanning passed on that commit.
+
+Validation found eight defects in this release, which are not corrected
+yet:
+- **The upgrade recreates one container, not three.** On a head or login
+  node without a proxy, the upgrade from v3.4.4 recreated `prometheus`
+  only, and Grafana answered throughout. The summary, the Upgrade entry of
+  Fixed and the Upgrade notes say that it recreates `prometheus`, `grafana`
+  and `cloudwatch-exporter`, and that `/grafana/` returns 502 meanwhile.
+  That held only where a run saved a proxy, or another one than before.
+- **A download that a proxy refuses or can't forward is not tried again.**
+  When the test proxy itself answered the request for the tree with 403 or
+  with 503, the upgrade command ended with exit status 1 in under a second,
+  after one request for the tag and one for the branch, and its message
+  named neither the address nor the status. Fixed says that the installer
+  tries again after a 5xx, and that the last failure names the address and
+  the error. An answer of the proxy for the tag's address also sent the
+  installer on to the branch of that name, which is meant for GitHub's own
+  answer that there is no such tag.
+- **After the other process is stopped, the installer can fail once more.**
+  Docker waits up to 60 seconds before it starts again a container whose
+  start failed. On the second head node the installer ran in that wait, 10
+  seconds after the process on port 9100 was stopped: it read the container
+  as restarting and ended with exit status 1, with `nothing listens on port
+  9100` and the advice to stop the other process. A minute later Docker had
+  started the container, and the same command ended with `Done.`.
+- **The two commands for the saved proxy fail on a RES desktop.** On the
+  stand-in, the README's command that sets the proxy on a running node, and
+  the command of the Upgrade notes that removes the saved file, changed the
+  file and then ended with `Cannot detect platform` and exit status 1. With
+  `RES_ENVIRONMENT_NAME` in the command both ended with `Done.`.
+- **With a launch template, AWS PCS doesn't show a failed install, and the
+  docs don't say so.** The node group with the tag `Login` became `ACTIVE`
+  without an error, and Slurm had its node as idle, without Docker and
+  without an exporter. On the login node the node's two targets were down.
+  Before this release such a node ended its install with `Done.`.
+- **On a node of an AWS PCS node group, the user data's output is not in
+  `/var/log/cloud-init-output.log`.** AWS PCS sends it to
+  `/var/log/amazon/pcs/bootstrap.log` and to the journal, under the tag
+  `user-data`. The Check of the `monitoring-role` entry and the README's
+  section on failed installs name `cloud-init-output.log`, which had the
+  line only on the instance launched outside AWS PCS.
+- **Network requirements lacks a host of Grafana's.** At its first start
+  behind the proxy, Grafana made one request of 22.6 MB to
+  `storage.googleapis.com`, right after its first requests to
+  `grafana.com`. The README names two hosts that Grafana asks and that an
+  allow list can leave out, and not this one.
+- **The Check of the retries names the install log for the tree's
+  download.** Its `WARN: could not download` lines are in the output of
+  `post-install.sh`, which runs before the install log starts: after a run
+  with three failed attempts, the install log had none.
+
+One more change came out of the validation, before its first check:
+GitHub's code scanning flagged a comparison in a new unit test, which now
+compares the host of an address. No node runs it.
+
+Not validated live: a real Amazon RES environment, and a desktop as a
+target of a head node with Amazon RES discovery on; RHEL 8's refusal;
+dpkg's lock on v3.4.4; an AWS PCS cluster whose API gives no address for
+the Slurm controller, which the harness covers, and a subnet with IPv6
+only; a failed install at a cluster's creation or at a compute node's boot
+on ParallelCluster, and a node lifecycle action that fails on AWS PCS: the
+failures were provoked by hand on running nodes, and as user data on AWS
+PCS; a container that doesn't stay up on a ParallelCluster compute node; a
+proxy on AWS PCS, with the README's two examples for it, and a
+`post-install.sh` hosted in Amazon S3 behind a proxy; a proxy that needs
+credentials or re-signs TLS; a node with a proxy in its environment and
+also a direct route; the removal of the saved proxy on a head node with
+another way out; GPU nodes, Ubuntu and Enterprise Linux behind a proxy;
+Cluster Logs with a cluster's own log lines behind a proxy; a download that
+GitHub or a registry answers with 408, 429 or a 5xx, and a failure of the
+downloads of the Compose plugin, of Docker's key and of the NVIDIA
+Container Toolkit; `--compute-failure=continue`; Prometheus at its memory
+limit on a large cluster, where the limit was reached on purpose with a
+small value; Prometheus's own memory limit under cgroup v1; a Prometheus
+that the limit stops during the installer's last reload, and the upgrade of
+a Prometheus that already uses more than 80% of the default;
+`--prometheus-memory-limit` as an argument of an install, and the README's
+examples of it and of `--proxy` in a cluster configuration, a node
+lifecycle action and user data; `MonitoringVersionSkew` firing, which takes
+24 hours, and a node that reports the version `unknown`; `--imds-root-only`
+on another operating system than Amazon Linux 2023, a sign-in with EC2
+Instance Connect under it, a unit that fails at boot, and a reboot after it
+is turned off; other login nodes with `--role compute`; the figures of
+`docs/slurm-metrics.md` for clusters with many jobs, which were measured on
+a development host; a head node on Ubuntu, RHEL 9 or Amazon Linux 2, and
+RHEL 10, Rocky Linux 10 and Ubuntu 26.04 on any node, where the harness's
+full matrix runs the installer; arm64; GPUs other than a Tesla T4, nodes
+with several GPUs, and GPU nodes on AWS PCS; nodes with more than one EFA
+device, and EFA counters under traffic; the AMI build, a boot from a custom
+AMI and the offline boot mode, which the harness covers with stand-ins;
+registry pull limits, and a scale-out behind one NAT address;
+ParallelCluster 3.14 and 3.15, login node pools, a sign-in through Amazon
+Cognito, also on a node with a saved proxy, and the AWS GovCloud (US) and
+China Regions; and upgrades from releases other than v3.4.4.
+
 ## v3.5 — 2026-12-20
 
 Bug fixes for the dashboards: figures that were wrong or empty now show the
@@ -1914,950 +2864,424 @@ Upgrade notes say how, and what holds for an AWS PCS login node group.
   installer takes from package repositories without a version: Docker, the
   NVIDIA Container Toolkit and the operating systems' packages.
 - **The docs' content:** external links, and the commands and version
-  numbers that the docs give, apart from the Prometheus reload command.
-
-## vNEXT — YYYY-MM-DD
-
-An installer that fails less, and says so when it fails. Downloads and
-image pulls are tried again, and Ubuntu nodes wait for the package
-manager's locks. Three installs that reported success while the stack
-didn't work now fail and name the cause: an AWS PCS login node that gets no
-address for the Slurm controller, a `monitoring-role` tag that names no
-role, and a head or login node whose containers don't stay up. AWS PCS
-clusters with IPv6 networking get their Slurm panels, clusters whose only
-way out is a proxy install and work, and Amazon RES desktops on Rocky
-Linux 9 install. Prometheus gets a memory limit, half of the node's memory
-by default, so that it can no longer take the memory of slurmctld or of
-the users' sessions. New: five installer options, the installed version as
-a metric, with an alert and a dashboard for compute nodes on another
-version, and a smoke test in CI that starts the head node's containers.
-Upgrade every ParallelCluster head node and AWS PCS login node. Compute
-nodes that install `latest` run this release from their next boot. Read
-the Upgrade notes first: the upgrade recreates three containers, puts
-Prometheus under its limit, and makes three kinds of install fail that
-ended with `Done.` before.
-
-### Fixed
-
-- **Upgrade.** Run this release's installer on each ParallelCluster head
-  node and AWS PCS login node:
-
-  ```bash
-  tmp="$(mktemp)" &&
-      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-      sudo bash "${tmp}" vNEXT
-  ```
-
-  From v3.4.4 it recreates the `prometheus`, `grafana` and
-  `cloudwatch-exporter` containers, once, and no other: see Upgrade notes
-  for what users see meanwhile. On a node that reaches GitHub only through
-  a proxy, give the proxy to this one run, with
-  `sudo HTTPS_PROXY=http://<proxy>:<port> bash "${tmp}" vNEXT` as the last
-  line: `sudo` drops the variables of your shell. The installer saves the
-  proxy, and later runs need nothing. `latest` resolves to vNEXT once it is
-  released.
-- **Verify**, after the upgrade, on the head or login node:
-
-  ```bash
-  sudo docker inspect -f '{{.HostConfig.Memory}}' prometheus
-  curl -s http://127.0.0.1:9090/metrics | grep '^go_gc_gomemlimit_bytes'
-  curl -s http://127.0.0.1:9090/api/v1/status/config | grep -o 'refresh_interval: [0-9a-z]*' | sort | uniq -c
-  grep -v '^#' /var/lib/prometheus/node-exporter/monitoring_version.prom
-  ```
-
-  1. The first command prints Prometheus's memory limit in bytes: half of
-     the node's memory, in whole MiB. On a node with 8 GiB that is
-     `4099932160`, 3,910 MiB. An earlier release prints `0`.
-  2. The second prints the memory limit that Prometheus gives itself, 90%
-     of the first number: `go_gc_gomemlimit_bytes 3.689938944e+09` on that
-     node.
-  3. The third prints `2 refresh_interval: 1m`, or `4` with Amazon RES
-     discovery on: Prometheus asks the EC2 API once a minute, in each of
-     its discoveries. An earlier release prints `10s`.
-  4. The fourth prints
-     `aws_parallelcluster_monitoring_info{version="vNEXT"} 1`.
-- **One failed download or image pull failed a node.** No download but the
-  `latest` lookup was tried again or had a time limit, and Docker Compose
-  pulled each missing image once. One error of GitHub or of a registry
-  failed the install. On ParallelCluster, a compute node whose install
-  fails is replaced, repeated failures put the cluster in protected mode,
-  and a failure on the head node rolls the cluster's creation back.
-  - **Affected releases.** Every release before this one.
-  - **The fix.** Every download that the installer makes itself gets four
-    attempts, 5, 15 and 30 s apart, with 15 s to connect and 300 s per
-    attempt: the monitoring tree, the Docker Compose plugin, the Slurm
-    exporter, the key of Docker's package repository, and the key and the
-    repository definitions of the NVIDIA Container Toolkit. The installer
-    tries again after a network error, a timeout and the HTTP statuses
-    408, 429 and 5xx, also when a proxy on the way answers with one of
-    them itself, as it does when it can't reach the host. Any other status
-    ends the download at once, so a branch name in place of a tag still
-    costs one request. A status of a proxy is never taken for GitHub's
-    answer that there is no such tag: a proxy that refuses the host, with
-    403 where its rules don't allow it, ends the download at the first
-    attempt, with the address and the proxy's status.
-    Before Compose starts the containers, the installer pulls each image
-    that the node doesn't have, with three attempts, 15 and 45 s apart.
-    The last failure names the address or the image, the attempts and the
-    last error. The README's quickstart now names
-    `--compute-failure=continue`, which lets a compute node join the
-    cluster when its install fails all the same. The default stays `fail`.
-  - **Check:** there is one line that starts with
-    `WARN: could not download` or `[monitoring-install] Could not pull`
-    per attempt that failed and was followed by another, and none when
-    nothing failed. The lines of the monitoring tree's download are in the
-    output of `post-install.sh`, which downloads the tree before the
-    install log starts. Those of the installer's own downloads and of the
-    image pulls are in the install log,
-    `/var/log/parallelcluster-monitoring-install.log`. The README's
-    [Failed installs on compute nodes](README.md#failed-installs-on-compute-nodes)
-    lists the messages.
-- **Ubuntu nodes failed at boot when another apt process held a lock.**
-  The installer's `apt-get` calls failed at once, with exit status 100 and
-  `Could not get lock`, while the daily `apt-get update` or the unattended
-  upgrade ran.
-  - **Who.** Nodes that install Docker at boot from an image that was
-    made from a running instance, such as custom AMIs for AWS PCS and
-    Amazon RES: systemd starts the missed daily runs within the hour
-    after their boot. By the times measured on Ubuntu 24.04, about 1 boot
-    in 40 meets the upgrade's lock. The first boot of Canonical's own
-    image, and ParallelCluster's Ubuntu AMI, which has Docker, are not
-    affected. GPU nodes ran apt at every boot, for the NVIDIA Container
-    Toolkit.
-  - **Affected releases.** Every release before this one on Ubuntu 22.04
-    and 24.04. On Ubuntu 26.04, which v2.13 added, the installer waited
-    for the lock of dpkg and not for the lock of the package lists.
-  - **The fix.** Every `apt-get` call of the installer waits for both
-    locks, for up to 10 minutes, and logs each wait. One script,
-    `installer/os/ubuntu.sh`, serves the three Ubuntu releases: the lock
-    fix of v2.13 had reached one copy of three. On every operating
-    system, a GPU node that has the NVIDIA Container Toolkit no longer
-    runs a package manager for it.
-  - **Check**, in the install log of an Ubuntu node,
-    `/var/log/parallelcluster-monitoring-install.log`: a node that met a
-    lock has one line
-    `[monitoring-install] apt-get <command>: another apt or dpkg process holds a lock (<apt's message>); trying again in 10 s`
-    for each wait for the lock of the package lists, and apt's own
-    `Waiting for cache lock` lines for the lock of dpkg, and its log ends
-    with `[monitoring-install] Done.` all the same. A node that met no
-    lock has neither kind of line.
-- **Amazon RES desktops on Rocky Linux 9 failed the install.** On a
-  desktop, the installer took `ec2-user` for the default user unless the
-  image had an `ubuntu` user. On a Rocky Linux 9 desktop without Docker in
-  its image, it installed Docker and stopped at
-  `usermod: user 'ec2-user' does not exist`, with exit status 6: no
-  exporter ran, and the launch script reported a failure.
-  - **Affected releases.** v2.10, which added Amazon RES desktops, and
-    every later release before this one.
-  - **The fix.** A desktop gets the default user as the other platforms
-    find it: `ubuntu`, `rocky` or `ec2-user`. Adding that user to the
-    `docker` group can no longer stop an install: a failure there is one
-    warning. The README names the operating systems that the installer
-    accepts on a desktop, and says that it refuses RHEL 8.
-  - **Check**, on a Rocky Linux 9 desktop: the install log ends with
-    `[monitoring-install] Done.`, and the `node-exporter` container runs.
-    With RES discovery on, the desktop's target is `up` in
-    `https://localhost:8443/prometheus/targets` on the head or login
-    node, through the SSM port forward, and the desktop is in the **RES
-    Node List** dashboard.
-- **On AWS PCS with IPv6 networking, Prometheus scraped the wrong host and
-  the install reported success.** On such a cluster the PCS API gives the
-  Slurm controller an IPv6 address and an empty IPv4 one. The installer
-  read only the IPv4 one, wrote the five Slurm targets as `:6817`, and
-  ended with `Done.`. Prometheus then asked port 6817 of the login node
-  itself, where nothing listens. Cluster Summary **Jobs Running** and
-  **Jobs Pending** and Slurm Detail **Total Running Now** and **Total
-  Pending Now** read 0 while jobs ran, next to the right node counts,
-  which come from the Slurm snapshot.
-  - **Affected releases.** v2.1, which added AWS PCS, and every later
-    release before this one, on clusters with `networkType=IPV6`.
-  - **The fix.** The installer takes the controller's IPv6 address when
-    the cluster has no IPv4 one, and writes the targets as
-    `[<address>]:6817`. When the API gives neither, the install fails
-    before anything is installed, and says what the API returned.
-  - **Not fixed:** nginx still serves HTTPS on IPv4 only. Where you can't
-    reach the login node at an IPv4 address, use SSM port forwarding.
-  - **Check**, on the login node: the Slurm targets are `up` in
-    `https://localhost:8443/prometheus/targets`, through the SSM port
-    forward.
-- **A `monitoring-role` tag that named no role installed nothing, and
-  reported success.** On an AWS PCS node with a launch template, a tag
-  such as `Login` made the installer install Docker, warn
-  `Unknown node type` and exit with status 0: a login node without its
-  stack, and nothing that said so. `head` ran the stack without an address
-  for the Slurm controller, with the result of the entry above.
-  - **Affected releases.** v2.1 and every later release before this one.
-  - **The fix.** The tag is `login`, `compute` or `none`. Any other
-    value, an empty one included, fails the install before anything is
-    installed, with the value and the three names. `none`, the way to
-    leave a node out, now ends at once: one log line, exit status 0, and
-    nothing installed, where the installer installed Docker first.
-  - **Check:** a node whose tag is `none` logs
-    `[monitoring-install] The monitoring-role tag of this node is none: nothing is installed`,
-    and its install log has no `Done.` line. A node whose tag is `Login`
-    fails its user data script, with
-    `[monitoring-install][ERROR] The monitoring-role tag of this node is 'Login': it must be login, compute or none`.
-    On a node of a PCS node group that line is in
-    `/var/log/amazon/pcs/bootstrap.log` and in `journalctl -t user-data`,
-    and on a node launched outside PCS in
-    `/var/log/cloud-init-output.log`.
-- **The install didn't check that its containers stay up.** With another
-  node_exporter on port 9100, as some images ship one, the install ended
-  with `Done.` while the stack's `node-exporter` container restarted in a
-  loop. Prometheus scraped the other exporter. On a head or login node it
-  then had no cost and no Slurm snapshot series, Cluster Costs read "Not
-  reporting", and nothing said why.
-  - **Affected releases.** Every release before this one.
-  - **The fix.** After Compose has started the containers, the installer
-    looks at each of them twice. On a head or login node, one that
-    restarts or has exited fails the install, with the container, its
-    port, the process that holds the port and the container's last log
-    lines. On a compute node and on a RES desktop the install goes on,
-    with one warning in its log and in the journal: an image with its own
-    node_exporter works today, with that exporter's metrics, and a failure
-    would keep such nodes from booting. After starts that failed, Docker
-    waits before the next one, up to 60 s, and Compose doesn't start a
-    container in that wait. So when the installer finds a container
-    there and nothing holds its port, as right after the other process
-    was stopped, it waits for Docker's start, for up to 65 s, and then
-    checks the container as any other.
-  - **Check:** the install log of a node whose containers stay up has no
-    line with `does not stay up`. Where another process holds a
-    container's port, the install of a head or login node ends with
-    `[monitoring-install][ERROR] These containers of the monitoring stack don't stay up: …`,
-    which names the container, its port and that process. On a compute
-    node the same list is in one `[monitoring-install][WARN]` line of the
-    install log, and in the journal under the tag
-    `aws-parallelcluster-monitoring`.
-- **Clusters whose only way out is a proxy could not install, and the
-  stack's own calls to AWS failed.** The installer's downloads went
-  through the proxy of its environment, but the Docker daemon had none:
-  the first image pull timed out, and on ParallelCluster with
-  `Networking/Proxy` the cluster's creation failed. With a proxy given to
-  Docker by hand, the stack still did not work: Prometheus found no
-  compute node, because its EC2 service discovery ignored the proxy,
-  cloudwatch-exporter and the cost collector timed out, and Cluster Costs
-  read "Not reporting".
-  - **Affected releases.** Every release before this one.
-  - **The fix.** The installer saves the proxy of its environment, or of
-    the new option `--proxy=URL`, in
-    `/etc/aws-parallelcluster-monitoring/proxy.env`, and later runs use
-    it. The Docker daemon gets it when an image pull fails without it.
-    Prometheus uses it for EC2 service discovery, cloudwatch-exporter for
-    its calls to CloudWatch, Grafana for everything that it sends out,
-    which is above all the calls of its CloudWatch data source, and the
-    cost collector and the two jobs that read Parameter Store for theirs.
-    Scrapes, and requests to the node itself and to the instance
-    metadata service, stay direct. The README's new sections
-    [Clusters behind a proxy](README.md#clusters-behind-a-proxy) and
-    [Network requirements](README.md#network-requirements) say where the
-    proxy comes from, what uses it and which hosts it must allow.
-  - **Not supported:** a proxy that needs a user name or a password, and
-    one that re-signs TLS with a certificate authority of its own.
-  - **Check**, on the head or login node:
-
-    ```bash
-    cat /etc/aws-parallelcluster-monitoring/proxy.env
-    sudo docker info --format '{{.HTTPSProxy}}'
-    curl -s http://127.0.0.1:9090/api/v1/targets | grep -o '"health":"[a-z]*"' | sort | uniq -c
-    ```
-
-    It prints the six lines of the saved file, the proxy of the Docker
-    daemon, which is empty where Docker could pull without one, and the
-    scrape targets by health, the compute nodes among those that are up.
-- **Nothing bounded Prometheus's memory.** Prometheus keeps the newest
-  hours of every series in memory: about 130 MB plus 4 KB per series were
-  measured, as a minimum. On a cluster with more series than the head or
-  login node could hold, Prometheus took the node's memory, and the
-  kernel then chose what to stop: slurmctld on a ParallelCluster head
-  node, the users' sessions on an AWS PCS login node.
-  - **Affected releases.** Every release before this one.
-  - **The fix.** The `prometheus` container has a memory limit: half of
-    the node's memory by default, or what the new option
-    `--prometheus-memory-limit=SIZE` sets. Prometheus sets its own Go
-    memory limit to 90% of it. At the limit the kernel stops Prometheus
-    inside its container, Docker starts it again, and the rest of the
-    node keeps its memory. The README's new section
-    [Prometheus memory use](README.md#prometheus-memory-use) says what a
-    limit holds, how to change it and what to do when it is reached.
-  - **Check:** the first and the second Verify command. To see whether
-    Prometheus was stopped and started again:
-
-    ```bash
-    sudo docker inspect -f '{{.State.OOMKilled}} {{.RestartCount}}' prometheus
-    ```
-
-    It prints `false 0` while nothing stopped it.
-
-### Added
-
-- **`--imds-root-only`,** for AWS PCS login nodes, off by default. On a
-  login node, the instance metadata service answers every local process,
-  so every account can use the node's role, and with it read and replace
-  the Grafana admin password and the Cognito settings. With the option,
-  a firewall rule lets only root reach the metadata service, and a
-  systemd unit puts the rule back at every boot. The stack runs as root
-  and keeps working. Every other account loses the role, the default
-  user included unless it uses `sudo`. Members of the `docker` group can
-  still start a container as root. To check, as the default user:
-
-  ```bash
-  curl -s -o /dev/null -w '%{http_code}\n' --max-time 5 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token
-  sudo curl -s -o /dev/null -w '%{http_code}\n' --max-time 5 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token
-  ```
-
-  It prints `000`, then `200`. To turn it off:
-
-  ```bash
-  sudo systemctl disable --now aws-parallelcluster-monitoring-imds.service
-  ```
-
-- **`--no-gpu-profiling`,** for GPU compute nodes. dcgm-exporter's ten
-  profiling metrics (`DCGM_FI_PROF_*`) hold each GPU's performance
-  counters, so NVIDIA's profilers fail on every monitored GPU node:
-  Nsight Compute with
-  `Profiling failed because a driver resource was unavailable`, and the
-  GPU metrics of Nsight Systems with `Already under profiling`. Only
-  stopping the exporter's container, as root, freed them. That holds for
-  v2.4, which added these metrics, and every later release before this
-  one. With the option, dcgm-exporter starts without the ten metrics, and
-  the profilers work next to it. Eight panels of GPU Node Details then
-  stay empty for those nodes. The README's new section
-  [NVIDIA profilers on GPU nodes](README.md#nvidia-profilers-on-gpu-nodes)
-  describes both ways around the conflict. To check, on the GPU node:
-
-  ```bash
-  sudo docker inspect -f '{{.Config.Image}}' nvidia-dcgm
-  curl -s http://127.0.0.1:9400/metrics | grep -c '^DCGM_FI_PROF_'
-  ```
-
-  With the option the second command prints `0`.
-- **`--dcgm-exporter-image=IMAGE`,** for GPU compute nodes: the image to
-  run in place of the pinned one. Until now only the variable
-  `DCGM_EXPORTER_IMAGE` set it, which an AWS PCS node lifecycle action
-  can't pass, and no run saved it, so the next installer run on the node
-  went back to the pinned image. That holds for v2.0, v2.1, and v2.9.1
-  and every later release before this one. The installer now saves the
-  image, from the option or the variable, in
-  `/etc/aws-parallelcluster-monitoring/dcgm-exporter.env`, and later runs
-  on the node keep it. The first Check command above prints the image
-  that runs.
-- **`--proxy=URL` and `--prometheus-memory-limit=SIZE`:** see Fixed.
-- **The installed version, as a metric, with an alert and a dashboard.**
-  Every install that succeeds writes
-  `aws_parallelcluster_monitoring_info{version="<version>"} 1` to
-  `/var/lib/prometheus/node-exporter/monitoring_version.prom`, on every
-  node. The new alert `MonitoringVersionSkew` fires for a compute node
-  that has reported another version than the head or login node for 24
-  hours, or none. The new dashboard **Monitoring Health**, on both
-  platforms, shows the version of the head or login node, the versions
-  that the nodes report, and the compute nodes on another version. To
-  list the versions on the head or login node:
-
-  ```bash
-  curl -s 'http://127.0.0.1:9090/api/v1/query?query=count%20by%20(version,instance_name)(aws_parallelcluster_monitoring_info)'
-  ```
-
-- **CI: a smoke test of the head node's stack.** A new job, `Head node
-  stack smoke test`, starts nginx, Grafana, Prometheus, the Pushgateway
-  and node_exporter from the tree, rendered as the installer renders it,
-  for ParallelCluster and for AWS PCS, and checks them as a local client
-  through nginx: the landing page, Grafana's health and sign-in, the list
-  of dashboards, Grafana's data sources and a query through them,
-  Prometheus's rules and its targets on the node, its memory limit, and
-  every route of nginx. The containers run in a network namespace of
-  their own, so nothing listens on the runner. Until now no test started
-  a container of the stack. It catches the kind of defect that v3.4.1
-  fixed, an nginx route to a port that nothing serves, by behavior.
-- **Tests.** Each fix of this release comes with a test that fails
-  without it. The installer harness has ten new scenarios, for downloads
-  and pulls that fail, apt's locks, the address of the Slurm controller,
-  the role tag, containers that don't stay up, the metadata rule, the
-  proxy, the memory limit and the GPU options: `tests/installer/matrix.sh
-  pr` now makes 74 runs and `full` 102. These cases had no test while the
-  installer's behavior for them was not settled, and have one now: an AWS
-  PCS cluster whose API gives no address, a `monitoring-role` tag with
-  another value, an Amazon RES desktop with neither `ec2-user` nor
-  `ubuntu`, a login node that can't read its instance ID, a download that
-  fails once, the package manager's locks on Ubuntu, and an Enterprise
-  Linux 9 image with `curl-minimal`.
-
-### Changed
-
-- **EC2 service discovery asks the EC2 API once a minute,** in each of
-  its discoveries, where it asked every 10 seconds since the first
-  release. On each head or login node that is 2 `DescribeInstances` calls
-  a minute in place of 12, and 4 in place of 24 with Amazon RES discovery.
-  A new compute node shows up, and one that is gone drops out, within a
-  minute.
-- **The EFA collector no longer starts a process per counter.** On an
-  instance with 32 EFA devices it started about 1,500 processes every
-  30 seconds, about a tenth of a core. It now reads the counters with the
-  shell's own means. Its output is the same. Affected: v2.7, which added
-  the collector, and every later release before this one.
-- **One copy where there were several.** The three Ubuntu scripts are
-  one. The default user of a node is found in one place for AWS PCS,
-  Amazon RES and the AMI build, and the NVIDIA Container Toolkit is
-  installed by one function, at boot and in the AMI build. On an AWS PCS
-  login node, the instance ID of the node's own scrape target comes from
-  the platform's detection, and the installer warns when it is unknown,
-  where it wrote `unknown` without a word.
-- **Leftovers are gone.** The installer no longer copies the whole
-  `custom-metrics/` directory to `/usr/local/bin`: each script was
-  already installed by name, and the copy brought back scripts that a
-  newer release had deleted, from an old tree. It no longer installs
-  `bc`, which nothing used, or `curl`, which every supported image has:
-  on Enterprise Linux 9 images with `curl-minimal`, that install
-  conflicted. `www/aws-logo.svg` and the `Grafana` tag of
-  `parallelcluster-setup/pcluster.yaml` had no reader.
-
-### Documentation
-
-- README:
-  - the quickstart names `--compute-failure=continue`;
-  - the AWS PCS quickstart says how to run several login nodes: the stack
-    on one, with `--role login`, and the others with `--role compute`. It
-    lists the three values of the `monitoring-role` tag, describes
-    `--imds-root-only`, and says what IPv6 networking supports;
-  - "Installer options" has the five new options, and "Failed installs
-    on compute nodes" what the installer tries again, the check of the
-    containers and the three installs that now fail;
-  - new sections: "Installed versions", "Prometheus memory use",
-    "Clusters behind a proxy", "Network requirements" and "NVIDIA
-    profilers on GPU nodes";
-  - the Amazon RES section names the operating systems of desktops, and
-    the Dashboards table has Monitoring Health.
-- `docs/slurm-metrics.md` has a new section, "Clusters with many jobs":
-  what the Slurm snapshot costs at 2,000, 20,000 and 100,000 jobs, at
-  Slurm's default `MaxJobCount`, its two time limits, and what stops when
-  a run passes them.
-- `docs/cost-estimates.md` says that the cost collector gets the saved
-  proxy, and that a drop-in still works.
-- `docs/custom-ami.md` says that a GPU node keeps the NVIDIA Container
-  Toolkit of its AMI, and that an AMI built with another dcgm-exporter
-  image needs `--dcgm-exporter-image` at boot.
-- `tests/README.md` describes the new scenarios and the smoke test.
-- `cognito/README.md` and `docs/imds-secured-design.md` name
-  `--imds-root-only` where they say that every account on an AWS PCS
-  login node can use the node's role.
+  numbers that the docs give, apart from the Prometheus reload command
+  and, since this release, the release that the install snippets name and
+  the versions in the README's Components table.
 
 ### Upgrade notes
 
-- **New clusters:** use `latest`, or pin `vNEXT` in both the Script URL and
-  Args.
-- **Running clusters:** run the upgrade under Fixed on the ParallelCluster
-  head node or the AWS PCS login node. Compute nodes that install `latest`
-  run this release from their next boot. Compute nodes that pin an
-  earlier release keep working, and show in the new alert (below).
-- **The upgrade recreates three containers,** `prometheus`, `grafana` and
-  `cloudwatch-exporter`, once, because their definitions change: the
-  memory limit, and the file with the saved proxy. Grafana doesn't answer
-  for some seconds, and `/grafana/` returns 502 meanwhile. Prometheus
-  replays its write-ahead log when it starts: the dashboards have a gap
-  of some seconds, or of several minutes on a large Prometheus. nginx,
-  the Pushgateway and node_exporter keep running. From v3.4.3 or earlier,
-  the Upgrade notes of the releases in between apply too.
-- **Prometheus has a memory limit:** half of the node's memory, in whole
-  MiB. A Prometheus that needs more is then stopped and started again by
-  Docker, where it took the node's memory before: see
-  [Prometheus memory use](README.md#prometheus-memory-use). A node whose
-  Prometheus already uses more than 80% of that default at the upgrade
-  gets the node's whole memory as its limit instead, saved in
-  `/etc/aws-parallelcluster-monitoring/prometheus-memory.env`, and a
-  warning with both numbers. To set another limit:
+- **New clusters:** use the snippets of this release's README, which name
+  `v3.4.5`. Give the head node `AmazonSSMManagedInstanceCore` and the
+  rendered policy, and an AWS PCS login node only its rendered policy.
+- **Running clusters:** run the upgrade under Security on the
+  ParallelCluster head node or the AWS PCS login node, then change the
+  role's policy as the Security entry on the node's role says. Nothing has
+  to be run on a compute node. It gets this release when it installs it:
+  when it is launched, where its queue or node group names `v3.4.5` or
+  `latest`. Compute nodes that are running keep the release that they
+  installed until they are replaced.
+- **Clusters whose queues, node groups or user data name an earlier
+  release** keep it on every node that launches: earlier tags are not
+  changed. A node that installs v3.4.4, for example, still:
+  - downloads the Docker Compose binary without a check and runs it as
+    root, on Amazon Linux 2 and 2023;
+  - installs Docker's packages without signature checks when the import
+    of the key fails, on RHEL 9 and Rocky Linux 9;
+  - pulls every image but nginx and dcgm-exporter by its tag, without a
+    digest;
+  - runs its containers without log rotation;
+  - prints its install trace to standard output, where the script address
+    names v3.4.4 too.
+
+  The first two happen where the node installs Docker, which it does
+  unless its AMI holds Docker and the Compose plugin. On a running
+  cluster, nothing else brings those two fixes: the upgrade of the head or
+  login node doesn't install Docker again.
+
+  Move the version to `v3.4.5`, in the script address and in its argument:
+  in each queue's `Script` and `Args` with `pcluster update-cluster`,
+  which needs a `QueueUpdateStrategy` or a stopped compute fleet for that
+  change, and on AWS PCS in the compute node groups' node lifecycle
+  action or user data. The same holds for Amazon RES desktops, in the
+  project's launch script. Nodes that are running keep their release
+  until they are replaced. The Check of the Security entry on the install
+  snippets prints the release that a node installed.
+- **The AWS PCS login node group is the exception.** A change of its
+  version or of its arguments is an update of the node group, for which
+  AWS PCS replaces the login node, and the new one starts without the
+  monitoring history: see "What a replaced login node loses" in the
+  README. So the upgrade under Security runs on the login node itself,
+  and the node group keeps what it names. Whenever AWS PCS replaces the
+  login node, the new one installs what the node group names, without
+  what an installer run saved on the old one:
+  - a node group that names an earlier release installs that release
+    again: run the upgrade on the new login node too;
+  - a node group without `--pushgateway=on` among its arguments, or in
+    its user data, leaves the new login node without the Pushgateway once
+    it runs this release. If you push metrics of your own, pass the
+    option to the upgrade again, or turn the Pushgateway on as the
+    Security entry on it says.
+
+  Or change the node group at a time when a new login node is acceptable:
+  its version to `v3.4.5`, with `--pushgateway=on` among its arguments if
+  you push metrics of your own.
+- **Custom AMIs** hold the images of the release that their build
+  installed: for v2.12 to v3.4.4, node_exporter v1.13.1 and, on a GPU
+  AMI, dcgm-exporter 4.9.0. A GPU node on such an AMI that installs this
+  release pulls dcgm-exporter 4.10.0 when it is launched: rebuild the AMI
+  (`docs/custom-ami.md`) so that nodes don't pull the new image.
+  node_exporter's version is the same, and this release names it by its
+  digest. Compute nodes that held the image from v3.4.4's install, as such
+  an AMI does, didn't pull it again when they installed this release:
+  Compose started the container from the image on the disk, and on the GPU
+  node no DNS query for the registry was seen. A node of a custom AMI was
+  not tried. Queues in the offline boot mode stay on the release that their
+  AMI holds: to move them, rebuild the AMI and change the queue, as
+  "Upgrades" in `docs/custom-ami.md` says.
+- **The Pushgateway goes,** with its container, its scrape job and its
+  nginx route, unless you pass `--pushgateway=on`. `/pushgateway/` then
+  answers 404. v3.4.4's third Verify command no longer lists port 9091
+  unless the Pushgateway is on.
+- **Every container of the head or login node is recreated once.** The
+  landing page and Grafana pause, Prometheus misses some scrapes, and the
+  containers' old logs go.
+- **The upgrade removes the images that it replaces:** from v3.4.4,
+  Prometheus v3.16.0, Grafana 13.3.2 and the Pushgateway's. It keeps the
+  images that this release still runs under the same version. Images that
+  earlier upgrades left stay. To see them, with the images in use:
 
   ```bash
-  sudo PROMETHEUS_MEMORY_LIMIT=6GB bash /opt/aws-parallelcluster-monitoring/installer/install.sh
+  sudo docker image ls --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}} {{.ID}} {{.Size}}' | grep -E '^(prom/(prometheus|pushgateway|cloudwatch-exporter)|grafana/grafana|quay.io/prometheus/node-exporter|nginx|nvcr.io/nvidia/k8s/dcgm-exporter):'
   ```
 
-  When the limit stops Prometheus while the installer waits for it, for
-  example if it needs more memory to replay its write-ahead log than it
-  used before, the upgrade fails, and its last line names the limit:
-  [Prometheus memory use](README.md#prometheus-memory-use) has the three
-  forms of that line. Run the installer again with a higher limit, with
-  the command above.
-- **New compute nodes show up within about a minute,** and a node that is
-  gone leaves the targets within a minute. Both took up to 10 seconds.
-- **Three installs fail that ended with `Done.` before,** on the nodes
-  where the stack didn't work. Each line starts with
-  `[monitoring-install][ERROR]`:
-  - `These containers of the monitoring stack don't stay up: <containers>. …`,
-    on a head or login node, also at this upgrade. Stop the process that
-    holds the container's port, which the message names, or take it out
-    of the image, and run the installer again. That run can take a minute
-    longer: it waits until Docker has started the container, which Docker
-    does up to 60 s after the last start that failed. Until that run
-    succeeds,
-    the node is between two releases: its containers and their
-    configuration are this release's, and the Slurm snapshot, the
-    collectors and their units are still those of the release that it
-    had.
-  - `The PCS API gave no address for the Slurm controller of cluster <cluster-id>: …`,
-    on an AWS PCS login node. Check that the cluster is `ACTIVE` and that
-    the node's role allows `pcs:GetCluster`.
-  - `The monitoring-role tag of this node is '<value>': it must be login, compute or none`,
-    on an AWS PCS node with a launch template, compute nodes included.
-    Correct the tag. `--compute-failure=continue` doesn't keep this
-    failure. AWS PCS doesn't act on a user data script that fails: the
-    node still joins the cluster and takes jobs, without monitoring. The
-    failure shows on the node, where `cloud-init status --long` names the
-    failed `scripts-user` module and the line is in
-    `/var/log/amazon/pcs/bootstrap.log` and in `journalctl -t user-data`,
-    and on the login node, where the node's port 9100 target is down and
-    the alert `ComputeNodeNotMonitored` names the node after 15 minutes.
-
-  On a compute node and on a RES desktop, a container that doesn't stay
-  up is one warning, in the install log and in the journal, and the
-  install succeeds as before.
-- **`monitoring-role=none` installs nothing,** Docker included, and the
-  install log has no `Done.` line.
-- **Downloads and image pulls are tried again.** A node that can't reach
-  GitHub fails, with a pinned version, after 50 s when its connections are
-  refused, and after about 21 minutes when every attempt hangs until its
-  limit. With `latest`, the lookup of the release fails first: after 15 s
-  when its connections are refused, and after 105 s when its attempts
-  hang, as since v3.3. A tag that GitHub can't serve for a while
-  is no longer taken for a missing tag: the installer tries a branch of
-  that name only when GitHub answers that there is no such tag. Behind a
-  proxy, a status that the proxy answers itself is tried again when it is
-  408, 429 or 5xx. With any other, such as the 403 of an allow list that
-  lacks the host, the download ends at the first attempt, with
-  `ERROR: could not download <url> after 1 attempt: the proxy answered with HTTP status 403 (…)`.
-  The installer pulls missing images itself, one after the other, before
-  Compose starts the containers.
-- **Ubuntu nodes wait for the package manager's locks,** for up to 10
-  minutes, where the install failed at once.
-- **A GPU node whose image has the NVIDIA Container Toolkit keeps that
-  version,** at boot and in an AMI build. The installer no longer runs the
-  package manager for it, so it no longer brings a newer toolkit.
-- **On Enterprise Linux 9, a GPG key of Docker's repository that can't be
-  downloaded fails the install,** after four attempts. Before, the
-  install went on without checking the packages' signatures.
-- **Every install takes a few seconds longer:** the check of the
-  containers waits 10 s on a head or login node and 3 s on a compute
-  node. On a node where a container's earlier starts failed and nothing
-  holds its port now, it waits up to 65 s more, for Docker to start the
-  container again.
-- **Packages and files.** `bc` and `curl` are no longer installed.
-  Scripts that an earlier release copied to `/usr/local/bin` stay there,
-  and no new ones are copied in bulk. On Ubuntu the install log names
-  `ubuntu.sh` in place of `ubuntu22.sh`, `ubuntu24.sh` or `ubuntu26.sh`,
-  and the lines `NVIDIA GPU detected — installing nvidia-container-toolkit`
-  and `Fast path: jq and bc already present` have changed. If you watch
-  the log for them, change the pattern. An AMI build on a Rocky Linux
-  image adds `rocky` to the `docker` group, where it added `root`.
-- **A new alert, `MonitoringVersionSkew`.** A day after the upgrade of the
-  head or login node, it lists the compute nodes that still install an
-  earlier release: they report no version. It clears when they install
-  this release. From then on it also lists compute nodes on a newer
-  release than the head or login node: after the next release, the nodes
-  of queues that install `latest`, until the head or login node is
-  upgraded. No Alertmanager is configured, so no notification is
-  sent.
-- **A new dashboard, Monitoring Health, and new files:**
-  `/var/lib/prometheus/node-exporter/monitoring_version.prom` on every
-  node, `/opt/aws-parallelcluster-monitoring/.installed-ref` on nodes
-  that download the tree, and
-  `/etc/aws-parallelcluster-monitoring/proxy.env` on every head and login
-  node, empty without a proxy.
-- **A node whose install environment names a proxy now saves it and uses
-  it,** for later runs and for the stack's calls to AWS: EC2 service
-  discovery, CloudWatch, the cost collector and the two jobs that read
-  Parameter Store. Grafana takes the proxy for everything that it sends
-  out, so also for a sign-in with Cognito SSO. A head or login node that
-  has such a variable and also a direct route needs the proxy to allow
-  the AWS endpoints of
-  [Network requirements](README.md#network-requirements) and, with
-  Cognito SSO, the user pool's domain, or the saved file removed:
-
-  ```bash
-  sudo rm -f /etc/aws-parallelcluster-monitoring/proxy.env
-  sudo bash /opt/aws-parallelcluster-monitoring/installer/install.sh
-  ```
-
-  When an image pull fails on a node that knows a proxy and whose Docker
-  daemon has none, the installer gives Docker the proxy and restarts it.
-  A proxy address with a user name or a password is not saved.
-- **AWS PCS clusters with IPv6 networking get their Slurm panels:** the
-  job panels showed 0 before.
-- **A GPU node that once got `DCGM_EXPORTER_IMAGE` keeps that image** at
-  later installs, until
-  `/etc/aws-parallelcluster-monitoring/dcgm-exporter.env` is deleted. A
-  value with other characters than letters, digits and `. _ / : @ -`
-  stops the install.
-- **Five new options, all off by default:** `--imds-root-only`,
-  `--proxy=URL`, `--prometheus-memory-limit=SIZE`,
-  `--dcgm-exporter-image=IMAGE` and `--no-gpu-profiling`. A
-  `post-install.sh` of an earlier release stops at them with exit status
-  2, so pass them only with vNEXT or later, or with `latest`.
-
-### Left for later releases
-
-- HTTPS over IPv6 on the head or login node: nginx serves HTTPS on IPv4
-  only.
-- Several AWS PCS login nodes: scraping and listing the other login nodes
-  from the one that runs the stack, and choosing that one automatically.
-  This release documents how to run them.
-- One EC2 discovery shared by the scrape jobs of a node. The interval
-  alone removes five calls of six.
-- An alert when Prometheus nears its memory limit.
-- Registries without limits on anonymous pulls, for the container images.
-- A proxy that needs a user name or a password, and one that re-signs
-  TLS.
-- More copies of the same logic: the calls to the instance metadata
-  service, the platform detection of the password script, and three
-  node-detail dashboards.
+  A line whose digest is one that the first Verify command prints is an
+  image in use; this release's own pulls show `<none>` as their tag. Every
+  other line is an older image: `sudo docker image rm <ID>` removes it,
+  and Docker refuses when a container uses it.
+- **Container logs are rotated:** at most three files of 10 MB per
+  container.
+- **Grafana:**
+  - it sends no usage reports and checks for no updates, and of its apps
+    it loads only Metrics Drilldown, at version 3.4.0. It no longer loads
+    the Traces, Logs and Profiles Drilldown apps and Advisor; their files
+    stay in the data volume of a node that had them;
+  - its session cookie is `Secure`: it works over HTTPS only, which is how
+    nginx serves Grafana.
+- **Prometheus:**
+  - it sends no CORS header, so a web page of another origin can't read
+    its API. Grafana is not affected;
+  - it refuses a scrape of a compute node or RES desktop over 50,000
+    samples or 10 MB. If you export that much from one node through
+    node_exporter's textfile collector, the node shows as down and
+    `ComputeNodeNotMonitored` fires: export less from that node;
+  - its targets page has a new scrape pool on ParallelCluster,
+    `ec2_instances_head_node`. The series of the head node keep
+    `job="ec2_instances"`;
+  - if you maintain your own `prometheus.yml`, take over the two limits of
+    the `ec2_instances` and `res_instances` jobs, the head node's scrape
+    configuration, and the `# BEGIN pushgateway` and `# END pushgateway`
+    lines, between which the installer puts the Pushgateway's job.
+- **nginx's TLS key and certificate are kept** across installer runs and
+  upgrades, and belong to root. A browser that accepted the certificate
+  keeps it.
+- **`/run/grafana-secrets` belongs to root,** with the group 472 and the
+  modes 0750 and 0640. Besides root, only a process with the group 472 can
+  read it, as Grafana's container does; uid 472 alone no longer can.
+- **`/run/prometheus-ec2-creds/credentials` is gone.** The containers read
+  `process.json` since v3.4.2. A script of your own that read the old file
+  must use `process.json`, through `credential_process`, as
+  `/etc/aws-parallelcluster-monitoring/aws/config` does.
+- **The install trace is no longer on standard output:** not in
+  `cfn-init.log`, CloudWatch Logs, the AWS PCS lifecycle log or
+  `cloud-init-output.log`. It is in
+  `/var/log/parallelcluster-monitoring-install.log`, for root. A failed
+  install prints the last 80 lines of the installer's output, not of the
+  trace.
+- **On RHEL 9 and Rocky Linux 9, an install fails when the key of Docker's
+  repository can't be imported,** after three attempts. It used to go on
+  without signature checks. On compute nodes, `--compute-failure=continue`
+  keeps such a failure like any other.
+- **On Amazon Linux, a new node that installs this release gets the
+  Compose plugin v5.8.1,** checked against its SHA-256. A node that has
+  Docker and a working Compose plugin keeps it: a head or login node at
+  the upgrade, and a node on a custom AMI that holds both.
+- **The IAM policies changed.** The policies that existing roles have keep
+  working with this release. The new ones take rights away: see the
+  Security entry on the node's role for the commands. With a customer
+  managed key on the Cognito parameter, add `kms:Decrypt` on that key
+  first. On AWS PCS, the login node's role then has the rendered policy
+  and no `AmazonSSMManagedInstanceCore`, as on a new cluster. With the
+  rendered policy alone, Session Manager, port forwarding and Run Command
+  work on the login node. Other Systems Manager features, such as State
+  Manager, Patch Manager and Inventory, need actions of the managed policy
+  that the rendered policy doesn't have: a login node that uses them gets
+  those actions in a policy of your own, as step 2 of that entry says.
+- **The docs' snippets name a release.** A cluster created from them
+  installs that release at every boot, until you change the version. A
+  cluster created with `main` and `latest` keeps following the newest
+  release.
+- **`test-clusters/`:** `pc-create.sh`, its dry run included, creates the
+  IAM policy `PREFIX-pc-monitoring`, and `pcs-create.sh` creates
+  `PREFIX-pcs-login`. `teardown.sh` deletes both.
 
 ### Validation
 
-This release was validated live on 2026-12-19 in us-east-1, on six
-clusters, and on EC2 instances that stood in for Amazon RES desktops and
-for a node launched outside a cluster. The ParallelCluster head nodes and
-the AWS PCS login nodes were c6i.large with Amazon Linux 2023, the
-ParallelCluster ones with `Imds.Secured: true` and CloudWatch logs on:
-- ParallelCluster 3.16.3, native Slurm metrics, and four queues with one
-  static node each: a c6i.large and a g4dn.xlarge with a Tesla T4 whose
-  queues install v3.4.4, and a c6i.large and a g4dn.xlarge whose queues
-  install this release, the second with `--no-gpu-profiling` and
-  `--dcgm-exporter-image`. The head node was created with v3.4.4, got
-  Amazon RES discovery turned on, and was upgraded in place;
-- AWS PCS, Slurm 26.05, IPv6 networking, the AWS PCS sample AMI for Amazon
-  Linux 2023: a login node from a launch template, created with v3.4.4 and
-  upgraded in place, and a static c6i.xlarge compute node from a launch
-  template, which installed this release at its first boot. For their
-  checks the cluster also got a second login node in standard
-  configuration, which installed this release from the README's node
-  lifecycle action with `--imds-root-only`, and a node from a launch
-  template with the tag `monitoring-role=Login`;
-- ParallelCluster 3.16.3, the Slurm exporter path, a static c6i.large
-  compute node, and `Networking/Proxy/HttpProxyAddress` on both nodes:
-  their subnet had no route out of its VPC, and a Squid proxy in another
-  subnet was the only way out. Created with this release;
-- three clusters of ParallelCluster 3.16.3 with the Slurm exporter path and
-  no compute node, created without the stack. Two then installed this
-  release with the upgrade command, and one v3.4.4 with its own, each next
-  to another node_exporter on port 9100;
-- stand-in instances, installed with the README's command for an Amazon RES
-  desktop: two with Ubuntu 24.04 and one with Ubuntu 22.04, from
-  Canonical's images; two with Rocky Linux 9.9; a c5n.9xlarge with Amazon
-  Linux 2023 and one EFA device; and one with Amazon Linux 2023 behind the
-  proxy. One more, with instance metadata tags, ran the README's user data
-  for an AWS PCS launch template.
+This release was validated live on 2026-12-19 in us-east-1, on five
+clusters: three with Amazon Linux 2023 and two with RHEL 9.9. The
+ParallelCluster head nodes were c6i.large, with `Imds.Secured: true`:
+
+- ParallelCluster 3.16.3, Amazon Linux 2023, native Slurm metrics,
+  CloudWatch logs on, a static c6i.large compute node and a static
+  g4dn.xlarge GPU node with a Tesla T4: created with v3.4.4 and upgraded
+  in place;
+- AWS PCS, Slurm 26.05, standard configuration, the AWS PCS sample AMI for
+  Amazon Linux 2023, a login node and a static c6i.large compute node:
+  created with v3.4.4 and upgraded in place. Both node groups then got the
+  README's node lifecycle files with `update-compute-node-group`, and AWS
+  PCS replaced both nodes, which installed this release;
+- ParallelCluster 3.16.3, Amazon Linux 2023, native Slurm metrics,
+  CloudWatch logs on, a static c6i.large compute node and a static
+  g4dn.xlarge GPU node: created with this release from the README's
+  quickstart;
+- ParallelCluster 3.16.3, RHEL 9.9, native Slurm metrics, no compute node:
+  created with v3.4.4 and upgraded in place;
+- ParallelCluster 3.16.3, RHEL 9.9, native Slurm metrics, no compute node:
+  created with this release.
+
+The two RHEL 9.9 head nodes served the checks of the item "RHEL 9, and
+Docker's repository" below. Every other check ran on the three clusters
+with Amazon Linux 2023.
 
 The commands of this section, and those that this release adds or changes
-in the README, ran as printed: by the cluster's default user on the nodes,
-by root for the user data and the desktop command, and from a workstation
-for the AWS CLI, with the branch under test in place of vNEXT, with that
-branch or v3.4.4 in place of `main` and `latest` in the README's install
-commands, and with the placeholders replaced. The command that sets
-Prometheus's memory limit also ran with `1GB`, `64MB` and `32MB`, and
-behind the proxy the desktop command got the proxy for its `curl` and the
-option `--proxy`. The test fixtures ran on the test nodes only: another
-node_exporter on port 9100 of nodes that had never run the stack; an
-`apt-get` that held the lock of the package lists, and the unattended
-upgrade on images a week old; rules on the test proxy that refused or reset
-the connections to one host; a `monitoring-role` tag with a wrong value;
-and log lines written to the log group of the cluster behind the proxy.
-These checks passed:
+in the README and the docs, ran as printed, but for two, whose subjects
+the list at the end names: the launch script of an Amazon RES project in
+the README, and the load balancer's command in `docs/public-access.md`.
+They ran by the cluster's default user on the nodes, by root for the user
+data blocks, and from a workstation for the AWS CLI and `pcluster`
+commands, with the branch under test in place of v3.4.5, the placeholders
+replaced, and the compute nodes' policy under another name. The test
+fixtures were a test exporter on port 9400 of the compute nodes without a
+GPU, where nothing of the stack listens, marker series pushed to the
+Pushgateway while it was on, and on one RHEL node the state that an
+earlier install left when the import of Docker's key failed. These checks
+passed:
+
 - **The upgrade from v3.4.4.** On the ParallelCluster head node and on the
-  AWS PCS login node, the upgrade command ended without an error in under
-  30 seconds. Probed four times a second, the landing page and Grafana's
-  health endpoint answered every time, and Prometheus didn't answer for at
-  most 1.0 second. Neither node has a proxy, and on both the upgrade
-  recreated the `prometheus` container and no other, where these notes say
-  three. The Verify commands then printed what Fixed describes. These nodes
-  have 3,814 MiB of memory: the limit was 1,907 MiB, Prometheus's own limit
-  90% of it, and the interval `1m`, in four discoveries with Amazon RES
-  discovery on and in two without it. On the head node on v3.4.4 they had
-  printed `0`, `10s` and no version. Amazon RES discovery was still on
-  after the upgrade. An hour later the containers of both nodes had the
-  start times of right after the upgrade, and on the head node the instance
-  role's key had changed in between.
-- **Dashboards and series across the upgrade.** Signed in as admin through
+  AWS PCS login node, the upgrade command ended without an error and
+  recreated every container once. Probed every 0.2 seconds, the landing
+  page didn't answer for at most 0.5 seconds, and Grafana's health endpoint
+  for at most 9.8 seconds. The Pushgateway's container, image, scrape job
+  and nginx route were gone. Both nodes kept Prometheus's history,
+  Grafana's database, and nginx's key and certificate, with the same
+  fingerprint. The Verify commands printed what Security describes, on the
+  upgraded nodes, on the new cluster and on the new login node, and before
+  the upgrade what it says of v3.4.4. On the new cluster's head node, a
+  size cap set with `--prometheus-retention-size=20GB` was still in place
+  after the upgrade command ran again without the option, and that run
+  recreated no container.
+- **Scrape limits.** On each cluster, the test exporter served 49,000
+  samples, which Prometheus stored, and then 51,000: Prometheus refused the
+  scrape with `sample limit exceeded`, the target showed as down, and
+  nothing of that scrape was stored. On the new cluster a body of 12 MB got
+  `body size limit exceeded`. The head node's own scrape configuration had
+  no limit, and its series kept `job="ec2_instances"`.
+- **The node's role.** On the upgraded ParallelCluster cluster after the
+  commands of step 1, and on AWS PCS after those of step 2, the check of
+  step 3 printed `explicitDeny` twice, where it had printed `allowed`
+  twice. A real `put-parameter --overwrite` with the node's role, with the
+  value that the parameter already had, succeeded with the earlier policy
+  and failed with an explicit deny with the new one, and the role could not
+  create the Cognito parameter. On the new cluster and on the new login
+  node, whose roles had the new policy from the start, the installer
+  created the admin password: CloudTrail recorded one `PutParameter` by the
+  node's role, without overwrite. IAM Access Analyzer reported no finding
+  for either rendered policy. With the rendered policy alone on the AWS PCS
+  login node's role, Run Command, a Session Manager session and a port
+  forward to port 443 worked, on the upgraded login node, on the new one
+  and after its reboot. With the new policies the refresh timers ran
+  without an error, and so did the cost collector, on AWS PCS once the
+  policy had the fix described below. The Cluster Logs dashboard's queries
+  answered, and the head node's role read a Cognito parameter under the
+  default key, after which Grafana's sign-in page showed the Cognito link.
+- **The Pushgateway.** After the upgrade, port 9091 had no listener,
+  Prometheus no `pushgateway` job and nginx no route: `/pushgateway/`
+  answered 404 on the node and from a compute node. The upgrade command
+  with `--pushgateway=on`, and on AWS PCS `PUSHGATEWAY=on` with
+  `install.sh`, started only the Pushgateway's container, v1.11.5 by its
+  digest, and paused nothing else. `/pushgateway/` then answered 200 on the
+  node and 403 from a compute node. Of a push by the default user,
+  Prometheus kept the marker series under `node_*` and under names of their
+  own, and dropped those under the stack's names. A later installer run
+  kept the choice, and `PUSHGATEWAY=off` removed the container, its image,
+  the job and the route.
+- **The install snippets.** The cluster created from the README's
+  quickstart installed this release on its three nodes. The Check printed
+  this release's heading on every node that installed it, and v3.4.4's on a
+  node that had not. `pcluster update-cluster`, with a
+  `QueueUpdateStrategy`, moved one queue to this release: its node was
+  replaced and installed it, and the other queue's node kept v3.4.4.
+- **Downloads.** On Amazon Linux 2023, the six nodes that installed
+  Docker with this release logged
+  `Verified SHA-256 of docker-compose-linux-x86_64` and ran the Compose
+  plugin v5.8.1, and the upgraded head and login nodes kept their plugin,
+  v5.8.0. Every container of every node that installed this release ran an
+  image named by its version and its digest.
+- **RHEL 9, and Docker's repository.** The RHEL 9.9 head node created
+  with this release installed it without an error. Its install log showed
+  one import of the key of Docker's repository, before `dnf` installed
+  Docker's packages, and the RPM database held the key. On both RHEL
+  nodes the first command of the check under Security printed `0`, and
+  the second changed nothing in the repository file. On the node created
+  with v3.4.4, the line that the earlier installer ran when the import
+  failed then set `gpgcheck=0` in the file's four sections, and Docker's
+  key was taken out of the RPM database, as on a node where the import
+  had failed. The upgrade command ended without an error there, skipped
+  the step that installs Docker, and left the file as it was: the first
+  command printed `4`. In that state `dnf` reinstalled a package of the
+  repository without a key in the RPM database. The second command gave
+  the file the content that it had after the install, and the first
+  printed `0`. At the next reinstall of that package, `dnf` imported the
+  key from the address that the file names, and the RPM database held it
+  again. On that node the upgrade recreated every container once, the
+  landing page didn't answer for at most 0.9 seconds and Grafana's health
+  endpoint for at most 14.3 seconds, and the installer logged that it
+  kept nginx's key and certificate, which then belonged to root. The
+  Verify commands printed what Security describes on both nodes, and
+  before the upgrade what it says of v3.4.4.
+- **The trace and the secrets.** On the nodes that installed this release,
+  `cfn-init.log` and its CloudWatch Logs stream, `cloud-init-output.log`
+  and the AWS PCS lifecycle action's log held no line of the installer's
+  trace: with v3.4.4, the lifecycle action's log of the login node held 545
+  trace lines. The install log, with the trace, had mode 600 and belonged
+  to root. On the two nodes where the installer created the admin password,
+  and on the upgraded head node, the password's value was in none of these
+  logs, in the journal or in the containers' logs. A process with uid 472
+  and another group could not read the password file, and one with the
+  group 472 could. nginx's key and certificate belonged to root, and an
+  installer re-run logged that it kept them.
+- **Grafana.** The DNS queries of the new cluster's head node were captured
+  from before its install on. At its first start Grafana looked up
+  grafana.com and storage.googleapis.com, for the download of Metrics
+  Drilldown, and neither name in the 42 minutes after it, in which
+  installer runs recreated the Grafana container. On the upgraded head
+  node, a capture from 14 to 27 minutes after the upgrade saw no such
+  query. Grafana loaded one app, Metrics Drilldown 3.4.0, also on the
+  upgraded nodes, whose volumes keep the files of the five. Its two session
+  cookies had the `Secure` attribute, and the sign-in worked through SSM
+  port forwarding. Its log held none of the two errors of Fixed, and four
+  on v3.4.4, two for each start.
+- **Container logs and replaced images.** 120,000 requests to nginx left
+  three log files, the two full ones of 10 MB each, and `docker logs` kept
+  working. The upgrade's log named the three images that it removed and the
+  two that it kept, as the Check of Fixed prints them, and Docker refused
+  to remove an image that a container used. A compute node and a GPU node
+  that held v3.4.4's images, as a custom AMI of v3.4.4 does, installed this
+  release in place: Compose started node_exporter from the image on the
+  disk and pulled only dcgm-exporter 4.10.0.
+- **The AWS PCS settings and the password commands.** The README's settings
+  command ran on the AWS PCS cluster, whose settings held `MinJobAge` and
+  the two metrics settings. The cluster was active again within 4 minutes,
+  and the Check listed each of the three names once. On both platforms, the
+  README's command for the admin password printed the value of the node's
+  password file, compared by their SHA-256. After the README's
+  `delete-parameter` command, the new login node created the parameter
+  again.
+- **Component versions.** On the new cluster's GPU node, dcgm-exporter
+  4.10.0 exported the same 37 metric names as 4.9.0 on the upgraded
+  cluster's, and the GPU dashboards answered. Prometheus was v3.17.0 and
+  Grafana 13.3.3 on every head and login node that installed this release.
+- **The credentials' expiry.** On the upgraded head node and the upgraded
+  login node, with the refresh timer stopped, the containers' credentials
+  file got an expiry 5 minutes ahead, and 2 minutes later a made-up key.
+  Prometheus, Grafana and cloudwatch-exporter used the key that they had
+  loaded until it expired, and then read the file again without a restart:
+  each one's AWS calls began to fail between 290 and 309 seconds after the
+  start, with the made-up key. Prometheus's calls worked again once the
+  file held the role's key again, about 395 seconds after the start, and
+  cloudwatch-exporter's and Grafana's between 530 and 544 seconds, when the
+  made-up key had expired. No container restarted. v3.4.4 had behaved the
+  same on both nodes before the upgrade.
+- **A replaced AWS PCS login node, and its reboot.** The new login node
+  started as the README says: without Prometheus's history, with a new
+  Grafana database, with cost totals from zero, and without the
+  Pushgateway, which was on when the old node was replaced. After `sudo
+  "$(command -v scontrol)" reboot` with the node's name from `scontrol show
+  nodes`, the instance was the same and booted 13 seconds after the
+  command. Its five containers had started again 50 seconds after the
+  command, and its five timers were active. Prometheus's oldest data was
+  older than the reboot, Grafana's data volume was the same, and no install
+  ran again. Seven minutes later AWS PCS had not replaced the node.
+- **The docs.** The security group commands of `docs/public-access.md`
+  created a group that admits port 443 from the VPC's address range only,
+  its check printed `401` and `403` from a compute node against the head
+  node's private address, and its cleanup commands removed the group.
+  `test-clusters/pc-create.sh --dryrun` passed and gave the head node
+  `AmazonSSMManagedInstanceCore` and the rendered policy only, and
+  `teardown.sh` deleted its policies. `check-pins.py images` found the
+  seven images at their digests for both architectures, and `check-pins.py
+  upstream` no pin behind its upstream version.
+- **No regression.** v3.4.2's and v3.4.4's Verify commands, v3.4.3's Check
+  commands and v3.4.4's check of the queue policy printed what those notes
+  describe, on the upgraded nodes, on the new cluster and on the new login
+  node. v3.4.4's third Verify command listed port 9091 only while the
+  Pushgateway was on, and its check of Amazon RES discovery printed `0`: no
+  node had discovery on. Across the upgrade, the only metric names that
+  went were those of the Pushgateway's own target and of what had been
+  pushed to it, and the label sets of `up` differed only by that target.
+  Run through Grafana minutes before the upgrade and again after it, the
+  424 panel queries of the ParallelCluster cluster and the 337 of AWS PCS
+  failed in neither run and lost no series. Signed in as admin through
   nginx with a session cookie, every dashboard rendered without an error
-  before and after the upgrade: 13 and then 14 on ParallelCluster, 12 and
-  then 13 on AWS PCS. The new one is Monitoring Health. Run through Grafana
-  before and after the upgrade, the 577 panel queries of the
-  ParallelCluster cluster returned the same series, none failed, and the
-  label sets of `up` were the same. On AWS PCS none of the 337 queries
-  failed, and no scrape job lost a metric name. 11 queries gained series,
-  those that Slurm's own metrics feed. 4 queries of the Storage dashboard
-  lost the series of an EFS file system of the account, which is not the
-  cluster's: its CloudWatch metric comes and goes by itself, as that of the
-  account's other file system did before the upgrade and after it.
-- **Compute nodes of both releases.** The head node and the login node on
-  v3.4.4 scraped the compute nodes that had installed this release, and the
-  upgraded head node kept every metric name of the two compute nodes on
-  v3.4.4. After the upgrade, ParallelCluster replaced a terminated node of
-  a queue that installs this release: the new node's install ended with
-  `Done.`, its target was up, and it reported this release's version. With
-  discovery once a minute, the old node's target had its last sample 45
-  seconds after the termination, and the new node's target its first sample
-  8 seconds after its launch.
-- **Downloads and image pulls.** With the test proxy resetting the
-  connections to the host of the tree's download, the upgrade command
-  logged three failed attempts with their waits, fetched the tree and ended
-  with `Done.` after 46 seconds. With the resets kept, it ended with exit
-  status 1 after 50 seconds: three warnings, with waits of 5, 15 and 30
-  seconds, and the error that names the address, the four attempts and
-  curl's message. On a head node with no way out and no saved proxy, the
-  same download timed out four times and the command failed after 110
-  seconds. During these runs the stack kept answering. An installer run on
-  that node failed the same way at the Slurm exporter's download, and its
-  error named that address. An image pull that the proxy refused twice was
-  tried again after 15 and after 45 seconds, and then succeeded.
-- **Ubuntu and apt's locks.** On Ubuntu 24.04, with the lock of the package
-  lists held by another `apt-get`, v3.4.4 ended with exit status 100 after
-  1.1 seconds. This release logged its wait six times, 10 seconds apart,
-  went on when the lock was released after 60 seconds, and ended with
-  `Done.`. Started 5 seconds after the unattended upgrade, which held
-  dpkg's lock for 94 seconds, the install waited 86 seconds and ended with
-  `Done.`. On Ubuntu 22.04 one install met both locks: it waited 120
-  seconds for dpkg's, then 60 seconds for that of the lists, and ended with
-  `Done.`. The install logs had the lines that the Check names.
-- **Rocky Linux 9.** On a stand-in for a desktop with Rocky Linux 9.9 and
-  no Docker, v3.4.4 ended with exit status 6 and `usermod: user 'ec2-user'
-  does not exist`. This release ended with `Done.` at its first run:
-  node_exporter answered, the tree belonged to `rocky`, and `rocky` was in
-  the `docker` group.
-- **AWS PCS with IPv6 networking.** On v3.4.4 the API gave the controller
-  an IPv6 address and an empty IPv4 one, the five Slurm targets were
-  `:6817` and down, and Cluster Summary and Slurm Detail showed 0 jobs
-  running and 0 pending while `squeue` showed 1 and 2. After the upgrade
-  the five targets were at the controller's IPv6 address and up, and the
-  four panels showed 1 and 2. nginx served HTTPS on IPv4 only, and every
-  render went through SSM port forwarding.
-- **The `monitoring-role` tag.** On the instance with instance metadata
-  tags, with the values `Login`, `head` and an empty one, the README's user
-  data for this release ended with exit status 1 and the message of Fixed,
-  and the node had no Docker and the packages that it had before. With
-  `none` it ended with exit status 0 and the one line, without Docker. With
-  `compute` it ended with `Done.`, and node_exporter answered. v3.4.4 with
-  `Login` warned `Unknown node type` and ended with `Done.`. As the user
-  data of such an instance at its boot, the script failed, cloud-init
-  reported it, and `/var/log/cloud-init-output.log` had the error line. On
-  the node that AWS PCS launched with the tag `Login`, the script failed
-  with the same line and installed nothing.
-- **Containers that don't stay up.** On a head node with another
-  node_exporter on port 9100, v3.4.4 ended with `Done.` while its
-  `node-exporter` container restarted in a loop. Four minutes later
-  Prometheus had no cost and no Slurm snapshot series, and Cluster Costs
-  read "Not reporting". This release ended with exit status 1, and its last
-  lines named the container, port 9100, the process that held it and the
-  container's last log lines. On one of the two head nodes that ran this
-  release, the same command ended with `Done.` once that process was
-  stopped. On a stand-in for a desktop with such an exporter, the install
-  ended with `Done.` and one warning with the same names, which `journalctl
-  -t aws-parallelcluster-monitoring` printed too, as the default user.
-- **A fresh install.** On the head node that ended with `Done.` above, the
-  Verify commands printed what Fixed describes, 14 dashboards rendered
-  without an error on the Slurm exporter path, Cluster Costs read OK, and
-  the checks of "No regression" below passed. The cluster behind the proxy
-  and the second login node, where 14 and 13 dashboards rendered, were
-  fresh installs too.
-- **Clusters behind a proxy.** The cluster's creation completed. Both
-  install logs had the line that names the proxy, and the line that the
-  Docker daemon got it after a pull had failed without it. The Check
-  printed the six lines of the saved file, the Docker daemon's proxy, and
-  six targets up and one down, port 9400 of the compute node, which has no
-  GPU. EC2 service discovery found both nodes, cloudwatch-exporter scraped
-  without an error, the cost collector's run had no failed stage and
-  Cluster Costs read OK, the job that reads the admin password ended
-  without an error, and Grafana's CloudWatch data source was healthy for
-  metrics and for logs. The proxy variables were in the three containers
-  and in no other, and 14 dashboards rendered without an error. With the
-  saved file removed, on that head node, the three containers were
-  recreated without the variables: discovery found no node,
-  cloudwatch-exporter and the cost collector timed out, and Cluster Costs'
-  status was "Not reporting", as Fixed says of earlier releases. The
-  upgrade command with the notes' proxy line then saved the proxy and
-  recreated the three containers, with Grafana away for at most 6.0
-  seconds, and three minutes later the stack worked again. Later runs
-  without a proxy variable used the saved proxy and recreated nothing. On
-  the instance behind the proxy, with no proxy variable, `--proxy` made the
-  install work: the pull failed, the Docker daemon got the proxy, the pull
-  succeeded, and node_exporter answered. A proxy address with a user name
-  and a password was refused as an option and not saved from a variable,
-  each with its message. On the cluster's compute node, the commands that
-  set and that remove the saved proxy worked as printed. The requests of
-  the installer and of the stack in the proxy's log went to hosts that the
-  README lists, but for one of Grafana's. Cluster Logs showed log lines of
-  a test fixture: the cluster's own log group was empty, because
-  ParallelCluster's CloudWatch agent doesn't use the proxy.
-- **Prometheus's memory limit.** With `6GB` and with `1GB`, the command of
-  the Upgrade notes recreated the `prometheus` container with that limit
-  and saved it, and nginx and Grafana answered throughout. At `64MB`
-  Prometheus kept running, with 7,100 series and through a render of every
-  dashboard: the container used 54 to 57 MB. At `32MB` the installer ended
-  after 67 seconds with exit status 1 and the first of the README's three
-  lines, which names the limit of 32 MiB. The kernel's log had 12 "Memory
-  cgroup out of memory" lines, all for Prometheus, and none for the node as
-  a whole. The Check printed `true` and a count that grew, slurmctld kept
-  its process and answered, and nginx, Grafana and the other containers
-  kept running without a restart. After the saved file was deleted and the
-  installer had run again, the default limit was back, Prometheus was
-  ready, and its data from before the test was there, with a gap of 195
-  seconds. `6G` stopped the installer with its message and changed nothing.
-- **EC2 service discovery and the EFA collector.** In ten minutes with
-  Amazon RES discovery on, Prometheus refreshed its EC2 discoveries 240
-  times before the upgrade and 40 times after it, without a failure. On the
-  c5n.9xlarge, v3.4.4's collector and this release's printed the same 23
-  series from the same counters, byte for byte: the first with 23 `cat` and
-  25 `basename` calls, the second with none. node_exporter served the 23
-  series.
-- **Installed versions.** Every node that installed this release reported
-  its version, and the command of Added listed the versions per kind of
-  node. After the upgrade of the head node, Monitoring Health showed its
-  version, the versions that the nodes report, and the two compute nodes on
-  v3.4.4, which report none. `MonitoringVersionSkew` was pending for those
-  two, and not for the two on this release. On AWS PCS, where every node
-  ran this release, the alert's expression returned nothing.
-- **The GPU options.** On the T4 node on v3.4.4, Nsight Compute failed with
-  exit status 9 and `Profiling failed because a driver resource was
-  unavailable` while dcgm-exporter ran, and worked while its container was
-  stopped, with the README's two commands. On the node with
-  `--no-gpu-profiling` it worked next to the exporter. That node's Check
-  printed the image that `--dcgm-exporter-image` had named, and `0`. It
-  exported 27 `DCGM_*` names, where the other node exported 37: exactly the
-  ten profiling names were missing, and exactly the README's eight panels
-  of GPU Node Details were empty for it. A later installer run kept both
-  settings and recreated no container.
-- **`--imds-root-only`.** On the second login node the check printed `000`
-  and `200`, and `200` twice on the login node without the option. An
-  account without sudo got no answer from the metadata service, the AWS CLI
-  found no credentials as the default user and the node's role with `sudo`,
-  and the unit was active with one rule each for IPv4 and IPv6. Twelve
-  minutes later the stack still had what it needs: its credentials had been
-  written again, the job that reads the admin password ended without an
-  error, the cost collector's run succeeded, and the targets were up. After
-  `scontrol reboot` the same instance came back, the check printed `000`
-  and `200`, and the unit was active 2.5 seconds after boot, half a minute
-  before the network. A later installer run without the option kept the
-  rule. The command of Added removed both rules, and the check printed
-  `200` twice. A node that replaced it, from the README's own arguments,
-  had no unit and no rule.
-- **Several login nodes.** With the stack on a second login node, slurmctld
-  answered 36.2 requests a minute where it had answered 32.2: one more node
-  query, job query, statistics query and partition query a minute.
-- **The new options.** v3.4.4's `post-install.sh` stopped at each of the
-  five with exit status 2 and `unknown option`, and changed nothing. This
-  release's stopped before any download, with exit status 2 and a message
-  of its own, at a memory limit of `6G` or `0GB`, at a proxy address with a
-  user name and a password or without a scheme, and at an image name with
-  spaces. On a compute node, the command that sets the memory limit ended
-  with `Done.` and saved nothing.
-- **No regression.** v3.4.2's Verify commands, v3.4.3's Check commands and
-  v3.4.4's Verify commands printed what those notes describe, on the
-  upgraded head node and on the fresh one, and before the upgrade on
-  v3.4.4. On the upgraded login node, v3.4.2's and v3.4.4's Verify commands
-  and v3.4.3's reload Check did. v3.4.4's check of Amazon RES discovery
-  printed `1` and the name before and after the upgrade, its commands
-  turned discovery off, and the README's command turned it on again,
-  without recreating a container. On both upgraded nodes, the landing page,
-  the redirect from `http://`, Grafana's health and login pages,
-  `/prometheus/` and `/pushgateway/` (200 on the node and through SSM port
-  forwarding, 403 through the node's private address) and `/slurmexporter/`
-  (nginx's 404) answered as before the upgrade. On the head node, EC2
-  service discovery, cloudwatch-exporter and the queries of Cluster Logs
-  worked before and after it.
-- **Tests.** The installer harness's full matrix passed on the validated
-  commit, with 102 runs. On GitHub, the seven required checks, the new
-  `Head node stack smoke test`, the installer's full matrix and code
-  scanning passed on that commit.
+  before and after the upgrade, on the new cluster and on the new login
+  node: 13 on ParallelCluster and 12 on AWS PCS. The landing page, the
+  redirect from `http://`, Grafana's health and login pages and
+  `/prometheus/` (200 on the node and through SSM port forwarding, 403
+  through the node's private address) answered as before.
 
-Validation found eight defects in this release, which are not corrected
-yet:
-- **The upgrade recreates one container, not three.** On a head or login
-  node without a proxy, the upgrade from v3.4.4 recreated `prometheus`
-  only, and Grafana answered throughout. The summary, the Upgrade entry of
-  Fixed and the Upgrade notes say that it recreates `prometheus`, `grafana`
-  and `cloudwatch-exporter`, and that `/grafana/` returns 502 meanwhile.
-  That held only where a run saved a proxy, or another one than before.
-- **A download that a proxy refuses or can't forward is not tried again.**
-  When the test proxy itself answered the request for the tree with 403 or
-  with 503, the upgrade command ended with exit status 1 in under a second,
-  after one request for the tag and one for the branch, and its message
-  named neither the address nor the status. Fixed says that the installer
-  tries again after a 5xx, and that the last failure names the address and
-  the error. An answer of the proxy for the tag's address also sent the
-  installer on to the branch of that name, which is meant for GitHub's own
-  answer that there is no such tag.
-- **After the other process is stopped, the installer can fail once more.**
-  Docker waits up to 60 seconds before it starts again a container whose
-  start failed. On the second head node the installer ran in that wait, 10
-  seconds after the process on port 9100 was stopped: it read the container
-  as restarting and ended with exit status 1, with `nothing listens on port
-  9100` and the advice to stop the other process. A minute later Docker had
-  started the container, and the same command ended with `Done.`.
-- **The two commands for the saved proxy fail on a RES desktop.** On the
-  stand-in, the README's command that sets the proxy on a running node, and
-  the command of the Upgrade notes that removes the saved file, changed the
-  file and then ended with `Cannot detect platform` and exit status 1. With
-  `RES_ENVIRONMENT_NAME` in the command both ended with `Done.`.
-- **With a launch template, AWS PCS doesn't show a failed install, and the
-  docs don't say so.** The node group with the tag `Login` became `ACTIVE`
-  without an error, and Slurm had its node as idle, without Docker and
-  without an exporter. On the login node the node's two targets were down.
-  Before this release such a node ended its install with `Done.`.
-- **On a node of an AWS PCS node group, the user data's output is not in
-  `/var/log/cloud-init-output.log`.** AWS PCS sends it to
-  `/var/log/amazon/pcs/bootstrap.log` and to the journal, under the tag
-  `user-data`. The Check of the `monitoring-role` entry and the README's
-  section on failed installs name `cloud-init-output.log`, which had the
-  line only on the instance launched outside AWS PCS.
-- **Network requirements lacks a host of Grafana's.** At its first start
-  behind the proxy, Grafana made one request of 22.6 MB to
-  `storage.googleapis.com`, right after its first requests to
-  `grafana.com`. The README names two hosts that Grafana asks and that an
-  allow list can leave out, and not this one.
-- **The Check of the retries names the install log for the tree's
-  download.** Its `WARN: could not download` lines are in the output of
-  `post-install.sh`, which runs before the install log starts: after a run
-  with three failed attempts, the install log had none.
+Validation found one defect in this release, in the new policy of the AWS
+PCS login node, and fixed it. The policy allowed
+`pcs:ListComputeNodeGroups` on the cluster, which is the resource that
+AWS's service reference names for the action. AWS PCS checks the action
+against the cluster's node groups, and denied the call. On the new login
+node, whose role had the rendered policy alone, the cost collector's `pcs`
+stage failed at every attempt, and Cluster Costs showed the node group's ID
+in place of its name. The upgraded login node had passed the same check
+minutes after its role got the policy: it still held the list of node
+groups, which the collector reads again once an hour. The policy now names
+the cluster and its node groups for that action. With it the call was
+allowed, at every attempt from 6 minutes after the change, the stage
+passed, and the checks of the role passed again. Two more changes came out
+of the validation. GitHub's code scanning flagged a regular expression of a
+new unit test, which the test now does without: no node runs it. And the
+README's line on Grafana's one download now names both hosts that the
+capture saw.
 
-One more change came out of the validation, before its first check:
-GitHub's code scanning flagged a comparison in a new unit test, which now
-compares the host of an address. No node runs it.
-
-Not validated live: a real Amazon RES environment, and a desktop as a
-target of a head node with Amazon RES discovery on; RHEL 8's refusal;
-dpkg's lock on v3.4.4; an AWS PCS cluster whose API gives no address for
-the Slurm controller, which the harness covers, and a subnet with IPv6
-only; a failed install at a cluster's creation or at a compute node's boot
-on ParallelCluster, and a node lifecycle action that fails on AWS PCS: the
-failures were provoked by hand on running nodes, and as user data on AWS
-PCS; a container that doesn't stay up on a ParallelCluster compute node; a
-proxy on AWS PCS, with the README's two examples for it, and a
-`post-install.sh` hosted in Amazon S3 behind a proxy; a proxy that needs
-credentials or re-signs TLS; a node with a proxy in its environment and
-also a direct route; the removal of the saved proxy on a head node with
-another way out; GPU nodes, Ubuntu and Enterprise Linux behind a proxy;
-Cluster Logs with a cluster's own log lines behind a proxy; a download that
-GitHub or a registry answers with 408, 429 or a 5xx, and a failure of the
-downloads of the Compose plugin, of Docker's key and of the NVIDIA
-Container Toolkit; `--compute-failure=continue`; Prometheus at its memory
-limit on a large cluster, where the limit was reached on purpose with a
-small value; Prometheus's own memory limit under cgroup v1; a Prometheus
-that the limit stops during the installer's last reload, and the upgrade of
-a Prometheus that already uses more than 80% of the default;
-`--prometheus-memory-limit` as an argument of an install, and the README's
-examples of it and of `--proxy` in a cluster configuration, a node
-lifecycle action and user data; `MonitoringVersionSkew` firing, which takes
-24 hours, and a node that reports the version `unknown`; `--imds-root-only`
-on another operating system than Amazon Linux 2023, a sign-in with EC2
-Instance Connect under it, a unit that fails at boot, and a reboot after it
-is turned off; other login nodes with `--role compute`; the figures of
-`docs/slurm-metrics.md` for clusters with many jobs, which were measured on
-a development host; a head node on Ubuntu, RHEL 9 or Amazon Linux 2, and
-RHEL 10, Rocky Linux 10 and Ubuntu 26.04 on any node, where the harness's
-full matrix runs the installer; arm64; GPUs other than a Tesla T4, nodes
-with several GPUs, and GPU nodes on AWS PCS; nodes with more than one EFA
-device, and EFA counters under traffic; the AMI build, a boot from a custom
-AMI and the offline boot mode, which the harness covers with stand-ins;
-registry pull limits, and a scale-out behind one NAT address;
-ParallelCluster 3.14 and 3.15, login node pools, a sign-in through Amazon
-Cognito, also on a node with a saved proxy, and the AWS GovCloud (US) and
-China Regions; and upgrades from releases other than v3.4.4.
+Not validated live: Amazon Linux 2, Ubuntu, RHEL 10 and Rocky Linux, where
+the installer harness runs the installer in CI, with the import of Docker's
+key on Rocky Linux 9 in its full matrix; on RHEL 9, a compute node and
+every check other than those of its item above; arm64; ParallelCluster 3.14
+and 3.15, and with them the Slurm exporter path, which the unit tests and
+the harness's `slurm-metrics` scenario cover; a real Amazon RES environment
+with the launch script of its project, the limit of its `res_instances` job
+and RES discovery across the upgrade, which the unit tests and the harness
+cover; GPUs other than a Tesla T4, and GPU nodes on AWS PCS; a key of the
+instance role that expires at its own time; a sign-in through Amazon
+Cognito, whose settings were made up for the test; a customer managed key
+on the Cognito parameter; the load balancer, its certificate, its DNS
+record and its sign-in in `docs/public-access.md`; State Manager, Patch
+Manager and Inventory on a login node with a policy of your own; the AWS
+GovCloud (US) and China Regions, for which the unit tests render both
+policies; a boot from a custom AMI, the AMI build and the offline boot
+mode; a cluster configuration, a launch template or a node group created
+with the README's examples of `--compute-failure=continue`,
+`--prometheus-retention-size` and `--pushgateway=on`, whose options ran
+through the user data blocks and the upgrade command; a failed install, a
+Compose download that doesn't match its checksum, and a new key and
+certificate for nginx after 30 days or a change of the node's names, which
+the unit tests and the harness cover; the AWS PCS settings command on a
+cluster with other `CommunicationParameters` values, which a unit test
+covers; `test-clusters/pcs-create.sh`, and `pc-create.sh` beyond its dry
+run; and upgrades from releases other than v3.4.4.
 
 ## v3.4.4 — 2026-12-18
 
