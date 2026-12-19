@@ -223,6 +223,16 @@ check_compose() {
                  and ((.volumes // []) | any(.type == "bind" and .source == "/etc/aws-parallelcluster-monitoring/aws"
                                              and .target == "/etc/aws-parallelcluster-monitoring/aws" and .read_only == true))]
               | all)'
+    # The proxy that the installer saved, for a cluster whose only way out
+    # is one (monitoring_proxy in installer/common.sh): the three services
+    # that call AWS get it, as an env_file. No other service does: each of
+    # them talks to the node itself.
+    expect head "the services that get the credentials group, and only they, get the saved proxy as an env_file" \
+        "([.services | to_entries[] | select((.value.group_add // []) | index(\"${CREDS_GID}\") != null) | .key] | sort) as \$aws
+         | (\$aws | length) == 3
+           and ([.services | to_entries[]
+                 | select((.value.env_file // []) | map(.path) | index(\"/etc/aws-parallelcluster-monitoring/proxy.env\") != null)
+                 | .key] | sort) == \$aws"
     expect head "no service reads the static credentials file or takes keys from its environment" \
         '[.services[] | (.environment // {}) | to_entries[]
           | select(.value == "/run/prometheus-ec2-creds/credentials"

@@ -141,9 +141,18 @@ scrape_configs:
   - job_name: 'ec2_instances'
     scrape_interval: 5s
     ec2_sd_configs:
+      # proxy_from_environment: on a cluster whose only way out is a proxy,
+      # Prometheus asks the EC2 API through the proxy that the installer
+      # saved. compose/head.yml gives it to this container as HTTPS_PROXY
+      # and NO_PROXY, from /etc/aws-parallelcluster-monitoring/proxy.env.
+      # Without the setting Prometheus ignores those variables, finds no
+      # target and scrapes nothing. It is the discovery's own setting:
+      # scrapes never go through the proxy. Without a proxy it changes
+      # nothing.
       - port: 9100
         region: __AWS_REGION__
         refresh_interval: 10s
+        proxy_from_environment: true
         filters:
           - name: tag:aws:pcs:cluster-id
             values: ['__PCS_CLUSTER_ID__']
@@ -152,6 +161,7 @@ scrape_configs:
       - port: 9400
         region: __AWS_REGION__
         refresh_interval: 10s
+        proxy_from_environment: true
         filters:
           - name: tag:aws:pcs:cluster-id
             values: ['__PCS_CLUSTER_ID__']

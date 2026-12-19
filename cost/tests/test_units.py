@@ -61,8 +61,8 @@ class ServiceUnitTest(unittest.TestCase):
         self.unit = read_unit("cluster-cost.service")
         self.service = self.unit["Service"]
 
-    def assertSetting(self, key, value):
-        self.assertEqual(values(self.service, key), [value], key)
+    def assertSetting(self, key, *wanted):
+        self.assertEqual(values(self.service, key), list(wanted), key)
 
     def test_credentials_only_from_the_instance_profile(self):
         env = environment(self.service)
@@ -82,7 +82,9 @@ class ServiceUnitTest(unittest.TestCase):
         self.assertIn("/usr/bin", path)
 
     def test_service_settings(self):
-        self.assertSetting("EnvironmentFile", "/etc/aws-parallelcluster-monitoring/cluster-cost.env")
+        # Its own file, then the proxy that the installer saved, if any.
+        self.assertSetting("EnvironmentFile", "/etc/aws-parallelcluster-monitoring/cluster-cost.env",
+                           "-/etc/aws-parallelcluster-monitoring/proxy.env")
         self.assertSetting("Type", "oneshot")
         self.assertSetting("User", "root")
         self.assertSetting("ExecStart", "/usr/local/bin/cluster-cost-collector")
@@ -122,7 +124,8 @@ class InstalledPathsTest(unittest.TestCase):
     def test_environment_file(self):
         envdir = re.search(r"^\s*local envdir=(\S+)$", self.install, re.M).group(1)
         self.assertIn('mv -f "${envdir}/cluster-cost.env.new" "${envdir}/cluster-cost.env"', self.install)
-        self.assertEqual(values(self.service, "EnvironmentFile"), [envdir + "/cluster-cost.env"])
+        self.assertEqual(values(self.service, "EnvironmentFile"),
+                         [envdir + "/cluster-cost.env", "-" + envdir + "/proxy.env"])
 
     def test_environment_variables(self):
         fmt = re.search(r"printf '([^']*)'", self.install).group(1)

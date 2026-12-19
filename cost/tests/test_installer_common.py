@@ -19,6 +19,8 @@
   add_user_to_docker_group      a step that must not stop the install
   monitoring_proxy              the proxy of a cluster whose only way out is
                                 one: its sources, the saved file, NO_PROXY
+  docker_proxy_fallback         the Docker daemon gets the proxy when a pull
+                                fails without it
   xtrace_suspend, xtrace_restore
                                 what keeps secrets out of the install trace
 
@@ -41,6 +43,8 @@ from .shell_sandbox import Sandbox
 COMMON_SH = os.path.join(q.REPO, "installer", "common.sh")
 INSTALL_SH = os.path.join(q.REPO, "installer", "install.sh")
 POST_INSTALL = os.path.join(q.REPO, "post-install.sh")
+HEAD_YML = os.path.join(q.REPO, "compose", "head.yml")
+SYSTEMD_DIR = os.path.join(q.REPO, "systemd")
 OS_DIR = os.path.join(q.REPO, "installer", "os")
 SOURCE = '. "$1/installer/common.sh"\n'
 
@@ -2208,6 +2212,239 @@ class ProxyTest(CommonCase):
         self.assertEqual(len(create), 1)
         self.assertLess(lines.index("head|login)"), create[0])
         self.assertLess(create[0], compose[0])
+
+
+# docker on a node whose daemon has no way out without the proxy. Records
+# its arguments in $STUB/docker.log.
+#   info --format {{.HTTPSProxy}}  prints the daemon's proxy: $STUB/docker-proxy,
+#                                  or an empty line without that file. It
+#                                  fails when $STUB/docker-down exists.
+#   info                           the first N calls fail, N being the number
+#                                  in $STUB/info-failures: the daemon starts
+#   compose ... config --images    prints $STUB/images
+#   image inspect <image>          fails: the node has no image
+#   pull -q <image>                fails with Docker's message until the file
+#                                  that $STUB/dropin names exists, and always
+#                                  when $STUB/pull-down exists
+DOCKER_BEHIND_PROXY = r'''#!/bin/bash
+echo "docker $*" >> "${STUB}/docker.log"
+case "$*" in
+    "info --format {{.HTTPSProxy}}")
+        [[ ! -e "${STUB}/docker-down" ]] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+        cat "${STUB}/docker-proxy" 2>/dev/null || echo ;;
+    info)
+        calls="$(grep -c -x "docker info" "${STUB}/docker.log")"
+        [[ "${calls}" -gt "$(cat "${STUB}/info-failures" 2>/dev/null || echo 0)" ]] || exit 1
+        echo "Server Version: 25.0.14" ;;
+    *" config --images") cat "${STUB}/images" ;;
+    "image inspect "*) exit 1 ;;
+    "pull -q "*)
+        if [[ -e "${STUB}/pull-down" || ! -e "$(cat "${STUB}/dropin")" ]]; then
+            echo "Error response from daemon: Get \"https://registry.example.com/v2/\": context deadline exceeded" >&2
+            exit 1
+        fi
+        echo "$3" ;;
+esac
+'''
+DROPIN = "/etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf"
+DROPIN_TEXT = ("# Written by the aws-parallelcluster-monitoring installer: the proxy of the\n"
+               "# Docker daemon, after an image pull that failed without one.\n"
+               "[Service]\n"
+               'Environment="HTTP_PROXY=%s"\n'
+               'Environment="HTTPS_PROXY=%s"\n'
+               'Environment="NO_PROXY=%s"\n')
+
+
+class DockerProxyFallbackTest(CommonCase):
+    """docker_proxy_fallback, and pull_missing_images with it, with stubs of
+    docker, systemctl and sleep, and /etc/systemd/system in the sandbox."""
+
+    NO_PROXY = "10.0.0.11," + THREE_HOSTS
+    KNOWN = 'MONITORING_PROXY="$2" MONITORING_HTTP_PROXY="$3" MONITORING_NO_PROXY="$4"\n'
+    FALLBACK = 'status=0\ndocker_proxy_fallback || status=$?\necho "status=${status}"\n'
+    PULL = ('status=0\npull_missing_images -f /opt/x/compose/compute.yml -p monitoring-compute || status=$?\n'
+            'echo "status=${status}"\n')
+    LIST = "docker compose -f /opt/x/compose/compute.yml -p monitoring-compute config --images"
+    ASK = "docker info --format {{.HTTPSProxy}}"
+    RESTART = ["systemctl daemon-reload", "systemctl restart docker"]
+
+    def setUp(self):
+        super().setUp()
+        self.box.relocate(["installer/common.sh"], ["/etc/systemd/system"])
+        self.box.stub("docker", DOCKER_BEHIND_PROXY)
+        self.box.record("systemctl", "sleep")
+        self.dropin = self.box.path(DROPIN)
+        self.state("dropin", self.dropin + "\n")
+        self.state("images", "".join(image + "\n" for image in IMAGES[:2]))
+        self.given = "[monitoring-install] The Docker daemon had no proxy: it now has %s (%s), and was restarted" % (
+            PROXY, self.dropin)
+
+    def run_it(self, script, proxy=PROXY, http=None):
+        """Returns (the exit status of the last call, the lines on stdout
+        before it, stderr)."""
+        result = self.bash(self.KNOWN + script, proxy, http or proxy, self.NO_PROXY, tree=self.box.tree)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.split("\n")[:-1]
+        m = re.match(r"^status=(\d+)$", lines[-1])
+        self.assertIsNotNone(m, result.stdout)
+        return int(m.group(1)), lines[:-1], result.stderr
+
+    def test_the_daemon_gets_the_proxy_and_is_restarted(self):
+        self.assertEqual(self.run_it(self.FALLBACK), (0, [self.given], ""))
+        self.assertEqual(q.read(self.dropin), DROPIN_TEXT % (PROXY, PROXY, self.NO_PROXY))
+        # systemd reads it, and it holds no secret.
+        self.assertEqual(stat.S_IMODE(os.stat(self.dropin).st_mode), 0o644)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(self.dropin)).st_mode), 0o755)
+        self.assertEqual(os.listdir(os.path.dirname(self.dropin)), [os.path.basename(self.dropin)])
+        self.assertEqual(self.box.calls("docker"), [self.ASK, "docker info"])
+        self.assertEqual(self.box.calls("systemctl"), self.RESTART)
+        self.assertEqual(self.box.calls("sleep"), [])
+
+    def test_the_proxy_for_http_addresses_is_its_own_line(self):
+        self.assertEqual(self.run_it(self.FALLBACK, http=OTHER_PROXY)[0], 0)
+        self.assertEqual(q.read(self.dropin), DROPIN_TEXT % (OTHER_PROXY, PROXY, self.NO_PROXY))
+
+    def test_it_waits_until_docker_answers_again(self):
+        self.state("info-failures", "3\n")
+        self.assertEqual(self.run_it(self.FALLBACK), (0, [self.given], ""))
+        self.assertEqual(self.box.calls("docker"), [self.ASK] + ["docker info"] * 4)
+        self.assertEqual(self.box.calls("sleep"), ["sleep 1"] * 3)
+
+    def test_a_docker_that_does_not_answer_after_60_s_is_a_warning(self):
+        self.state("info-failures", "999\n")
+        status, out, err = self.run_it(self.FALLBACK)
+        self.assertEqual((status, out), (0, [self.given]))
+        self.assertEqual(err, "[monitoring-install][WARN] Docker does not answer 60 s after its restart with the "
+                              "proxy of %s\n" % self.dropin)
+        self.assertEqual(self.box.calls("sleep"), ["sleep 1"] * 60)
+
+    def test_a_restart_that_fails_is_a_warning(self):
+        self.box.stub("systemctl", FAILING)
+        status, out, err = self.run_it(self.FALLBACK)
+        self.assertEqual((status, out), (0, [self.given]))
+        self.assertEqual(err, "[monitoring-install][WARN] Could not restart Docker with the proxy of %s\n"
+                         % self.dropin)
+
+    def test_it_tries_once_per_run(self):
+        status, out, err = self.run_it(self.FALLBACK + self.FALLBACK.replace("status=0\n", ""))
+        # The first call succeeded, the second returns 1 and asks nothing.
+        self.assertEqual((status, out, err), (1, [self.given, "status=0"], ""))
+        self.assertEqual(self.box.calls("docker"), [self.ASK, "docker info"])
+        self.assertEqual(self.box.calls("systemctl"), self.RESTART)
+
+    def test_without_a_known_proxy_docker_is_not_asked(self):
+        self.assertEqual(self.run_it(self.FALLBACK, proxy=""), (1, [], ""))
+        self.assertEqual(self.box.calls("docker") + self.box.calls("systemctl"), [])
+        self.assertFalse(os.path.exists(os.path.dirname(self.dropin)))
+
+    def test_a_daemon_that_has_a_proxy_is_left_as_it_is(self):
+        # From its image or from the operator: the pull failed for another
+        # reason.
+        self.state("docker-proxy", OTHER_PROXY + "\n")
+        status, out, err = self.run_it(self.FALLBACK + self.FALLBACK.replace("status=0\n", ""))
+        self.assertEqual((status, out, err), (1, ["status=1"], ""))
+        # Asked once.
+        self.assertEqual(self.box.calls("docker"), [self.ASK])
+        self.assertEqual(self.box.calls("systemctl"), [])
+        self.assertFalse(os.path.exists(os.path.dirname(self.dropin)))
+
+    def test_a_daemon_that_does_not_answer_is_left_as_it_is(self):
+        self.state("docker-down", "")
+        self.assertEqual(self.run_it(self.FALLBACK), (1, [], ""))
+        self.assertEqual(self.box.calls("systemctl"), [])
+        self.assertFalse(os.path.exists(os.path.dirname(self.dropin)))
+
+    def test_a_drop_in_that_cannot_be_written_restarts_nothing(self):
+        # A file where the drop-in's directory would be.
+        self.box.write(os.path.dirname(self.dropin), "")
+        status, out, err = self.run_it(self.FALLBACK)
+        self.assertEqual((status, out), (1, []))
+        self.assertIn("[monitoring-install][WARN] Could not write %s: the Docker daemon has no proxy\n" % self.dropin,
+                      err)
+        self.assertEqual(self.box.calls("systemctl"), [])
+
+    def test_a_pull_that_fails_without_the_proxy_is_tried_again_through_it(self):
+        status, out, err = self.run_it(self.PULL)
+        self.assertEqual((status, err), (0, ""))
+        self.assertEqual(out, [
+            "[monitoring-install] Pulling " + IMAGES[0], self.given,
+            "[monitoring-install] Could not pull %s (%s): trying again, through the proxy" % (IMAGES[0], PULL_ERROR),
+            "[monitoring-install] Pulling " + IMAGES[1]])
+        # One pull without the proxy. The second image is pulled through it
+        # at once, and Docker is restarted once.
+        self.assertEqual(self.box.calls("docker"), [
+            self.LIST, "docker image inspect " + IMAGES[0], "docker pull -q " + IMAGES[0], self.ASK, "docker info",
+            "docker pull -q " + IMAGES[0], "docker image inspect " + IMAGES[1], "docker pull -q " + IMAGES[1]])
+        self.assertEqual(self.box.calls("systemctl"), self.RESTART)
+        # No wait between the two pulls of the first image.
+        self.assertEqual(self.box.calls("sleep"), [])
+        self.assertEqual(q.read(self.dropin), DROPIN_TEXT % (PROXY, PROXY, self.NO_PROXY))
+
+    def test_a_pull_that_still_fails_gets_its_three_attempts(self):
+        self.state("pull-down", "")
+        status, out, err = self.run_it(self.PULL)
+        self.assertEqual(status, 1)
+        self.assertEqual(out, [
+            "[monitoring-install] Pulling " + IMAGES[0], self.given,
+            "[monitoring-install] Could not pull %s (%s): trying again, through the proxy" % (IMAGES[0], PULL_ERROR),
+            "[monitoring-install] Could not pull %s (%s): attempt 2 of 3 in 15 s" % (IMAGES[0], PULL_ERROR),
+            "[monitoring-install] Could not pull %s (%s): attempt 3 of 3 in 45 s" % (IMAGES[0], PULL_ERROR)])
+        self.assertEqual(err, "[monitoring-install][WARN] Could not pull %s from quay.io after 3 attempts: %s. This "
+                              "node needs HTTPS access to that registry: see 'Network requirements' in README.md\n"
+                         % (IMAGES[0], PULL_ERROR))
+        self.assertEqual([call for call in self.box.calls("docker") if call.startswith("docker pull")],
+                         ["docker pull -q " + IMAGES[0]] * 4)
+        self.assertEqual(self.box.calls("docker").count(self.ASK), 1)
+        self.assertEqual(self.box.calls("systemctl"), self.RESTART)
+        self.assertEqual(self.box.calls("sleep"), ["sleep 15", "sleep 45"])
+
+    def test_without_a_known_proxy_a_pull_is_tried_as_before(self):
+        status, out, _ = self.run_it(self.PULL, proxy="")
+        self.assertEqual(status, 1)
+        self.assertEqual(out, [
+            "[monitoring-install] Pulling " + IMAGES[0],
+            "[monitoring-install] Could not pull %s (%s): attempt 2 of 3 in 15 s" % (IMAGES[0], PULL_ERROR),
+            "[monitoring-install] Could not pull %s (%s): attempt 3 of 3 in 45 s" % (IMAGES[0], PULL_ERROR)])
+        self.assertEqual(self.box.calls("docker"), [self.LIST, "docker image inspect " + IMAGES[0]]
+                         + ["docker pull -q " + IMAGES[0]] * 3)
+        self.assertEqual(self.box.calls("systemctl"), [])
+        self.assertEqual(self.box.calls("sleep"), ["sleep 15", "sleep 45"])
+        self.assertFalse(os.path.exists(os.path.dirname(self.dropin)))
+
+
+class ProxyConsumersTest(unittest.TestCase):
+    """What reads the proxy that the installer saved, apart from the
+    installer: three systemd units, three services of compose/head.yml, and
+    post-install.sh."""
+
+    UNITS = ["cluster-cost.service", "grafana-cognito-refresh.service", "grafana-password-refresh.service"]
+
+    def setUp(self):
+        etc = re.search(r"^MONITORING_ETC_DIR=(\S+)$", q.read(COMMON_SH), re.M).group(1)
+        self.file = etc + "/proxy.env"
+
+    def test_the_units_that_call_aws_read_it_and_no_other_does(self):
+        # The cost collector and Grafana's two refresh scripts run the AWS
+        # CLI. The credentials timer and the Slurm snapshot ask only the
+        # instance metadata service and Slurm. "-": a node whose file is
+        # gone still runs them.
+        line = "EnvironmentFile=-" + self.file
+        reading = []
+        for name in sorted(os.listdir(SYSTEMD_DIR)):
+            lines = q.read(os.path.join(SYSTEMD_DIR, name)).split("\n")
+            named = [text for text in lines if "proxy.env" in text and not text.startswith("#")]
+            if named:
+                reading.append(name)
+                self.assertEqual(named, [line], name)
+                self.assertLess(lines.index("[Service]"), lines.index(line), name)
+        self.assertEqual(reading, self.UNITS)
+
+    def test_compose_names_the_same_file_for_three_services(self):
+        # .github/ci/check-configs.sh says which three, with Compose itself.
+        self.assertEqual(q.read(HEAD_YML).count("      - '%s'\n" % self.file), 3)
+
+    def test_post_install_reads_the_same_file(self):
+        self.assertEqual(q.read(POST_INSTALL).count("    load_saved_proxy %s\n" % self.file), 1)
 
 
 TRACED = r'''
