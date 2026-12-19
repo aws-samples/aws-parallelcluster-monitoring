@@ -184,9 +184,10 @@ and prometheus both publish non-root as the recommended default.
    `AdditionalIamPolicies`, not only the monitoring policy. Reading the
    files is therefore equivalent to IMDS access, which `Imds.Secured`
    limits to root, so the files are restricted the same way (property 2).
-   On AWS PCS login nodes nothing limits the metadata service: it answers
-   every local process, so every account there can get the same
-   credentials from it, and the files' restriction protects nothing (see
+   On AWS PCS login nodes nothing limits the metadata service by default:
+   it answers every local process, so every account there can get the same
+   credentials from it, and the files' restriction protects nothing. The
+   installer option `--imds-root-only` limits it to root there (see
    [IAM instance profile permissions](../README.md#3-iam-instance-profile-permissions)
    in the README).
 6. **No restarts**: a new key reaches the containers without a restart, so
