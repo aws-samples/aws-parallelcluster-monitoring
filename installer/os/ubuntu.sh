@@ -14,7 +14,7 @@ export DEBIAN_FRONTEND=noninteractive
 # apt-daily-upgrade.timer (Persistent) starts unattended-upgrades in the
 # first minutes after boot, while this script runs.
 apt_get update
-apt_get install -y ca-certificates curl gnupg jq bc
+apt_get install -y ca-certificates gnupg jq
 
 install -m 0755 -d /etc/apt/keyrings
 download https://download.docker.com/linux/ubuntu/gpg /etc/apt/keyrings/docker.asc \
