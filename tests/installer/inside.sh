@@ -380,6 +380,11 @@
 #                        node exports for Prometheus is the bake marker's:
 #                        post-install.sh records none with --offline, and
 #                        removes the one that an earlier download left.
+#                        On pc-gpu, a third boot with --offline and
+#                        --dcgm-exporter-image=IMAGE, as for an AMI that was
+#                        built with another image: Compose gets that image
+#                        with --pull never, the installer pulls and looks
+#                        for none, and saves the image.
 #   baked-default        pc-compute, pc-gpu. A bake, then post-install.sh
 #                        localtest without --offline: it downloads the tree,
 #                        removes the marker and runs the compose command
@@ -1746,6 +1751,24 @@ scenario_offline_boot() {
     echo v0.0 > "${TREE}/.installed-ref"
     post_install offline-ref localtest --offline
     offline_boot_checks offline-ref
+    if [[ "${ROLE}" == pc-gpu ]]; then
+        # An AMI that was built with another dcgm-exporter image holds that
+        # image only, and the queue names it next to --offline
+        # (docs/custom-ami.md): Compose gets the image, nothing is pulled
+        # or looked for, and the node keeps the image for later boots.
+        reset_calls
+        post_install offline-image --offline "--dcgm-exporter-image=${GPU_IMAGE}"
+        offline_boot_checks offline-image
+        check_eq "[offline] offline-image: what 'compose … up -d --pull never' got" \
+            "$(tail -n 1 "${S}/compose-up-env" 2>/dev/null)" \
+            "monitoring-compute DCGM_EXPORTER_IMAGE=${GPU_IMAGE} DCGM_COUNTERS_FILE=counters.csv"
+        check "[offline] offline-image: log has 'dcgm-exporter image: ${GPU_IMAGE} (given to this run, saved in ${DCGMF})'" \
+            has_line "[monitoring-install] dcgm-exporter image: ${GPU_IMAGE} (given to this run, saved in ${DCGMF})" "${LOG}"
+        check_eq "[offline] offline-image: ${DCGMF}" "$(tr '\n' ';' < "${DCGMF}" 2>/dev/null)" "DCGM_EXPORTER_IMAGE=${GPU_IMAGE};"
+        check_eq "[offline] offline-image: ${DCGMF}: owner, group and mode" "$(stat -c '%u:%g %a' "${DCGMF}" 2>/dev/null)" "0:0 644"
+        check_not "[offline] offline-image: no 'image inspect' in docker-calls (offline, the installer looks for no image)" \
+            grep -q -E '^docker image inspect ' "${S}/docker-calls"
+    fi
     # The pinned Compose parses the offline command line: it only fails to
     # reach a daemon. A bad --pull value or flag fails before that.
     local out
