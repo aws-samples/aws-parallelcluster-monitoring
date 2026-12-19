@@ -10,7 +10,7 @@ the command that CI uses. None needs an AWS account or a secret.
 | [Configuration files](#configuration-files-dashboards-and-links) | `.github/ci/check-configs.sh prometheus compose nginx cloudwatch` | Docker with the Compose plugin |
 | [Dashboards and links](#configuration-files-dashboards-and-links) | `python3 .github/ci/check-dashboards.py`, `python3 .github/ci/check-markdown-links.py` | Python 3 |
 | [Dashboard panels](#configuration-files-dashboards-and-links) | `python3 .github/ci/check-dashboard-panels.py` | Python 3 |
-| [Lint](#lint) | shellcheck, yamllint and actionlint | The three tools |
+| [Lint](#lint) | shellcheck, yamllint, actionlint and `node --check` | The three tools, and Node.js |
 | [Pinned versions](#pinned-versions) | `python3 .github/ci/check-pins.py images`, `python3 .github/ci/check-pins.py upstream` | Docker with buildx, git, and the network |
 
 ## Unit tests
@@ -217,10 +217,14 @@ of what it fixes. `--no-baseline` reports every violation.
 git ls-files -z -- '*.sh' 'tests/installer/stubs/*' 'tests/installer/stand-ins/*' | xargs -0 shellcheck -x
 git ls-files -z -- '*.yml' '*.yaml' | xargs -0 yamllint --strict -c .github/ci/yamllint.yml
 actionlint
+node --check test-clusters/screenshots.js
 ```
 
 CI pins the versions: shellcheck and actionlint in
 `.github/workflows/ci.yml`, yamllint in `.github/ci/requirements.txt`.
+`node --check` parses the screenshot tool of `test-clusters/` and runs
+nothing of it. CI uses the Node.js of its runner image; any version from
+18 on does.
 
 ## Pinned versions
 
@@ -271,7 +275,8 @@ no longer serves as pinned, or a pinned version that has a newer release.
 
 - The running stack, as said above, and anything that needs AWS:
   `cognito/setup-grafana-client.sh`, `parallelcluster-setup/build-ami.sh` and
-  the scripts in `test-clusters/`.
+  the scripts in `test-clusters/`. Of `test-clusters/screenshots.js`, CI
+  checks only that it parses.
 - arm64. The harness and its downloads are x86_64 only.
 - The package fallbacks of the installer on a node that has Docker but lacks
   jq or python3.

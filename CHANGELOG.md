@@ -455,7 +455,7 @@ Other compute nodes need nothing.
   label `storage_target_id`.
 - **`test-clusters/screenshots.js`,** which takes the README's screenshots
   from a running cluster and replaces instance IDs, addresses and names in
-  each page before the shot.
+  each page before the shot. CI checks that the script parses.
 - **Tests.** Rule tests for the Storage and GPU Health queries and for the
   new rules, with the Slurm exporter's series too, and unit tests for the
   rebuilt dashboards, the node lists' links, the new snapshot families and
@@ -483,7 +483,8 @@ Other compute nodes need nothing.
 - `docs/cost-estimates.md` says that the stack's own CloudWatch charges are
   not in the estimate, and names the tag that marks the head node.
 - `test-clusters/README.md` has a new section, Screenshots for the README.
-- `tests/README.md` describes the new check.
+- `tests/README.md` describes the new check of the dashboards' panels, and
+  the syntax check of the screenshot tool.
 
 ### Upgrade notes
 
