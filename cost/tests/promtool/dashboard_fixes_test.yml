@@ -136,10 +136,11 @@ tests:
           - labels: '{instance_id="i-0eeeeeeeeeeeeeeee"}'
             value: 3000
   # GPU Node Details chooses the newest instance in the same way, from the
-  # node's dcgm-exporter series. gpu-dy-g4dnxl-1 moved from
-  # i-0123456789abcdef0 (series until 30m) to i-0fedcba9876543210 (series
-  # from 25m). The other GPU node, and a RES desktop with a GPU and the same
-  # host name, never match.
+  # node's dcgm-exporter series, in the fleet that its Fleet variable names.
+  # gpu-dy-g4dnxl-1 moved from i-0123456789abcdef0 (series until 30m) to
+  # i-0fedcba9876543210 (series from 25m). The other GPU node never matches.
+  # A RES desktop with a GPU and the same host name matches only with Fleet
+  # set to RES.
   - interval: 1m
     input_series:
       - series: 'DCGM_FI_DEV_GPU_UTIL_RATIO{gpu="0",hostname="gpu-dy-g4dnxl-1",instance_id="i-0123456789abcdef0",instance_name="Compute"}'
@@ -163,6 +164,11 @@ tests:
         exp_samples:
           - labels: '{instance_id="i-0fedcba9876543210"}'
             value: 3000
+      - expr: sort_desc(max by (instance_id) (max_over_time(timestamp(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="RES",hostname="gpu-dy-g4dnxl-1"})[15m:15s])))
+        eval_time: 35m
+        exp_samples:
+          - labels: '{instance_id="i-desktop"}'
+            value: 2100
   # RES Node Details, from the desktop's node_exporter series: the desktop
   # ip-10-0-0-14 moved to a new instance. A compute node with the same host
   # name never matches.

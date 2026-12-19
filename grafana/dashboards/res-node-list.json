@@ -158,6 +158,16 @@
               {
                 "id": "custom.cellOptions",
                 "value": { "type": "gauge", "mode": "gradient" }
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "View GPU node details",
+                    "url": "/grafana/d/hpcsyl6zhqk/?var-fleet=RES&var-gpu_node=${__data.fields[\"Node Name\"]}&var-instance_id=${__data.fields[\"Instance ID\"]}",
+                    "targetBlank": false
+                  }
+                ]
               }
             ]
           },
@@ -303,7 +313,7 @@
       "timeFrom": null,
       "timeShift": null,
       "title": "RES Desktops (click row for details)",
-      "description": "One row for each desktop of Amazon Research and Engineering Studio (RES) that sends data: the table is empty when RES monitoring is off or no desktop runs. GPU % is the average over the desktop's GPUs, and is empty for a desktop without a GPU. Click a row for the desktop's details.",
+      "description": "One row for each desktop of Amazon Research and Engineering Studio (RES) that sends data: the table is empty when RES monitoring is off or no desktop runs. GPU % is the average over the desktop's GPUs, and is empty for a desktop without a GPU. Click a row for the desktop's details. A click on its GPU % also offers View GPU node details, which opens the desktop on GPU Node Details with Fleet set to RES: that dashboard shows each of its GPUs.",
       "type": "table",
       "options": {
         "showHeader": true,

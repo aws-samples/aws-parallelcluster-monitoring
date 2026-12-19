@@ -144,7 +144,7 @@
     {
       "type": "stat",
       "title": "GPUs with XID error (last 1h)",
-      "description": "GPUs of the selected fleet with at least one XID error in the last hour. Source: DCGM_EXP_XID_ERRORS_COUNT, the number of XID errors that dcgm-exporter counted in its window of 5 minutes. Reads No GPUs while no GPU of the fleet sends data. A GPU node that started its monitoring containers with an older release reports no count until the installer runs on it again or the node is replaced: until then its GPUs count as GPUs without an XID error.",
+      "description": "GPUs of the selected fleet with at least one XID error in the last hour. Source: DCGM_EXP_XID_ERRORS_COUNT, the number of XID errors that dcgm-exporter counted in its window of 5 minutes. Reads No GPUs while no GPU of the fleet sends data. Reads Not all GPUs report, in place of 0, while a GPU of the fleet serves no count and no other GPU has an error: a GPU node that started its monitoring containers with an older release reports no count until the installer runs on it again or the node is replaced. A number counts the GPUs that report.",
       "gridPos": {
         "h": 4,
         "w": 5,
@@ -154,7 +154,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name=\"$fleet\"}[1h])) > 0) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name=\"$fleet\"}))",
+          "expr": "count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name=\"$fleet\"}[1h])) > 0) or (vector(-1) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name=\"$fleet\"} unless on(instance_id, gpu) DCGM_EXP_XID_ERRORS_COUNT{instance_name=\"$fleet\"})) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name=\"$fleet\"}))",
           "instant": true
         }
       ],
@@ -173,6 +173,18 @@
               }
             ]
           },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "Not all GPUs report",
+                  "color": "orange",
+                  "index": 0
+                }
+              }
+            }
+          ],
           "noValue": "No GPUs"
         }
       },

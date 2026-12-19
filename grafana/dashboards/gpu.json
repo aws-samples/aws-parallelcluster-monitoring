@@ -1,7 +1,7 @@
 {
   "uid": "hpcsyl6zhqk",
   "title": "GPU Node Details",
-  "description": "One GPU node of the cluster's compute fleet. From the node's dcgm-exporter: the utilization, memory, temperature, power, clocks, PCIe and NVLink traffic, NVLink errors and compute pipeline activity of its GPUs. From its node_exporter: the host's CPU, memory, network and disks. After a node is replaced, the dashboard shows the instance that sent data last.",
+  "description": "One GPU node of the fleet that the Fleet selector names: the cluster's compute nodes by default, or the desktops of Amazon Research and Engineering Studio (RES), when RES monitoring is on. From the node's dcgm-exporter: the utilization, memory, temperature, power, clocks, PCIe and NVLink traffic, NVLink errors and compute pipeline activity of its GPUs. From its node_exporter: the host's CPU, memory, network and disks. After a node is replaced, the dashboard shows the instance that sent data last.",
   "schemaVersion": 39,
   "editable": true,
   "tags": [
@@ -14,11 +14,28 @@
   "templating": {
     "list": [
       {
+        "name": "fleet",
+        "label": "Fleet",
+        "type": "query",
+        "query": "label_values(DCGM_FI_DEV_GPU_UTIL_RATIO, instance_name)",
+        "definition": "label_values(DCGM_FI_DEV_GPU_UTIL_RATIO, instance_name)",
+        "current": {
+          "selected": false,
+          "text": "Compute",
+          "value": "Compute"
+        },
+        "refresh": 1,
+        "multi": false,
+        "includeAll": false,
+        "sort": 1,
+        "hide": 0
+      },
+      {
         "name": "gpu_node",
         "label": "GPU Node",
         "type": "query",
-        "query": "label_values(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name=\"Compute\"}, hostname)",
-        "definition": "label_values(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name=\"Compute\"}, hostname)",
+        "query": "label_values(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name=\"$fleet\"}, hostname)",
+        "definition": "label_values(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name=\"$fleet\"}, hostname)",
         "refresh": 1,
         "multi": false,
         "includeAll": false,
@@ -28,8 +45,8 @@
       {
         "name": "instance_id",
         "type": "query",
-        "query": "query_result(sort_desc(max by (instance_id) (max_over_time(timestamp(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name=\"Compute\",hostname=\"$gpu_node\"})[$__range:15s]))))",
-        "definition": "query_result(sort_desc(max by (instance_id) (max_over_time(timestamp(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name=\"Compute\",hostname=\"$gpu_node\"})[$__range:15s]))))",
+        "query": "query_result(sort_desc(max by (instance_id) (max_over_time(timestamp(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name=\"$fleet\",hostname=\"$gpu_node\"})[$__range:15s]))))",
+        "definition": "query_result(sort_desc(max by (instance_id) (max_over_time(timestamp(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name=\"$fleet\",hostname=\"$gpu_node\"})[$__range:15s]))))",
         "regex": "/instance_id=\"([^\"]+)\"/",
         "refresh": 2,
         "multi": false,
