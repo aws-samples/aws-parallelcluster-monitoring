@@ -89,7 +89,10 @@ echo "curl $*" >> "${STUB}/curl.log"
 [[ -e "${STUB}/ipv6-answers" ]] || exit 7
 exit 0
 '''
-PROBE = "curl -s -g -o /dev/null --connect-timeout 2 --max-time 5 http://[fd00:ec2::254]/latest/meta-data/"
+# --noproxy *: behind a proxy the installer has http_proxy in its
+# environment, and the proxy's answer would count as the service's.
+PROBE = ("curl -s -g --noproxy * -o /dev/null --connect-timeout 2 --max-time 5 "
+         "http://[fd00:ec2::254]/latest/meta-data/")
 
 
 def added(address):
