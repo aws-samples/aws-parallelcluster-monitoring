@@ -13,6 +13,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=installer/common.sh
 . "${SCRIPT_DIR}/common.sh"
+# A cluster whose only way out is a proxy: the one of the environment, or
+# the one that an earlier run saved (monitoring_proxy). Before the first
+# request, so that those to the instance metadata service and to the stack
+# on 127.0.0.1 stay direct.
+monitoring_proxy
 # The component that a failure names, for post-install.sh
 # --compute-failure=continue (installing_component): the checks of the
 # platform, the node and the OS, up to the container runtime.
@@ -379,6 +384,16 @@ case "${PLATFORM_NODE_TYPE}" in
             systemctl enable --now aws-parallelcluster-monitoring-imds.service \
                 || die "--imds-root-only: could not enable aws-parallelcluster-monitoring-imds.service: the firewall rule is in place now, and a reboot drops it"
             log "Only root can reach the instance metadata service on this login node (--imds-root-only). To turn that off: sudo systemctl disable --now aws-parallelcluster-monitoring-imds.service"
+        fi
+
+        # compose/head.yml gives prometheus, grafana and cloudwatch-exporter
+        # the saved proxy (monitoring_proxy) as an env_file, and Compose
+        # refuses a file that doesn't exist: a node without a proxy gets an
+        # empty one.
+        if [[ ! -e "${MONITORING_ETC_DIR}/proxy.env" ]]; then
+            install -d -m 0755 "${MONITORING_ETC_DIR}"
+            install -m 0644 /dev/null "${MONITORING_ETC_DIR}/proxy.env" \
+                || die "Could not create ${MONITORING_ETC_DIR}/proxy.env, which compose/head.yml names"
         fi
 
         # Start the monitoring stack. Bind-mount source paths are resolved by

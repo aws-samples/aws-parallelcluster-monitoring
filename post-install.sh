@@ -70,6 +70,12 @@ OFFLINE=0
 role_given=0
 role=""
 npos=0
+# A proxy address, and the hosts that stay direct (NO_PROXY), as
+# load_saved_proxy accepts them. The same two patterns as
+# MONITORING_PROXY_RE and MONITORING_NO_PROXY_RE in installer/common.sh,
+# where monitoring_proxy says what they leave out, and why.
+proxy_re='^https?://([A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]{2,45}\])(:[0-9]{1,5})?/?$'
+no_proxy_re='^[][A-Za-z0-9.:*/_,-]+$'
 # Every argument is checked before anything is downloaded. --role takes its
 # value from the next argument, or after '=', and that value doesn't count
 # as a positional argument.
@@ -319,6 +325,44 @@ remember_res_environment() {
     return 0
 }
 
+# Use the proxy that an earlier install saved:
+#   load_saved_proxy <proxy.env>
+# On a cluster whose only way out is a proxy, the first boot has it in its
+# environment (ParallelCluster's Proxy setting), and installer/install.sh
+# saves it in that file (monitoring_proxy in installer/common.sh). sudo and
+# Systems Manager start a re-run or an upgrade without that environment, and
+# the downloads below would reach nothing. Called when the environment
+# names no HTTPS proxy. It exports HTTPS_PROXY, https_proxy, HTTP_PROXY and
+# http_proxy, NO_PROXY and no_proxy when the file has them, and
+# MONITORING_PROXY_SOURCE=saved, which tells the installer where the proxy
+# comes from, and prints one line. The file is read line by line for these
+# six names and never sourced. A value that is no proxy address, or no list
+# of hosts, is not used: without a valid HTTPS proxy, nothing is exported,
+# and the HTTP proxy is the HTTPS proxy unless the file has a valid one.
+load_saved_proxy() {
+    local file="$1" line proxy="" lower="" http="" http_lower="" no="" no_lower=""
+    [[ -r "${file}" ]] || return 0
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        case "${line}" in
+            HTTPS_PROXY=*) proxy="${line#*=}" ;;
+            https_proxy=*) lower="${line#*=}" ;;
+            HTTP_PROXY=*)  http="${line#*=}" ;;
+            http_proxy=*)  http_lower="${line#*=}" ;;
+            NO_PROXY=*)    no="${line#*=}" ;;
+            no_proxy=*)    no_lower="${line#*=}" ;;
+        esac
+    done < "${file}"
+    proxy="${proxy:-${lower}}" http="${http:-${http_lower}}" no="${no:-${no_lower}}"
+    [[ "${proxy}" =~ ${proxy_re} ]] || return 0
+    [[ "${http}" =~ ${proxy_re} ]] || http="${proxy}"
+    export HTTPS_PROXY="${proxy}" https_proxy="${proxy}" HTTP_PROXY="${http}" http_proxy="${http}"
+    if [[ "${no}" =~ ${no_proxy_re} ]]; then
+        export NO_PROXY="${no}" no_proxy="${no}"
+    fi
+    export MONITORING_PROXY_SOURCE=saved
+    echo "Using the proxy ${proxy}, which an earlier install saved in ${file}"
+}
+
 # Print the tag that https://github.com/<repo>/releases/latest redirects to.
 # That page isn't part of the GitHub REST API, whose unauthenticated limit
 # (60 requests an hour per IP address) one scale-out behind a NAT gateway can
@@ -456,6 +500,11 @@ if [[ "${OFFLINE}" == 1 ]]; then
     # pulls no image.
     export MONITORING_OFFLINE=1
 else
+    # A re-run or an upgrade behind a proxy has no proxy in its
+    # environment: the downloads use the one that an earlier install saved.
+    if [[ -z "${HTTPS_PROXY:-}${https_proxy:-}" ]]; then
+        load_saved_proxy /etc/aws-parallelcluster-monitoring/proxy.env
+    fi
     if [[ "${REF}" == "latest" ]]; then
         RESOLVED="$(resolve_latest)" || exit 1
         echo "Resolved 'latest' → ${RESOLVED} (https://github.com/${REPO_SLUG}/releases/latest)"

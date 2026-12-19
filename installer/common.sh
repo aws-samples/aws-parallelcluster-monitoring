@@ -32,6 +32,12 @@ readonly COMPOSE_PLUGIN_PATH="/usr/libexec/docker/cli-plugins/docker-compose"
 # shellcheck disable=SC2034  # used by installer/install.sh
 readonly CREDS_GROUP="monitoring-creds"
 
+# Where the installer keeps what later runs, the containers and the units
+# read: the settings that a run saved (prometheus.env, res.env, proxy.env),
+# the containers' AWS configuration and the units' environment files. Not
+# readonly: the unit tests point it at a temporary directory.
+MONITORING_ETC_DIR=/etc/aws-parallelcluster-monitoring
+
 # Container image tags are pinned in the compose files themselves
 # (compose/{head,compute,compute.gpu}.yml). The installer does not
 # rewrite them — keeping them in compose YAML means `cat compose/*.yml`
@@ -914,7 +920,6 @@ configure_logs_dashboard() {
 # Prometheus reads "MB" and the other units as powers of 1024. Delete the
 # file and re-run install.sh to go back to the default.
 # ---------------------------------------------------------------------------
-MONITORING_ETC_DIR=/etc/aws-parallelcluster-monitoring
 prometheus_retention_size() {
     local re='^[1-9][0-9]*(B|KB|MB|GB|TB|PB|EB)$'
     local env_file="${MONITORING_ETC_DIR}/prometheus.env" saved="" root="" bytes=""
@@ -943,6 +948,164 @@ prometheus_retention_size() {
     bytes="$(df -P -B1 "${root}" 2>/dev/null | awk 'NR==2 {print $2}')" || bytes=""
     [[ "${bytes}" =~ ^[0-9]+$ ]] || die "Could not read the size of the file system that holds ${root}"
     echo "$((bytes / 4 / 1048576))MB"
+}
+
+# ---------------------------------------------------------------------------
+# The proxy of a cluster whose only way out is one:
+#   monitoring_proxy
+# installer/install.sh calls it first, before its first request. The proxy
+# is the first that one of these gives:
+#   1. HTTPS_PROXY, or https_proxy, in the environment. ParallelCluster sets
+#      them for a custom action from the cluster's Proxy setting, and
+#      post-install.sh --proxy=URL sets them.
+#   2. ${MONITORING_ETC_DIR}/proxy.env, where an earlier run saved it. sudo
+#      and Systems Manager start a run without the environment of the first
+#      boot, so a re-run or an upgrade would have no way out.
+# With a proxy, it:
+#   - completes NO_PROXY with localhost, 127.0.0.1 and 169.254.169.254, so
+#     that the installer's requests to the stack and to the instance
+#     metadata service stay direct. Spaces separate entries as commas do,
+#     each entry stays once, and an entry that is no host, address or block
+#     of addresses is left out, with a warning;
+#   - exports HTTPS_PROXY, https_proxy, HTTP_PROXY, http_proxy, NO_PROXY and
+#     no_proxy, for the downloads, the package managers and the AWS CLI of
+#     this run. HTTP_PROXY is the environment's own, or the HTTPS proxy
+#     when it has none;
+#   - saves the six in proxy.env, mode 0644, through a temporary file and
+#     only when the file would change. compose/head.yml gives the file to
+#     prometheus, grafana and cloudwatch-exporter, and the units of the cost
+#     collector and of Grafana's two refresh scripts read it. After a run
+#     with a proxy the file holds these six lines and nothing else;
+#   - sets MONITORING_PROXY, MONITORING_HTTP_PROXY and MONITORING_NO_PROXY
+#     to the proxy, the proxy for http:// addresses and the list of hosts,
+#     and logs one line with the proxy and where it comes from.
+#     MONITORING_PROXY_SOURCE is post-install.sh's word for that: option
+#     for --proxy, saved for the file that it read.
+# Only http://<host>[:<port>] and https://<host>[:<port>] are accepted
+# (MONITORING_PROXY_RE; post-install.sh has the same two patterns, and a
+# unit test compares them). An address with a user name or a password is
+# neither saved nor passed on: the file, the Docker daemon's unit and the
+# containers' environment are readable by local accounts. It gets one
+# warning, MONITORING_PROXY stays empty, and the environment stays as it
+# is, so the install goes on as before. The file is read line by line,
+# never sourced. Without a proxy, nothing changes.
+# post-install.sh runs the installer under bash -x: the function runs with
+# the trace off (xtrace_suspend), so that an address with a password is in
+# no log.
+# ---------------------------------------------------------------------------
+readonly MONITORING_PROXY_RE='^https?://([A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]{2,45}\])(:[0-9]{1,5})?/?$'
+# NO_PROXY, or one of its entries: host names, domains, addresses and blocks
+# of addresses, with or without a port.
+readonly MONITORING_NO_PROXY_RE='^[][A-Za-z0-9.:*/_,-]+$'
+MONITORING_PROXY=""
+MONITORING_HTTP_PROXY=""
+MONITORING_NO_PROXY=""
+monitoring_proxy() {
+    { xtrace_suspend; } 2>/dev/null
+    _monitoring_proxy
+    { xtrace_restore; } 2>/dev/null
+}
+_monitoring_proxy() {
+    local file="${MONITORING_ETC_DIR}/proxy.env"
+    local name="" proxy="" http_name="" http="" no="" source="" line content also=""
+    local list="" rest entry left_out=0 keep_http=0 other_lines=0 blank_re='^[[:space:]]*(#.*)?$'
+    local saved_HTTPS_PROXY="" saved_https_proxy="" saved_HTTP_PROXY="" saved_http_proxy=""
+    local saved_NO_PROXY="" saved_no_proxy=""
+    MONITORING_PROXY="" MONITORING_HTTP_PROXY="" MONITORING_NO_PROXY=""
+    if [[ -n "${HTTPS_PROXY:-}" ]]; then
+        name=HTTPS_PROXY proxy="${HTTPS_PROXY}"
+    elif [[ -n "${https_proxy:-}" ]]; then
+        name=https_proxy proxy="${https_proxy}"
+    fi
+    if [[ -n "${name}" ]]; then
+        if [[ ! "${proxy}" =~ ${MONITORING_PROXY_RE} ]]; then
+            if [[ "${proxy}" == *@* ]]; then
+                warn "${name} holds a proxy address with a user name or a password. Such an address is not saved in ${file} and not given to the Docker daemon or to the monitoring stack, where local accounts could read it. The environment stays as it is, so this install uses it for its own downloads"
+            else
+                warn "${name} is not a proxy address of the form http://<host>[:<port>] or https://<host>[:<port>]. It is not saved in ${file} and not given to the Docker daemon or to the monitoring stack. The environment stays as it is, so this install uses it for its own downloads"
+            fi
+            return 0
+        fi
+        case "${MONITORING_PROXY_SOURCE:-}" in
+            option) source="from --proxy" ;;
+            saved)  source="saved by an earlier run in ${file}" ;;
+            *)      source="from ${name} in the environment" ;;
+        esac
+        if [[ -n "${HTTP_PROXY:-}" ]]; then
+            http_name=HTTP_PROXY http="${HTTP_PROXY}"
+        elif [[ -n "${http_proxy:-}" ]]; then
+            http_name=http_proxy http="${http_proxy}"
+        fi
+        no="${NO_PROXY:-${no_proxy:-}}"
+    else
+        [[ -r "${file}" ]] || return 0
+        while IFS= read -r line || [[ -n "${line}" ]]; do
+            case "${line}" in
+                HTTPS_PROXY=*|https_proxy=*|HTTP_PROXY=*|http_proxy=*|NO_PROXY=*|no_proxy=*)
+                    printf -v "saved_${line%%=*}" '%s' "${line#*=}" ;;
+            esac
+            [[ "${line}" =~ ${blank_re} ]] || other_lines=1
+        done < "${file}"
+        proxy="${saved_HTTPS_PROXY:-${saved_https_proxy}}"
+        if [[ ! "${proxy}" =~ ${MONITORING_PROXY_RE} ]]; then
+            # An empty file is what a head or login node without a proxy
+            # has. Only a file with other lines gets a warning.
+            if [[ "${other_lines}" == 1 ]]; then
+                warn "Ignoring ${file}: no valid HTTPS_PROXY line"
+            fi
+            return 0
+        fi
+        source="saved by an earlier run in ${file}"
+        http="${saved_HTTP_PROXY:-${saved_http_proxy}}"
+        [[ "${http}" =~ ${MONITORING_PROXY_RE} ]] || http=""
+        no="${saved_NO_PROXY:-${saved_no_proxy}}"
+    fi
+    proxy="${proxy%/}"
+    if [[ -n "${http}" && ! "${http}" =~ ${MONITORING_PROXY_RE} ]]; then
+        warn "${http_name} is not an address that can be saved: it holds a user name or a password, or has another form than http://<host>[:<port>]. The monitoring stack gets ${proxy} for http:// addresses too. The environment's ${http_name} stays as it is"
+        keep_http=1 http=""
+    fi
+    http="${http%/}"
+    http="${http:-${proxy}}"
+    # NO_PROXY: the entries that are there, each once, then the three hosts.
+    rest="${no//[[:space:]]/,}"
+    while [[ -n "${rest}" ]]; do
+        entry="${rest%%,*}"
+        if [[ "${rest}" == *,* ]]; then rest="${rest#*,}"; else rest=""; fi
+        [[ -n "${entry}" ]] || continue
+        if [[ ! "${entry}" =~ ${MONITORING_NO_PROXY_RE} ]]; then
+            left_out=$((left_out + 1))
+            continue
+        fi
+        [[ ",${list}," == *",${entry},"* ]] || list="${list:+${list},}${entry}"
+    done
+    for entry in localhost 127.0.0.1 169.254.169.254; do
+        [[ ",${list}," == *",${entry},"* ]] || list="${list:+${list},}${entry}"
+    done
+    if [[ "${left_out}" != 0 ]]; then
+        warn "NO_PROXY: left out ${left_out} of its entries, which hold characters other than letters, digits and . : * / _ - [ ]"
+    fi
+    export HTTPS_PROXY="${proxy}" https_proxy="${proxy}" NO_PROXY="${list}" no_proxy="${list}"
+    if [[ "${keep_http}" == 0 ]]; then
+        export HTTP_PROXY="${http}" http_proxy="${http}"
+    fi
+    # shellcheck disable=SC2034  # for the step that gives the Docker daemon the proxy
+    MONITORING_PROXY="${proxy}" MONITORING_HTTP_PROXY="${http}" MONITORING_NO_PROXY="${list}"
+    content="$(printf 'HTTPS_PROXY=%s\nhttps_proxy=%s\nHTTP_PROXY=%s\nhttp_proxy=%s\nNO_PROXY=%s\nno_proxy=%s' \
+        "${proxy}" "${proxy}" "${http}" "${http}" "${list}" "${list}")"
+    if [[ "$(cat "${file}" 2>/dev/null)" == "${content}" && "$(stat -c %a "${file}" 2>/dev/null)" == 644 ]]; then
+        [[ "${source}" == saved* ]] || source="${source}, saved in ${file}"
+    elif install -d -m 0755 "${MONITORING_ETC_DIR}" \
+            && printf '%s\n' "${content}" > "${file}.new" \
+            && chmod 0644 "${file}.new" \
+            && mv -f "${file}.new" "${file}"; then
+        [[ "${source}" == saved* ]] || source="${source}, saved in ${file}"
+    else
+        warn "Could not save the proxy to ${file}: later runs of the installer and the monitoring stack don't have it"
+    fi
+    if [[ "${http}" != "${proxy}" ]]; then also=", and ${http} for http:// addresses"; fi
+    log "Proxy: ${proxy}${also} (${source}). No proxy for: ${list}"
+    return 0
 }
 
 # ---------------------------------------------------------------------------
