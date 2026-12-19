@@ -10,6 +10,7 @@
                                 the component that a kept failure names
   pull_missing_images, image_registry
                                 image pulls that fail first, or keep failing
+  containers_stay_up            a container that Docker starts again and again
   remove_legacy_cost_collector  the edit of root's crontab
   release_web_ports_from_apache2, release_prometheus_port_from_cockpit
                                 the services that the installer disables
@@ -827,9 +828,9 @@ esac
 '''
 COMPUTE_YML = os.path.join(q.REPO, "compose", "compute.yml")
 COMPUTE_GPU_YML = os.path.join(q.REPO, "compose", "compute.gpu.yml")
-# How stack_images lists the images of a project's containers.
-PS = "docker ps -a --no-trunc --filter label=com.docker.compose.project=%s --format {{.Image}}"
-PS_COMPUTE = PS % "monitoring-compute"
+# After an up that succeeded, compose_up_compute asks Docker for the
+# project's containers (containers_stay_up). The stub above lists none.
+COMPUTE_PS = "docker ps -a --filter label=com.docker.compose.project=monitoring-compute --format {{.Names}}"
 
 
 class ComposeUpComputeTest(CommonCase):
@@ -862,17 +863,17 @@ class ComposeUpComputeTest(CommonCase):
             with self.subTest(file=os.path.basename(compose_file)):
                 self.assertEqual(self.up(compose_file), (0, ["exporters"], [
                     "docker compose -f %s -p monitoring-compute config --images" % compose_file,
-                    "docker compose -f %s -p monitoring-compute up -d" % compose_file]))
+                    "docker compose -f %s -p monitoring-compute up -d" % compose_file, COMPUTE_PS]))
 
     def test_offline_never_pulls(self):
         # Neither Compose nor the installer: the images aren't even listed.
         self.assertEqual(self.up(COMPUTE_YML, MONITORING_OFFLINE="1"), (0, ["exporters"], [
-            "docker compose -f %s -p monitoring-compute up -d --pull never" % COMPUTE_YML]))
+            "docker compose -f %s -p monitoring-compute up -d --pull never" % COMPUTE_YML, COMPUTE_PS]))
         for value in ("0", ""):
             with self.subTest(MONITORING_OFFLINE=value):
                 self.assertEqual(self.up(COMPUTE_YML, MONITORING_OFFLINE=value)[2], [
                     "docker compose -f %s -p monitoring-compute config --images" % COMPUTE_YML,
-                    "docker compose -f %s -p monitoring-compute up -d" % COMPUTE_YML])
+                    "docker compose -f %s -p monitoring-compute up -d" % COMPUTE_YML, COMPUTE_PS])
 
     def test_a_failure_names_the_containers_that_do_not_run(self):
         up = ["docker compose -f %s -p monitoring-compute config --images" % COMPUTE_GPU_YML,
@@ -906,7 +907,7 @@ class ComposeUpComputeTest(CommonCase):
         self.assertEqual(self.up(COMPUTE_YML), (0, ["exporters"], [
             "docker compose -f %s -p monitoring-compute config --images" % COMPUTE_YML,
             "docker image inspect " + IMAGES[0], "docker pull -q " + IMAGES[0],
-            "docker compose -f %s -p monitoring-compute up -d" % COMPUTE_YML]))
+            "docker compose -f %s -p monitoring-compute up -d" % COMPUTE_YML, COMPUTE_PS]))
 
     def test_a_failure_with_every_container_running_stays_exporters(self):
         self.assertEqual(self.up(COMPUTE_GPU_YML, 1, ["node-exporter", "nvidia-dcgm"])[:2], (1, ["exporters"]))
@@ -1279,6 +1280,312 @@ class ReleasePortsTest(CommonCase):
         self.state("cockpit-listen", "[::]:9090 (Stream)\n")
         self.release("release_prometheus_port_from_cockpit")
         self.assertEqual(self.box.calls("systemctl")[0], "systemctl show -p Listen --value cockpit.socket")
+
+
+# docker for containers_stay_up. Records its arguments in $STUB/docker.log.
+#   ps -a --filter label=com.docker.compose.project=<project> --format {{.Names}}
+#       prints $STUB/containers-<project>. Without that file it fails, as
+#       without a daemon.
+#   inspect -f {{.State.Status}}/{{.RestartCount}} <name>
+#       prints a line of $STUB/state-<name>: the first line at the first
+#       call for that container, the second at the second, and the last one
+#       from then on. It fails without that file, or when the line is
+#       "gone", as for a container that doesn't exist.
+#   logs --tail 20 <name>
+#       prints $STUB/logs-<name> on stderr, where Docker writes what the
+#       container wrote there
+#   compose ...
+#       exits with the status in $STUB/compose-status (default 0); for
+#       config --images that lists no image
+DOCKER_PS = r'''#!/bin/bash
+echo "docker $*" >> "${STUB}/docker.log"
+case "$1" in
+    ps)
+        project="${4#label=com.docker.compose.project=}"
+        [[ "$2 $3" == "-a --filter" && "$5 $6" == "--format {{.Names}}" && -e "${STUB}/containers-${project}" ]] || exit 1
+        cat "${STUB}/containers-${project}" ;;
+    inspect)
+        [[ "$2 $3" == "-f {{.State.Status}}/{{.RestartCount}}" && -e "${STUB}/state-$4" ]] \
+            || { echo "Error: No such object: $4" >&2; exit 1; }
+        calls="$(grep -c -xF -- "docker $*" "${STUB}/docker.log")"
+        line="$(sed -n "${calls}p" "${STUB}/state-$4")"
+        [[ -n "${line}" ]] || line="$(tail -n 1 "${STUB}/state-$4")"
+        [[ "${line}" != gone ]] || { echo "Error: No such object: $4" >&2; exit 1; }
+        echo "${line}" ;;
+    logs)
+        [[ "$2 $3" == "--tail 20" ]] || exit 1
+        cat "${STUB}/logs-$4" >&2 ;;
+    compose) exit "$(cat "${STUB}/compose-status" 2>/dev/null || echo 0)" ;;
+    *) exit 1 ;;
+esac
+'''
+BIND_ERROR = 'level=error msg="listen tcp :9100: bind: address already in use"\n'
+
+
+def not_up(name, status, restarts, seconds=10):
+    """The first line that containers_stay_up prints for a container."""
+    return "[monitoring-install] The container %s does not stay up: status %s, %d restart%s in %d s\n" % (
+        name, status, restarts, "" if restarts == 1 else "s", seconds)
+
+
+class ContainersStayUpTest(CommonCase):
+    """containers_stay_up <compose project> <seconds>, with stubs of docker,
+    ss and sleep. docker compose up succeeds once it has started the
+    containers: one whose process then ends is started again by Docker, in
+    a loop."""
+
+    PS = "docker ps -a --filter label=com.docker.compose.project=%s --format {{.Names}}"
+    INSPECT = "docker inspect -f {{.State.Status}}/{{.RestartCount}} "
+
+    def setUp(self):
+        super().setUp()
+        self.box.stub("docker", DOCKER_PS)
+        self.box.stub("ss", SS)
+        self.box.record("sleep")
+
+    def containers(self, states, project="monitoring-head"):
+        """The project's containers: {name: the lines of its state file},
+        one "<status>/<restart count>" line per read."""
+        self.state("containers-" + project, "".join(name + "\n" for name in states))
+        for name, lines in states.items():
+            self.state("state-" + name, "".join(line + "\n" for line in lines))
+            self.state("logs-" + name, "the last log lines of %s\n" % name)
+
+    def stay_up(self, project="monitoring-head", seconds=10):
+        """Returns (exit status, CONTAINERS_NOT_UP, stdout without the
+        last line, stderr)."""
+        self.forget("docker.log", "ss.log", "sleep.log")
+        result = self.bash('status=0\ncontainers_stay_up "$2" "$3" || status=$?\n'
+                           'echo "status=${status} not_up=${CONTAINERS_NOT_UP}"\n', project, str(seconds))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.split("\n")[:-1]
+        m = re.match(r"^status=(\d+) not_up=(.*)$", lines[-1])
+        self.assertIsNotNone(m, result.stdout)
+        return int(m.group(1)), m.group(2), lines[:-1], result.stderr
+
+    def test_containers_that_run_and_did_not_restart(self):
+        self.containers({"node-exporter": ["running/0"], "prometheus": ["running/3"], "grafana": ["running/0"]})
+        self.assertEqual(self.stay_up(), (0, "", [], ""))
+        inspects = [self.INSPECT + name for name in ("node-exporter", "prometheus", "grafana")]
+        # Two reads of each container, the given time apart.
+        self.assertEqual(self.box.calls("docker"), [self.PS % "monitoring-head"] + inspects + inspects)
+        self.assertEqual(self.box.calls("sleep"), ["sleep 10"])
+        self.assertEqual(self.box.calls("ss"), [])
+
+    def test_the_project_and_the_seconds(self):
+        self.containers({"node-exporter": ["running/0"]}, project="monitoring-compute")
+        self.assertEqual(self.stay_up("monitoring-compute", 3)[:2], (0, ""))
+        self.assertEqual(self.box.calls("docker")[0], self.PS % "monitoring-compute")
+        self.assertEqual(self.box.calls("sleep"), ["sleep 3"])
+
+    def test_a_container_that_restarted_between_the_reads(self):
+        # It runs at both reads: Docker had just started it again.
+        self.containers({"node-exporter": ["running/3", "running/5"], "pushgateway": ["running/0"]})
+        self.state("listeners", listener(9100, "node_exporter"))
+        self.state("logs-node-exporter", BIND_ERROR)
+        status, summary, out, err = self.stay_up()
+        self.assertEqual((status, out), (1, []))
+        self.assertEqual(summary, "node-exporter (status running, 2 restarts in 10 s; port 9100 is held by "
+                                  "node_exporter[1234])")
+        self.assertEqual(err, not_up("node-exporter", "running", 2)
+                         + "[monitoring-install] Listeners on port 9100, which node-exporter needs:\n"
+                         + listener(9100, "node_exporter")
+                         + "[monitoring-install] The last 20 log lines of node-exporter:\n" + BIND_ERROR)
+        self.assertEqual(self.box.calls("ss"), ["ss -Hltnp ( sport = :9100 )"])
+        self.assertEqual([call for call in self.box.calls("docker") if call.startswith("docker logs")],
+                         ["docker logs --tail 20 node-exporter"])
+
+    def test_a_container_that_does_not_run(self):
+        for state in ("restarting/4", "exited/0", "created/0", "paused/0", "dead/1"):
+            with self.subTest(state=state):
+                status_text, count = state.split("/")
+                self.containers({"node-exporter": ["running/" + count, state]})
+                self.state("listeners", "")
+                status, summary, _, err = self.stay_up()
+                self.assertEqual(status, 1)
+                self.assertEqual(summary, "node-exporter (status %s, 0 restarts in 10 s; nothing listens on port "
+                                          "9100)" % status_text)
+                self.assertEqual(err, not_up("node-exporter", status_text, 0)
+                                 + "[monitoring-install] Nothing listens on port 9100, which node-exporter needs\n"
+                                 + "[monitoring-install] The last 20 log lines of node-exporter:\n"
+                                 + "the last log lines of node-exporter\n")
+
+    def test_one_restart(self):
+        self.containers({"node-exporter": ["restarting/1", "restarting/2"]})
+        self.state("listeners", "")
+        _, summary, _, err = self.stay_up(seconds=3)
+        self.assertEqual(summary, "node-exporter (status restarting, 1 restart in 3 s; nothing listens on port 9100)")
+        self.assertIn(not_up("node-exporter", "restarting", 1, 3), err)
+
+    def test_a_container_that_is_gone(self):
+        for label, lines in (("at the second read", ["running/0", "gone"]), ("at both", ["gone"])):
+            with self.subTest(gone=label):
+                self.containers({"node-exporter": lines})
+                self.state("listeners", "")
+                status, summary, _, err = self.stay_up()
+                self.assertEqual(status, 1)
+                self.assertEqual(summary, "node-exporter (status missing, 0 restarts in 10 s; nothing listens on "
+                                          "port 9100)")
+
+    def test_the_port_of_each_container(self):
+        ports = (("node-exporter", "( sport = :9100 )", "port 9100"), ("pushgateway", "( sport = :9091 )", "port 9091"),
+                 ("cloudwatch-exporter", "( sport = :9106 )", "port 9106"),
+                 ("nvidia-dcgm", "( sport = :9400 )", "port 9400"), ("prometheus", "( sport = :9090 )", "port 9090"),
+                 ("nginx", "( sport = :80 or sport = :443 )", "ports 80 and 443"))
+        for name, ss_filter, text in ports:
+            with self.subTest(container=name):
+                self.containers({name: ["exited/0"]})
+                self.state("listeners", "")
+                _, summary, _, err = self.stay_up()
+                self.assertEqual(self.box.calls("ss"), ["ss -Hltnp " + ss_filter])
+                self.assertEqual(summary, "%s (status exited, 0 restarts in 10 s; nothing listens on %s)"
+                                 % (name, text))
+                self.assertIn("[monitoring-install] Nothing listens on %s, which %s needs\n" % (text, name), err)
+
+    def test_the_processes_that_hold_the_ports_of_nginx(self):
+        self.containers({"nginx": ["restarting/2", "restarting/4"]})
+        self.state("listeners", listener(80, "apache2") + listener(443, "apache2")
+                   + 'LISTEN 0 511 [::]:80 [::]:* users:(("apache2",pid=1234,fd=6),("apache2",pid=77,fd=6))\n')
+        _, summary, _, err = self.stay_up()
+        self.assertEqual(summary, "nginx (status restarting, 2 restarts in 10 s; ports 80 and 443 are held by "
+                                  "apache2[1234], apache2[77])")
+        self.assertIn("[monitoring-install] Listeners on ports 80 and 443, which nginx needs:\n", err)
+
+    def test_a_listener_that_names_no_process(self):
+        self.containers({"node-exporter": ["restarting/1", "restarting/2"]})
+        self.state("listeners", "LISTEN 0      4096               *:9100            *:*\n")
+        self.assertEqual(self.stay_up()[1], "node-exporter (status restarting, 1 restart in 10 s; port 9100 is in "
+                                            "use)")
+
+    def test_a_container_without_a_port(self):
+        # Grafana listens on a Unix socket.
+        self.containers({"grafana": ["restarting/1", "restarting/3"]})
+        status, summary, _, err = self.stay_up()
+        self.assertEqual((status, summary), (1, "grafana (status restarting, 2 restarts in 10 s)"))
+        self.assertEqual(err, not_up("grafana", "restarting", 2)
+                         + "[monitoring-install] The last 20 log lines of grafana:\nthe last log lines of grafana\n")
+        self.assertEqual(self.box.calls("ss"), [])
+
+    def test_every_container_that_does_not_stay_up_is_named(self):
+        self.containers({"nginx": ["running/0"], "node-exporter": ["restarting/1", "restarting/2"],
+                         "prometheus": ["running/0"], "pushgateway": ["running/0", "exited/0"]})
+        self.state("listeners", "")
+        status, summary, _, err = self.stay_up()
+        self.assertEqual(status, 1)
+        self.assertEqual(summary, "node-exporter (status restarting, 1 restart in 10 s; nothing listens on port "
+                                  "9100), pushgateway (status exited, 0 restarts in 10 s; nothing listens on port "
+                                  "9091)")
+        self.assertNotIn("nginx", err)
+        self.assertNotIn("prometheus", err)
+
+    def test_ss_that_fails_is_no_listener(self):
+        self.containers({"node-exporter": ["exited/0"]})
+        self.assertEqual(self.stay_up()[1], "node-exporter (status exited, 0 restarts in 10 s; nothing listens on "
+                                            "port 9100)")
+
+    def test_a_project_without_containers(self):
+        # Nothing to wait for.
+        for label, listed in (("none listed", ""), ("empty lines", "\n\n"), ("docker ps fails", None)):
+            with self.subTest(containers=label):
+                self.forget("containers-monitoring-head")
+                if listed is not None:
+                    self.state("containers-monitoring-head", listed)
+                self.assertEqual(self.stay_up(), (0, "", [], ""))
+                self.assertEqual(self.box.calls("docker"), [self.PS % "monitoring-head"])
+                self.assertEqual(self.box.calls("sleep"), [])
+
+    def test_an_earlier_result_is_forgotten(self):
+        self.containers({"node-exporter": ["running/0"]})
+        result = self.bash('CONTAINERS_NOT_UP="left over"\ncontainers_stay_up monitoring-head 10\n'
+                           'echo "not_up=${CONTAINERS_NOT_UP}"\n')
+        self.assertEqual((result.returncode, result.stdout), (0, "not_up=\n"))
+
+
+class ComposeUpComputeStayUpTest(CommonCase):
+    """compose_up_compute after an up that succeeded: a container that
+    doesn't stay up is a warning, in the output and in syslog, and the
+    install of a compute node goes on."""
+
+    WARN = ("These containers of the monitoring stack don't stay up: %s. The install goes on. Until they run, this "
+            "node's metrics are missing, or come from the process that holds the port")
+    UP = ["docker compose -f %s -p monitoring-compute config --images" % COMPUTE_YML,
+          "docker compose -f %s -p monitoring-compute up -d" % COMPUTE_YML, COMPUTE_PS]
+    INSPECT = "docker inspect -f {{.State.Status}}/{{.RestartCount}} node-exporter"
+
+    def setUp(self):
+        super().setUp()
+        self.box.stub("docker", DOCKER_PS)
+        self.box.stub("ss", SS)
+        self.box.record("sleep", "logger")
+        self.component_file = os.path.join(self.box.dir, "component")
+
+    def up(self, states, compose_file=COMPUTE_YML, **env):
+        self.state("containers-monitoring-compute", "".join(name + "\n" for name in states))
+        for name, lines in states.items():
+            self.state("state-" + name, "".join(line + "\n" for line in lines))
+            self.state("logs-" + name, BIND_ERROR)
+        env["MONITORING_COMPONENT_FILE"] = self.component_file
+        result = self.bash('status=0\ncompose_up_compute "$2" || status=$?\necho "status=${status}"\n', compose_file,
+                           env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def test_containers_that_stay_up(self):
+        result = self.up({"node-exporter": ["running/0"]})
+        self.assertEqual((result.stdout, result.stderr), ("status=0\n", ""))
+        self.assertEqual(self.box.calls("docker"), self.UP + [self.INSPECT, self.INSPECT])
+        self.assertEqual(self.box.calls("sleep"), ["sleep 3"])
+        self.assertEqual(self.box.calls("logger"), [])
+
+    def test_a_container_that_does_not_stay_up_is_a_warning(self):
+        # An image that ships its own node_exporter holds port 9100.
+        self.state("listeners", listener(9100, "node_exporter"))
+        result = self.up({"node-exporter": ["restarting/1", "restarting/2"]})
+        text = self.WARN % "node-exporter (status restarting, 1 restart in 3 s; port 9100 is held by node_exporter[1234])"
+        # The exit status of the install doesn't change.
+        self.assertEqual(result.stdout, "status=0\n")
+        self.assertEqual(result.stderr, not_up("node-exporter", "restarting", 1, 3)
+                         + "[monitoring-install] Listeners on port 9100, which node-exporter needs:\n"
+                         + listener(9100, "node_exporter")
+                         + "[monitoring-install] The last 20 log lines of node-exporter:\n" + BIND_ERROR
+                         + "[monitoring-install][WARN] %s\n" % text)
+        self.assertEqual(self.box.calls("logger"),
+                         ["logger -t aws-parallelcluster-monitoring -p user.warning -- " + text])
+        # No component failed: post-install.sh keeps no failure.
+        self.assertEqual(q.read(self.component_file), "exporters\n")
+
+    def test_the_gpu_exporter(self):
+        self.state("listeners", "")
+        result = self.up({"node-exporter": ["running/0"], "nvidia-dcgm": ["running/0", "exited/0"]}, COMPUTE_GPU_YML)
+        text = self.WARN % "nvidia-dcgm (status exited, 0 restarts in 3 s; nothing listens on port 9400)"
+        self.assertEqual(result.stdout, "status=0\n")
+        self.assertIn("[monitoring-install][WARN] %s\n" % text, result.stderr)
+        self.assertEqual(self.box.calls("logger"),
+                         ["logger -t aws-parallelcluster-monitoring -p user.warning -- " + text])
+
+    def test_offline_checks_the_containers_too(self):
+        result = self.up({"node-exporter": ["restarting/1", "restarting/2"]}, MONITORING_OFFLINE="1")
+        self.assertEqual(result.stdout, "status=0\n")
+        self.assertEqual(self.box.calls("docker")[:2], [
+            "docker compose -f %s -p monitoring-compute up -d --pull never" % COMPUTE_YML, COMPUTE_PS])
+        self.assertEqual(len(self.box.calls("logger")), 1)
+
+    def test_a_failing_logger_changes_nothing(self):
+        self.box.stub("logger", FAILING)
+        result = self.up({"node-exporter": ["restarting/1", "restarting/2"]})
+        self.assertEqual(result.stdout, "status=0\n")
+        self.assertIn("[monitoring-install][WARN] These containers of the monitoring stack don't stay up: ",
+                      result.stderr)
+
+    def test_no_check_after_an_up_that_failed(self):
+        # The stub fails every compose call: the images can't be listed
+        # either, which is one line, and Compose is then run.
+        self.state("compose-status", "1\n")
+        result = self.up({"node-exporter": ["restarting/1", "restarting/2"]})
+        self.assertEqual(result.stdout.split("\n")[-2], "status=1")
+        self.assertNotIn(COMPUTE_PS, self.box.calls("docker"))
+        self.assertEqual(self.box.calls("sleep"), [])
+        self.assertEqual(self.box.calls("logger"), [])
 
 
 # A download: writes $STUB/download to the -o file. Records the URL.

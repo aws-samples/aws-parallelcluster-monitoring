@@ -252,6 +252,23 @@
 #                        status 0 with one line, no Done., nothing
 #                        installed and none of those calls. Then the tag
 #                        login: the stack is installed.
+#   stay-up              pc-head, pcs-login, pc-compute. Pre-baked runtime.
+#                        A container that Compose started and that doesn't
+#                        stay up (state/crash-loop: node-exporter, as when
+#                        another exporter holds port 9100, which
+#                        state/listeners shows). On the head and login
+#                        roles the install fails, also with
+#                        --compute-failure=continue, and names the
+#                        container, its status and restarts, its port and
+#                        the process that holds it, after the listener's
+#                        line and the container's last log lines. On
+#                        pc-compute the install succeeds, with those lines,
+#                        one WARN line and the same text in a logger call,
+#                        and no failure record. A run without the switch
+#                        then succeeds without a warning. Every other
+#                        scenario runs the same check, on containers that
+#                        stay up: two reads of each, 10 s apart on a head
+#                        or login node and 3 s on a compute node.
 #
 # --offline and the AMI bake marker. bake, offline-boot and baked-default
 # run the AMI build component
@@ -500,6 +517,10 @@ case "${SCENARIO}" in
         fake_runtime=1 ;;
     role-tag)
         [[ "${ROLE}" == pcs-login ]] || setup_error "role-tag needs pcs-login"
+        fake_runtime=1 ;;
+    stay-up)
+        [[ "${ROLE}" == pc-head || "${ROLE}" == pcs-login || "${ROLE}" == pc-compute ]] \
+            || setup_error "stay-up needs pc-head, pcs-login or pc-compute"
         fake_runtime=1 ;;
     bake|offline-boot|baked-default)
         [[ "${ROLE}" == pc-compute || "${ROLE}" == pc-gpu ]] || setup_error "${SCENARIO} needs pc-compute or pc-gpu"
@@ -1136,7 +1157,10 @@ scenario_fail_dcgm() {
     : > "${S}/docker-calls"
     post_install dcgm-fixed localtest --compute-failure=continue
     record_cleared dcgm-fixed "${rc}" /w/dcgm-fixed.out /w/dcgm-fixed.err
-    check_not "[cf] dcgm-fixed: no inspect call after a compose up that succeeded" grep -q '^docker inspect ' "${S}/docker-calls"
+    check_not "[cf] dcgm-fixed: no 'inspect -f {{.State.Running}}' call after a compose up that succeeded" \
+        grep -q -F 'docker inspect -f {{.State.Running}} ' "${S}/docker-calls"
+    check_eq "[cf] dcgm-fixed: reads of the two containers' status and restart count" \
+        "$(grep -c -E '^docker inspect -f \{\{\.State\.Status\}\}/\{\{\.RestartCount\}\} (node-exporter|nvidia-dcgm)$' "${S}/docker-calls" || true)" 4
 }
 
 scenario_fail_early() {
@@ -1989,9 +2013,10 @@ scenario_download_retry() {
         if [[ "${ROLE}" == pc-head ]]; then
             retried "flaky${n}" "${exporter}" "${LOG}" "${n}"
         else
-            # A compute node waits for nothing else.
+            # A compute node waits for nothing else but its container,
+            # 3 s between the two reads of its state.
             check_eq "[download] flaky${n}: sleeps" "$(tr '\n' ' ' < "${S}/sleep-calls")" \
-                "$([[ "${n}" == 1 ]] && echo 'sleep 5 ' || echo 'sleep 5 sleep 15 sleep 30 ')"
+                "$([[ "${n}" == 1 ]] && echo 'sleep 5 sleep 3 ' || echo 'sleep 5 sleep 15 sleep 30 sleep 3 ')"
         fi
     done
     role_checks
@@ -2096,9 +2121,10 @@ scenario_pull_retry() {
         check "[pull] flaky${n}: every pull comes before the first 'compose … up'" \
             test -n "${last_pull}" -a -n "${first_up}" -a "${last_pull:-0}" -lt "${first_up:-0}"
         if [[ "${monitoring_node}" != 1 ]]; then
-            # A compute node waits for nothing else.
+            # A compute node waits for nothing else but its container,
+            # 3 s between the two reads of its state.
             check_eq "[pull] flaky${n}: sleeps" "$(tr '\n' ' ' < "${S}/sleep-calls")" \
-                "$([[ "${n}" == 1 ]] && echo 'sleep 15 ' || echo 'sleep 15 sleep 45 ')"
+                "$([[ "${n}" == 1 ]] && echo 'sleep 15 sleep 3 ' || echo 'sleep 15 sleep 45 sleep 3 ')"
         fi
     done
     role_checks
@@ -2413,6 +2439,99 @@ scenario_role_tag() {
     role_checks
     save_config role-tag-login
 }
+# ---------------------------------------------------------------------------
+# A container that doesn't stay up
+# ---------------------------------------------------------------------------
+# What the stubs give: the line of ss for the process that holds port 9100,
+# and the last log line of the container.
+LISTENER_9100='LISTEN 0      4096               *:9100            *:*    users:(("node_exporter",pid=4242,fd=3))'
+CRASH_LOG='time=2026-01-01T00:00:00.000Z level=ERROR source=node_exporter.go:254 msg="listen tcp :9100: bind: address already in use" (stub: crash-loop)'
+# not_up <seconds>: how the installer names the container.
+not_up() { echo "node-exporter (status restarting, 1 restart in $1 s; port 9100 is held by node_exporter[4242])"; }
+# has_line_after <whole line> <file> <line number>: the file has the line
+# after that line number. The install log also holds the shell trace, so
+# what a command printed doesn't directly follow the line before it.
+has_line_after() { [[ -n "$3" ]] && tail -n "+$(($3 + 1))" "$2" | grep -q -x -F -- "$1"; }
+# not_up_lines <label> <seconds> <file>: what containers_stay_up prints for
+# the container, in that order.
+not_up_lines() {
+    local l="$1" first second third
+    first="$(first_line "[monitoring-install] The container node-exporter does not stay up: status restarting, 1 restart in $2 s" "$3")"
+    second="$(first_line "[monitoring-install] Listeners on port 9100, which node-exporter needs:" "$3")"
+    third="$(first_line "[monitoring-install] The last 20 log lines of node-exporter:" "$3")"
+    check "[stay-up] ${l}: log has 'The container node-exporter does not stay up: status restarting, 1 restart in $2 s'" test -n "${first}"
+    check "[stay-up] ${l}: then 'Listeners on port 9100, which node-exporter needs:'" \
+        test -n "${second}" -a "${second:-0}" -gt "${first:-0}"
+    check "[stay-up] ${l}: then the line of ss for the process that holds the port" has_line_after "${LISTENER_9100}" "$3" "${second}"
+    check "[stay-up] ${l}: then 'The last 20 log lines of node-exporter:'" \
+        test -n "${third}" -a "${third:-0}" -gt "${second:-0}"
+    check "[stay-up] ${l}: then the container's last log line" has_line_after "${CRASH_LOG}" "$3" "${third}"
+    check "[stay-up] ${l}: docker-calls has 'logs --tail 20 node-exporter'" has_line 'docker logs --tail 20 node-exporter' "${S}/docker-calls"
+    check "[stay-up] ${l}: ss-calls has 'ss -Hltnp ( sport = :9100 )'" has_line 'ss -Hltnp ( sport = :9100 )' "${S}/ss-calls"
+    check "[stay-up] ${l}: sleep-calls has 'sleep $2' (the time between the two reads)" has_line "sleep $2" "${S}/sleep-calls"
+}
+scenario_stay_up() {
+    local msg
+    # Another exporter holds port 9100, as on an image that ships its own:
+    # Docker starts the stack's node-exporter again and again.
+    echo node-exporter > "${S}/crash-loop"
+    echo "${LISTENER_9100}" > "${S}/listeners"
+    : > "${S}/logger-calls"
+    : > "${S}/sleep-calls"
+    post_install loop localtest
+    if [[ "${monitoring_node}" == 1 ]]; then
+        msg="[monitoring-install][ERROR] These containers of the monitoring stack don't stay up: $(not_up 10). See the listeners on their ports and their last log lines above. When another process holds a container's port, stop it or take it out of the image, and run the installer again"
+        expect_fatal loop 1
+        not_up_lines loop 10 /w/loop-install.log
+        check "[stay-up] loop: install log has '${msg}'" has_line "${msg}" /w/loop-install.log
+        check_not "[stay-up] loop: install log has no '[monitoring-install] Done.'" has_line '[monitoring-install] Done.' /w/loop-install.log
+        check "[stay-up] loop: Compose had started the stack" \
+            has_line "docker compose -f ${TREE}/compose/head.yml -p monitoring-head up -d" "${S}/docker-calls"
+        # A head or login node is never kept.
+        post_install loop-continue localtest --compute-failure=continue
+        expect_fatal loop-continue 1 "${node_type}"
+        check "[stay-up] loop-continue: install log has the ERROR line" has_line "${msg}" /w/loop-continue-install.log
+    else
+        msg="These containers of the monitoring stack don't stay up: $(not_up 3). The install goes on. Until they run, this node's metrics are missing, or come from the process that holds the port"
+        check_rc "[stay-up] loop: post-install" "${rc}" /w/loop.out /w/loop.err
+        check "[stay-up] loop: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+        not_up_lines loop 3 "${LOG}"
+        check "[stay-up] loop: install log has '[monitoring-install][WARN] ${msg}'" has_line "[monitoring-install][WARN] ${msg}" "${LOG}"
+        check_eq "[stay-up] loop: WARN lines in the install log" "$(grep -c -E '^\[monitoring-install\]\[WARN\] ' "${LOG}" || true)" 1
+        check "[stay-up] loop: logger-calls has the same text" \
+            has_line "logger -t aws-parallelcluster-monitoring -p user.warning -- ${msg}" "${S}/logger-calls"
+        check_eq "[stay-up] loop: logger calls" "$(wc -l < "${S}/logger-calls")" 1
+        check "[stay-up] loop: no ${FAILURE_PROM} (the install didn't fail)" test ! -e "${FAILURE_PROM}"
+        check_not "[stay-up] loop: stderr has no 'monitoring install FAILED'" has_text 'monitoring install FAILED' /w/loop.err
+        role_checks
+    fi
+
+    # The port is free: the container stays up.
+    rm -f "${S}/crash-loop" "${S}/listeners"
+    : > "${S}/logger-calls"
+    : > "${S}/sleep-calls"
+    : > "${S}/docker-calls"
+    post_install fixed localtest
+    check_rc "[stay-up] fixed: post-install" "${rc}" /w/fixed.out /w/fixed.err
+    check "[stay-up] fixed: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check_not "[stay-up] fixed: install log has no 'does not stay up' line" has_text 'does not stay up' "${LOG}"
+    check_not "[stay-up] fixed: install log has no \"don't stay up\" line" has_text "don't stay up" "${LOG}"
+    check "[stay-up] fixed: no logger call" test ! -s "${S}/logger-calls"
+    check_not "[stay-up] fixed: docker-calls has no 'logs' call" grep -q -E '^docker logs ' "${S}/docker-calls"
+    if [[ "${monitoring_node}" == 1 ]]; then
+        check "[stay-up] fixed: sleep-calls has 'sleep 10'" has_line 'sleep 10' "${S}/sleep-calls"
+        check_eq "[stay-up] fixed: reads of each container's status and restart count" \
+            "$(grep -E '^docker inspect -f \{\{\.State\.Status\}\}/\{\{\.RestartCount\}\} ' "${S}/docker-calls" \
+                | grep -v -E ' prometheus$' | sort | uniq -c | awk '{ printf "%s x%s ", $NF, $1 }')" \
+            "cloudwatch-exporter x2 grafana x2 nginx x2 node-exporter x2 pushgateway x2 "
+        role_checks
+        save_config stay-up-fixed
+    else
+        check_eq "[stay-up] fixed: sleeps" "$(tr '\n' ' ' < "${S}/sleep-calls")" "sleep 3 "
+        check_eq "[stay-up] fixed: reads of the container's status and restart count" \
+            "$(grep -c -x -F 'docker inspect -f {{.State.Status}}/{{.RestartCount}} node-exporter' "${S}/docker-calls" || true)" 2
+    fi
+}
 # A node whose AMI has the container runtime: a first boot and a re-run,
 # both through the fast path, with no package-manager call.
 # What the installer installs in /usr/local/bin on a head or login node,
@@ -2500,6 +2619,7 @@ case "${SCENARIO}" in
     apt-lock)               scenario_apt_lock ;;
     pcs-address)            scenario_pcs_address ;;
     role-tag)               scenario_role_tag ;;
+    stay-up)                scenario_stay_up ;;
     bake)                   scenario_bake ;;
     offline-boot)           scenario_offline_boot ;;
     baked-default)          scenario_baked_default ;;
