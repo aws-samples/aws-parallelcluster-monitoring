@@ -691,8 +691,19 @@ class NextReleaseNotesTest(unittest.TestCase):
         # compose/head.yml, with the images that it pins.
         self.while_newest()
         head = read(os.path.join(q.REPO, "compose", "head.yml"))
-        containers = dict(re.findall(r"^    container_name: (\S+)\n(?:      .*\n|    (?!image:).*\n)*?    image: (\S+)$",
-                                     head, re.M))
+        # Each service's container name with the image of the same service,
+        # read line by line. One pattern for both, with the lines between
+        # them skipped, could match a line in more than one way.
+        containers, name = {}, None
+        for line in head.split("\n"):
+            m = re.match(r"    (container_name|image): (\S+)$", line)
+            if not line.startswith("    "):
+                name = None
+            elif m and m.group(1) == "container_name":
+                name = m.group(2)
+            elif m and name:
+                containers[name] = m.group(2)
+                name = None
         self.assertEqual(sorted(containers), ["cloudwatch-exporter", "grafana", "nginx", "node-exporter",
                                               "prometheus", "pushgateway"])
         for name, image in containers.items():
