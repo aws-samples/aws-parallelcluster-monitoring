@@ -23,7 +23,8 @@
     the installer writes.
   - The commands that check and change the memory limit, the proxy, the
     metadata rule, the GPU exporter and the versions are the same blocks
-    wherever the docs print them.
+    wherever the docs print them, and the release notes that print the
+    verify commands name their own release in the upgrade command.
 """
 import os
 import re
@@ -464,6 +465,40 @@ class CommandBlocksTest(unittest.TestCase):
         self.assertIn("systemctl enable --now aws-parallelcluster-monitoring-imds.service", read(INSTALL_SH))
         self.assertTrue(os.path.isfile(os.path.join(q.REPO, "systemd", "aws-parallelcluster-monitoring-imds.service")))
         self.assertIn("container_name: nvidia-dcgm", read(os.path.join(q.REPO, "compose", "compute.gpu.yml")))
+
+    def release_with_the_verify_commands(self):
+        """(version, text) of the CHANGELOG section that prints them."""
+        lines = read(CHANGELOG).split("\n")
+        starts = [i for i, line in enumerate(lines) if line.startswith("## ")] + [len(lines)]
+        found = []
+        for start, end in zip(starts, starts[1:]):
+            text = "\n".join(lines[start:end])
+            if VERIFY_INSTALLER in fenced_blocks(text):
+                found.append((re.match(r"## (\S+)", lines[start]).group(1), text))
+        self.assertEqual(len(found), 1)
+        return found[0]
+
+    def test_the_release_notes_upgrade_to_their_own_release(self):
+        version, text = self.release_with_the_verify_commands()
+        blocks = fenced_blocks(text)
+        # The upgrade command names the release in the URL and in the
+        # argument, and comes before the verify commands.
+        self.assertEqual(blocks[:2], [UPGRADE % {"version": version}, VERIFY_INSTALLER])
+        # Every other command of the section is a block of the README.
+        readme = fenced_blocks(read(README))
+        for block in blocks[2:]:
+            with self.subTest(block=block.split("\n")[0]):
+                self.assertIn(block, readme)
+
+    def test_the_third_verify_command_counts_two_discoveries(self):
+        _, text = self.release_with_the_verify_commands()
+        prose = " ".join(text.split())
+        self.assertIn("`2 refresh_interval: 1m`, or `4` with Amazon RES discovery on", prose)
+        for name in ("prometheus.yml", "prometheus-pcs.yml", "prometheus-res.yml"):
+            with self.subTest(config=name):
+                config = q.without_comments(read(os.path.join(q.PROMETHEUS, name)))
+                self.assertEqual(config.count("refresh_interval: 60s"), 2)
+                self.assertEqual(config.count("refresh_interval:"), 2)
 
 
 if __name__ == "__main__":
