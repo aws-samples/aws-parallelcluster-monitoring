@@ -526,6 +526,15 @@ stack_checks() {
     check_not "[${node_type}] docker-calls has no 'docker kill', 'stop' or 'rm'" grep -q -E '^docker (kill|stop|rm)( |$)' "${calls}"
     check "[${node_type}] no container was signaled with 'docker kill' (Docker would not start it again at boot)" \
         test ! -s "${S}/docker-kill"
+    # nginx's TLS key and certificate are root's.
+    check_eq "[${node_type}] nginx/ssl: owner, group and mode" \
+        "$(stat -c '%u:%g %a' "${TREE}/nginx/ssl" 2>/dev/null)" "0:0 755"
+    check_eq "[${node_type}] nginx/ssl/nginx.key: owner, group and mode" \
+        "$(stat -c '%u:%g %a' "${TREE}/nginx/ssl/nginx.key" 2>/dev/null)" "0:0 600"
+    check_eq "[${node_type}] nginx/ssl/nginx.crt: owner, group and mode" \
+        "$(stat -c '%u:%g %a' "${TREE}/nginx/ssl/nginx.crt" 2>/dev/null)" "0:0 644"
+    check "[${node_type}] nginx/openssl.cnf is the tree's template (the installer doesn't append to it)" \
+        bash -c "tar -xzf /w/tree.tar.gz -O tree/nginx/openssl.cnf | cmp -s - '${TREE}/nginx/openssl.cnf'"
     check_eq "[${node_type}] /etc/tmpfiles.d/aws-parallelcluster-monitoring.conf mode" \
         "$(stat -c %a /etc/tmpfiles.d/aws-parallelcluster-monitoring.conf 2>/dev/null)" 644
     check_eq "[${node_type}] ${GRAFANA_SOCKET_DIR}: owner, group and mode" \
@@ -1757,6 +1766,7 @@ scenario_slurm_metrics() {
 # both through the fast path, with no package-manager call.
 scenario_prebaked() {
     local phase compose_file="${TREE}/compose/${compute_compose}" old_image=example.invalid/old-exporter:v0.0.1
+    local tls_key="${TREE}/nginx/ssl/nginx.key" tls_crt="${TREE}/nginx/ssl/nginx.crt" tls_before=""
     [[ "${monitoring_node}" == 1 ]] && compose_file="${TREE}/compose/head.yml"
     for phase in boot rerun; do
         : > "${S}/pkg-calls"
@@ -1774,6 +1784,19 @@ scenario_prebaked() {
         check_eq "[${phase}] owner of the monitoring tree" "$(stat -c %U "${TREE}" 2>/dev/null)" "${user}"
         role_checks
         [[ "${monitoring_node}" == 1 ]] && save_config "prebaked-${phase}"
+        # nginx's TLS key and certificate: made at the first boot, and kept
+        # by the re-run, which is an upgrade on a node whose names are the
+        # same.
+        if [[ "${monitoring_node}" == 1 && "${phase}" == boot ]]; then
+            check "[boot] log has 'Created a new TLS key and certificate for nginx (SANs: …)'" \
+                has_text '[monitoring-install] Created a new TLS key and certificate for nginx (SANs: localhost, ' "${LOG}"
+            tls_before="$(cat "${tls_key}" "${tls_crt}" | sha256sum)"
+        elif [[ "${monitoring_node}" == 1 ]]; then
+            check "[rerun] log has 'Kept nginx's TLS key and certificate: the node's names and addresses are unchanged'" \
+                has_line "[monitoring-install] Kept nginx's TLS key and certificate: the node's names and addresses are unchanged" "${LOG}"
+            check_eq "[rerun] nginx's TLS key and certificate are those of the first boot (SHA-256 of both)" \
+                "$(cat "${tls_key}" "${tls_crt}" | sha256sum)" "${tls_before}"
+        fi
         # A re-run without --role finds the role that the first run saved.
         [[ "${ROLE}" == pcsla-compute ]] && LA_ROLE_SOURCE="saved identity"
     done

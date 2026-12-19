@@ -111,6 +111,11 @@ case "${PLATFORM_NODE_TYPE}" in
         # Extract context from chef dna.json and CloudFormation.
 
         chown "${PLATFORM_USER}:${PLATFORM_USER}" -R "${MONITORING_HOME}"
+        # But not nginx's TLS key and certificate, which are root's and
+        # stay across runs (install_nginx_tls): give them back at once.
+        if [[ -d "${MONITORING_HOME}/nginx/ssl" ]]; then
+            chown -R root:root "${MONITORING_HOME}/nginx/ssl"
+        fi
         chmod +x "${MONITORING_HOME}/custom-metrics/"*
 
         cp -Rp "${MONITORING_HOME}/custom-metrics/"* /usr/local/bin/
@@ -229,45 +234,12 @@ case "${PLATFORM_NODE_TYPE}" in
             configure_logs_dashboard "${logs_dash}" /etc/chef/dna.json
         fi
 
-        # Self-signed TLS cert for nginx.
-        # Includes multiple SANs so the cert is valid for:
-        #   - localhost (SSM port-forward)
-        #   - private IP (direct VPC access)
-        #   - private hostname (Slurm node name)
-        # Validity: 10 years. Users who want a trusted cert should put an
-        # ALB with ACM in front — see docs/public-access.md.
-        nginx_dir="${MONITORING_HOME}/nginx"
-        nginx_ssl_dir="${nginx_dir}/ssl"
-        mkdir -p "${nginx_ssl_dir}"
-
-        private_ip=$(hostname -I 2>/dev/null | awk '{print $1}') || private_ip=""
-        private_hostname=$(hostname -f 2>/dev/null) || private_hostname=""
-
-        {
-            echo ""
-            echo "DNS.1=localhost"
-            [[ -n "${private_hostname}" ]] && echo "DNS.2=${private_hostname}"
-            echo "IP.1=127.0.0.1"
-            [[ -n "${private_ip}" ]] && echo "IP.2=${private_ip}"
-        } >> "${nginx_dir}/openssl.cnf"
-
-        log "TLS cert SANs: localhost, ${private_hostname:-n/a}, 127.0.0.1, ${private_ip:-n/a}"
-        # The key is created with mode 0600 on every OpenSSL. OpenSSL 1.0.2
-        # (Amazon Linux 2) creates it with the process umask, so 0644 under
-        # the usual 022, and writing over an existing key keeps that file's
-        # mode. So the old key is removed, and the new one is created under
-        # umask 077, in a subshell that leaves this script's umask alone.
-        # The certificate keeps its mode, 0644.
-        rm -f "${nginx_ssl_dir}/nginx.key"
-        (
-            umask 077
-            openssl req -new -x509 -nodes -newkey rsa:4096 -days 3650 \
-                -keyout "${nginx_ssl_dir}/nginx.key" \
-                -out "${nginx_ssl_dir}/nginx.crt" \
-                -config "${nginx_dir}/openssl.cnf" >/dev/null 2>&1
-        )
-        chmod 0644 "${nginx_ssl_dir}/nginx.crt"
-        chown -R "${PLATFORM_USER}:${PLATFORM_USER}" "${nginx_ssl_dir}"
+        # Self-signed TLS key and certificate for nginx, for localhost (SSM
+        # port forwarding), the node's host name and its private address.
+        # The pair of an earlier run is kept while the node's names and
+        # addresses are the same, and both files belong to root
+        # (install_nginx_tls in common.sh).
+        install_nginx_tls "${MONITORING_HOME}/nginx"
 
         # -------------------------------------------------------------
         # Grafana admin password: generate random, write to SSM SecureString,

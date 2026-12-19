@@ -435,6 +435,105 @@ release_prometheus_port_from_cockpit() {
 }
 
 # ---------------------------------------------------------------------------
+# nginx's self-signed TLS key and certificate, <nginx dir>/ssl/nginx.key and
+# nginx.crt:
+#   install_nginx_tls <nginx dir>
+# The certificate names what the node is reached by: localhost and
+# 127.0.0.1 (SSM port forwarding), the node's host name and its first
+# address. It is valid for 10 years. For a trusted certificate, put a load
+# balancer with ACM in front (docs/public-access.md).
+#
+# The key and certificate of an earlier run are kept when they are still
+# good: both files exist, only the key's owner could read the key, the key
+# belongs to the certificate, the certificate names exactly these names and
+# addresses, and it is valid for 30 more days. Up to v3.4.4 every installer
+# run made a new pair, so a browser that had accepted the certificate met
+# an unknown one after each run. Otherwise a new pair is made: the old key
+# is removed, and the new one is created under umask 077, in a subshell
+# that leaves the installer's umask alone, so that its mode is 0600 on
+# every OpenSSL (OpenSSL 1.0.2, on Amazon Linux 2, creates it with the
+# process umask, and writing over an existing key keeps that file's mode).
+#
+# Both files and their directory belong to root: the key with mode 0600,
+# the certificate 0644. nginx reads them as root when it starts and when it
+# reloads. Up to v3.4.4 they belonged to the cluster's default user.
+#
+# The names go into a private copy of <nginx dir>/openssl.cnf. Up to v3.4.4
+# the installer appended them to that file, which grew at every in-place
+# re-run.
+# ---------------------------------------------------------------------------
+install_nginx_tls() {
+    local nginx_dir="$1" ssl_dir="$1/ssl" key="$1/ssl/nginx.key" crt="$1/ssl/nginx.crt"
+    local host_name private_ip wanted conf
+    host_name="$(hostname -f 2>/dev/null)" || host_name=""
+    private_ip="$(hostname -I 2>/dev/null | awk '{print $1}')" || private_ip=""
+    # As `openssl x509 -text` prints them, sorted.
+    wanted="$(printf '%s\n' "DNS:localhost" ${host_name:+"DNS:${host_name}"} \
+        "IP Address:127.0.0.1" ${private_ip:+"IP Address:${private_ip}"} | LC_ALL=C sort -u)"
+    mkdir -p "${ssl_dir}"
+    if nginx_tls_is_current "${key}" "${crt}" "${wanted}"; then
+        log "Kept nginx's TLS key and certificate: the node's names and addresses are unchanged"
+    else
+        conf="$(mktemp)"
+        {
+            cat "${nginx_dir}/openssl.cnf"
+            echo ""
+            echo "DNS.1=localhost"
+            if [[ -n "${host_name}" ]]; then echo "DNS.2=${host_name}"; fi
+            echo "IP.1=127.0.0.1"
+            if [[ -n "${private_ip}" ]]; then echo "IP.2=${private_ip}"; fi
+        } > "${conf}"
+        rm -f "${key}" "${crt}"
+        if ! (
+            umask 077
+            openssl req -new -x509 -nodes -newkey rsa:4096 -days 3650 \
+                -keyout "${key}" -out "${crt}" -config "${conf}" >/dev/null 2>&1
+        ); then
+            rm -f "${conf}"
+            die "Could not create nginx's TLS key and certificate (openssl req failed)"
+        fi
+        rm -f "${conf}"
+        log "Created a new TLS key and certificate for nginx (SANs: localhost, ${host_name:-n/a}, 127.0.0.1, ${private_ip:-n/a})"
+    fi
+    chown root:root "${ssl_dir}" "${key}" "${crt}"
+    chmod 0755 "${ssl_dir}"
+    chmod 0600 "${key}"
+    chmod 0644 "${crt}"
+}
+
+# ---------------------------------------------------------------------------
+# Whether nginx's key and certificate of an earlier run can stay:
+#   nginx_tls_is_current <key> <certificate> <wanted names>
+# <wanted names> is the sorted list that install_nginx_tls builds, one
+# "DNS:<name>" or "IP Address:<address>" per line. Returns 0 when both files
+# exist, the key's mode gives group and others nothing (a key that others
+# could read is replaced, not only protected), the key's modulus is the
+# certificate's, the certificate's subject alternative names are exactly the
+# wanted ones, and the certificate doesn't expire within 30 days. The names
+# are read from `openssl x509 -text`, which OpenSSL 1.0.2 has too. Tracing
+# is off meanwhile: the values are long, and one command reads the key.
+# ---------------------------------------------------------------------------
+nginx_tls_is_current() {
+    local key="$1" crt="$2" wanted="$3" key_modulus crt_modulus names rc=1
+    { xtrace_suspend; } 2>/dev/null
+    if [[ -s "${key}" && -s "${crt}" && "$(stat -c %a "${key}" 2>/dev/null)" =~ ^[0-7]00$ ]]; then
+        key_modulus="$(openssl rsa -noout -modulus -in "${key}" 2>/dev/null)" || key_modulus=""
+        crt_modulus="$(openssl x509 -noout -modulus -in "${crt}" 2>/dev/null)" || crt_modulus=""
+        names="$(openssl x509 -noout -text -in "${crt}" 2>/dev/null \
+            | awk 'next_line { gsub(/^ +| +$/, ""); n = split($0, a, / *, */); for (i = 1; i <= n; i++) print a[i] }
+                   { next_line = /X509v3 Subject Alternative Name/ }' | LC_ALL=C sort -u)" || names=""
+        if [[ -n "${key_modulus}" && "${key_modulus}" == "${crt_modulus}" \
+              && -n "${names}" && "${names}" == "${wanted}" ]] \
+           && openssl x509 -noout -checkend 2592000 -in "${crt}" >/dev/null 2>&1; then
+            rc=0
+        fi
+    fi
+    unset key_modulus crt_modulus
+    { xtrace_restore; } 2>/dev/null
+    return "${rc}"
+}
+
+# ---------------------------------------------------------------------------
 # docker compose up succeeds even when nginx then fails to bind and
 # restarts in a loop, so check that it serves the landing page.
 # ---------------------------------------------------------------------------

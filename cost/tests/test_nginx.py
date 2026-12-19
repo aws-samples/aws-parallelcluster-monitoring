@@ -7,7 +7,8 @@ of a service in compose/head.yml. These tests run its scan and its table of
 listen addresses on strings and dicts, without Docker. They also run the
 installer's reload_nginx with bash and a stub docker, and check the
 directory of Grafana's socket, which the check can't see, how the installer
-creates it, the mode of nginx's TLS key, the image pins of compose/*.yml
+creates it, nginx's TLS key and certificate (the key's mode and owner, and
+that the pair of an earlier run is kept), the image pins of compose/*.yml
 (an exact version and a digest for every image), and the settings that keep
 Grafana from contacting grafana.com on its own.
 """
@@ -464,14 +465,6 @@ V343_TLS_KEY = """openssl req -new -x509 -nodes -newkey rsa:4096 -days 3650 \\
 """
 
 
-def tls_key_block():
-    """The lines of install.sh that create nginx's key and certificate."""
-    lines = q.read(INSTALL_SH).split("\n")
-    start = lines.index('        rm -f "${nginx_ssl_dir}/nginx.key"')
-    end = lines.index('        chmod 0644 "${nginx_ssl_dir}/nginx.crt"')
-    return "\n".join(lines[start:end + 1]) + "\n"
-
-
 def images(text):
     """The image of every service of a compose file. For a reference
     written ${VARIABLE:-default}, the default."""
@@ -581,84 +574,347 @@ class SocketDirectoryInstallTest(unittest.TestCase):
         self.assertEqual(PASSWD.split()[-1], uid)
 
 
-class TlsKeyTest(unittest.TestCase):
-    """nginx's TLS key is created with mode 0600 on every OpenSSL. OpenSSL
-    1.0.2, on Amazon Linux 2, creates it with the process umask, 0644 under
-    the usual 022, and writes over an existing key in place. The lines of
-    install.sh run here with a stub openssl that writes its files that way."""
+# hostname -f prints $STUB/host-name and hostname -I $STUB/addresses; each
+# fails without its file, as on a node without a name or an address.
+STUB_HOSTNAME = r"""#!/bin/sh
+case "$1" in
+    -f) [ -e "$STUB/host-name" ] || exit 1; cat "$STUB/host-name" ;;
+    -I) [ -e "$STUB/addresses" ] || exit 1; cat "$STUB/addresses" ;;
+    *) exit 1 ;;
+esac
+"""
+# Logs its arguments to $STUB/chown.log and changes nothing: the tests don't
+# run as root.
+STUB_CHOWN = '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$STUB/chown.log"\n'
+# The real openssl, with a 2048-bit key in place of the installer's 4096-bit
+# one, so that a new pair takes a fraction of a second.
+OPENSSL_2048 = r"""#!/bin/bash
+args=()
+for arg in "$@"; do
+    if [[ "${arg}" == rsa:4096 ]]; then arg=rsa:2048; fi
+    args+=("${arg}")
+done
+exec "${REAL_OPENSSL}" "${args[@]}"
+"""
+TLS_KEPT = "[monitoring-install] Kept nginx's TLS key and certificate: the node's names and addresses are unchanged\n"
+TLS_CREATED = "[monitoring-install] Created a new TLS key and certificate for nginx (SANs: localhost, %s, 127.0.0.1, %s)\n"
+OPENSSL_CNF = os.path.join(q.REPO, "nginx", "openssl.cnf")
+
+
+class TlsCase(unittest.TestCase):
+    """install_nginx_tls of installer/common.sh, on a temp nginx directory
+    with the repository's openssl.cnf, with stubs of hostname and chown."""
 
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir)
         self.bin = os.path.join(self.dir, "bin")
-        self.ssl = os.path.join(self.dir, "nginx", "ssl")
-        os.makedirs(self.bin)
-        os.makedirs(self.ssl)
-        with open(os.path.join(self.bin, "openssl"), "w") as f:
-            f.write(STUB_OPENSSL)
-        os.chmod(os.path.join(self.bin, "openssl"), 0o755)
+        self.nginx = os.path.join(self.dir, "nginx")
+        self.ssl = os.path.join(self.nginx, "ssl")
+        self.key = os.path.join(self.ssl, "nginx.key")
+        self.crt = os.path.join(self.ssl, "nginx.crt")
+        self.tmp = os.path.join(self.dir, "tmp")
+        for d in (self.bin, self.nginx, self.tmp):
+            os.makedirs(d)
+        shutil.copy(OPENSSL_CNF, os.path.join(self.nginx, "openssl.cnf"))
+        self.stub("hostname", STUB_HOSTNAME)
+        self.stub("chown", STUB_CHOWN)
+        self.put("host-name", "node1.example.internal\n")
+        self.put("addresses", "10.0.0.11 10.0.0.12 \n")
 
-    def create(self, block):
-        """Run block as install.sh does, under umask 022. Returns the result
-        and the modes of the key and the certificate."""
-        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"])
-        result = subprocess.run(
-            ["bash", "-c", 'set -euo pipefail\numask 022\nnginx_dir="$1/nginx"\nnginx_ssl_dir="$1/nginx/ssl"\n'
-             + block + 'umask\n', "_", self.dir],
+    def stub(self, name, text):
+        path = os.path.join(self.bin, name)
+        with open(path, "w") as f:
+            f.write(text)
+        os.chmod(path, 0o755)
+
+    def put(self, name, text):
+        with open(os.path.join(self.dir, name), "w") as f:
+            f.write(text)
+
+    def install(self, options=(), **extra):
+        """Run the function under umask 022, then print the umask."""
+        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], STUB=self.dir, TMPDIR=self.tmp,
+                   **extra)
+        return subprocess.run(
+            ["bash"] + list(options) + ["-c", '. "$1/installer/common.sh"\numask 022\ninstall_nginx_tls "$2"\numask\n',
+                                        "_", q.REPO, self.nginx],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=env)
-        return result, tuple(stat.S_IMODE(os.stat(os.path.join(self.ssl, name)).st_mode)
-                             for name in ("nginx.key", "nginx.crt"))
+
+    def modes(self):
+        return tuple(stat.S_IMODE(os.stat(path).st_mode) for path in (self.key, self.crt))
+
+    def chowns(self):
+        path = os.path.join(self.dir, "chown.log")
+        return q.read(path).split("\n")[:-1] if os.path.exists(path) else []
+
+
+class TlsKeyTest(TlsCase):
+    """nginx's TLS key is created with mode 0600 on every OpenSSL. OpenSSL
+    1.0.2, on Amazon Linux 2, creates it with the process umask, 0644 under
+    the usual 022, and writes over an existing key in place. The function
+    runs here with a stub openssl that writes its files that way, and knows
+    no other command, so every run makes a new pair."""
+
+    def setUp(self):
+        super().setUp()
+        self.stub("openssl", STUB_OPENSSL)
 
     def leave_files(self, mode):
         """A key and a certificate of an earlier run. Returns the key's inode."""
-        for name in ("nginx.key", "nginx.crt"):
-            path = os.path.join(self.ssl, name)
+        os.makedirs(self.ssl)
+        for path in (self.key, self.crt):
             with open(path, "w") as f:
                 f.write("earlier\n")
             os.chmod(path, mode)
-        return os.stat(os.path.join(self.ssl, "nginx.key")).st_ino
+        return os.stat(self.key).st_ino
 
     def test_a_new_key(self):
-        result, modes = self.create(tls_key_block())
+        result = self.install()
         self.assertEqual((result.returncode, result.stderr), (0, ""))
-        self.assertEqual(modes, (0o600, 0o644))
+        self.assertEqual(self.modes(), (0o600, 0o644))
         # The installer's own umask is unchanged.
-        self.assertEqual(result.stdout, "0022\n")
+        self.assertEqual(result.stdout, TLS_CREATED % ("node1.example.internal", "10.0.0.11") + "0022\n")
 
     def test_a_world_readable_key_of_an_earlier_run_is_replaced(self):
         inode = self.leave_files(0o644)
-        key = os.path.join(self.ssl, "nginx.key")
         # The earlier key stays open during the run. Its inode is then still
         # in use, so the new key can't get the same number: ext4 gives a
         # freed inode number to the next file created.
-        with open(key) as earlier:
-            result, modes = self.create(tls_key_block())
+        with open(self.key) as earlier:
+            result = self.install()
             self.assertEqual((result.returncode, result.stderr), (0, ""))
-            self.assertEqual(modes, (0o600, 0o644))
+            self.assertEqual(self.modes(), (0o600, 0o644))
             self.assertEqual(os.fstat(earlier.fileno()).st_ino, inode)
-            self.assertNotEqual(os.stat(key).st_ino, inode)
+            self.assertNotEqual(os.stat(self.key).st_ino, inode)
             # The earlier file was removed, not written over.
             self.assertEqual(earlier.read(), "earlier\n")
-        self.assertEqual(q.read(key), "")
+        self.assertEqual(q.read(self.key), "")
 
     def test_v343_left_the_key_world_readable(self):
         # The negative control: the stub shows the defect with v3.4.3's lines.
-        result, modes = self.create(V343_TLS_KEY)
+        os.makedirs(self.ssl)
+        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], STUB=self.dir)
+        result = subprocess.run(
+            ["bash", "-c", 'set -euo pipefail\numask 022\nnginx_dir="$1"\nnginx_ssl_dir="$1/ssl"\n' + V343_TLS_KEY,
+             "_", self.nginx],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(modes, (0o644, 0o644))
+        self.assertEqual(self.modes(), (0o644, 0o644))
 
-    def test_the_lines_of_install_sh(self):
-        lines = [line.strip() for line in tls_key_block().split("\n")[:-1]]
-        self.assertEqual(lines[:3], ['rm -f "${nginx_ssl_dir}/nginx.key"', "(", "umask 077"])
-        self.assertTrue(lines[3].startswith("openssl req "), lines[3])
-        self.assertEqual(lines[-2:], [")", 'chmod 0644 "${nginx_ssl_dir}/nginx.crt"'])
-        self.assertIn('-keyout "${nginx_ssl_dir}/nginx.key" \\', lines)
-        # No other command creates a key, and the directory's owner is set
-        # after the key exists, as before.
+    def test_the_key_and_the_certificate_go_to_root(self):
+        # Up to v3.4.4 the installer gave both to the cluster's default user.
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.chowns(), ["root:root %s %s %s" % (self.ssl, self.key, self.crt)])
+        self.assertEqual(stat.S_IMODE(os.stat(self.ssl).st_mode), 0o755)
+
+    def test_a_failed_openssl_stops_the_install(self):
+        self.stub("openssl", "#!/bin/sh\nexit 1\n")
+        result = self.install()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "[monitoring-install][ERROR] Could not create nginx's TLS key and "
+                                        "certificate (openssl req failed)\n")
+        self.assertEqual(os.listdir(self.tmp), [])
+
+    def test_install_sh_calls_the_function_and_creates_no_key_itself(self):
         code = [line.strip() for line in q.read(INSTALL_SH).split("\n")]
-        self.assertEqual(len([line for line in code if line.startswith("openssl req ")]), 1)
-        end = code.index('chmod 0644 "${nginx_ssl_dir}/nginx.crt"')
-        self.assertEqual(code[end + 1], 'chown -R "${PLATFORM_USER}:${PLATFORM_USER}" "${nginx_ssl_dir}"')
+        self.assertEqual(code.count('install_nginx_tls "${MONITORING_HOME}/nginx"'), 1)
+        composes = [i for i, line in enumerate(code) if line.startswith("docker compose")]
+        self.assertLess(code.index('install_nginx_tls "${MONITORING_HOME}/nginx"'), composes[0])
+        self.assertEqual([line for line in code if line.startswith("openssl req ") or "openssl.cnf" in line], [])
+        # One command creates a key, in a subshell under umask 077, after
+        # the earlier pair is removed.
+        function = [line.strip() for line in shell_function(q.read(COMMON_SH), "install_nginx_tls").split("\n")]
+        self.assertEqual(len([line for line in q.read(COMMON_SH).split("\n")
+                              if line.strip().startswith("openssl req ")]), 1)
+        i = function.index("umask 077")
+        self.assertEqual(function[i - 2:i], ['rm -f "${key}" "${crt}"', "if ! ("])
+        self.assertTrue(function[i + 1].startswith("openssl req "), function[i + 1])
+
+    def test_no_script_leaves_the_key_with_the_default_user(self):
+        # Both scripts give the tree to the default user, and right after
+        # that the key's directory back to root.
+        give_back = ['if [[ -d "${MONITORING_HOME}/nginx/ssl" ]]; then',
+                     'chown -R root:root "${MONITORING_HOME}/nginx/ssl"', "fi"]
+        for path, tree in ((INSTALL_SH, 'chown "${PLATFORM_USER}:${PLATFORM_USER}" -R "${MONITORING_HOME}"'),
+                           (os.path.join(q.REPO, "post-install.sh"),
+                            'chown -R "${CLUSTER_USER}:${CLUSTER_USER}" "${MONITORING_HOME}"')):
+            with self.subTest(script=os.path.basename(path)):
+                code = [line.strip() for line in q.read(path).split("\n")
+                        if line.strip() and not line.strip().startswith("#")]
+                i = code.index(tree)
+                self.assertEqual(code[i + 1:i + 4], give_back)
+                # And no other command changes the owner of the tree's files.
+                self.assertEqual([line for line in code if line.startswith("chown ") and "MONITORING_HOME" in line],
+                                 [tree, give_back[1]])
+
+
+class TlsKeepTest(TlsCase):
+    """With the real openssl: the key and certificate of an earlier run stay
+    while they are good. Up to v3.4.4 every installer run made a new pair."""
+
+    def setUp(self):
+        super().setUp()
+        self.stub("openssl", OPENSSL_2048)
+        self.real = shutil.which("openssl")
+        self.assertIsNotNone(self.real, "these tests need openssl")
+
+    def install(self, options=()):
+        return super().install(options, REAL_OPENSSL=self.real)
+
+    def pair(self):
+        """The bytes of the key and of the certificate."""
+        found = []
+        for path in (self.key, self.crt):
+            with open(path, "rb") as f:
+                found.append(f.read())
+        return tuple(found)
+
+    def names(self):
+        """The certificate's subject alternative names."""
+        text = subprocess.run([self.real, "x509", "-noout", "-text", "-in", self.crt], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True, check=True).stdout
+        line = text.split("X509v3 Subject Alternative Name:")[1].split("\n")[1]
+        return sorted(name.strip() for name in line.split(","))
+
+    def created(self, result, host="node1.example.internal", address="10.0.0.11"):
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout, TLS_CREATED % (host, address) + "0022\n")
+
+    def kept(self, result):
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout, TLS_KEPT + "0022\n")
+
+    def new_pair(self, days, key=None):
+        """Write a pair for this node's names, as the installer does, valid
+        for days."""
+        conf = os.path.join(self.dir, "test.cnf")
+        with open(conf, "w") as f:
+            f.write(q.read(OPENSSL_CNF) + "\nDNS.1=localhost\nDNS.2=node1.example.internal\nIP.1=127.0.0.1\n"
+                    "IP.2=10.0.0.11\n")
+        os.makedirs(self.ssl, exist_ok=True)
+        subprocess.run([self.real, "req", "-new", "-x509", "-nodes", "-newkey", "rsa:2048", "-days", str(days),
+                        "-keyout", key or self.key, "-out", self.crt, "-config", conf],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        os.chmod(key or self.key, 0o600)
+
+    def test_the_first_run_creates_them_for_the_nodes_names(self):
+        self.created(self.install())
+        self.assertEqual(self.names(), ["DNS:localhost", "DNS:node1.example.internal", "IP Address:10.0.0.11",
+                                        "IP Address:127.0.0.1"])
+        self.assertEqual(self.modes(), (0o600, 0o644))
+
+    def test_a_second_run_keeps_them(self):
+        self.created(self.install())
+        before, inode = self.pair(), os.stat(self.key).st_ino
+        for _ in range(2):
+            self.kept(self.install())
+            self.assertEqual(self.pair(), before)
+            self.assertEqual(os.stat(self.key).st_ino, inode)
+            self.assertEqual(self.modes(), (0o600, 0o644))
+        # Each run gives them to root, whoever had them.
+        self.assertEqual(self.chowns(), ["root:root %s %s %s" % (self.ssl, self.key, self.crt)] * 3)
+
+    def test_a_pair_that_an_earlier_release_made_is_kept(self):
+        # A valid pair for the same names, however it got there: v3.4.4
+        # wrote the same names into the same template.
+        self.new_pair(3650)
+        before = self.pair()
+        self.kept(self.install())
+        self.assertEqual(self.pair(), before)
+
+    def test_a_new_name_or_address_replaces_them(self):
+        self.created(self.install())
+        first = self.pair()
+        self.put("host-name", "node2.example.internal\n")
+        self.created(self.install(), host="node2.example.internal")
+        second = self.pair()
+        self.assertNotEqual(second[0], first[0])
+        self.assertEqual(self.names(), ["DNS:localhost", "DNS:node2.example.internal", "IP Address:10.0.0.11",
+                                        "IP Address:127.0.0.1"])
+        self.put("addresses", "10.0.0.15\n")
+        self.created(self.install(), host="node2.example.internal", address="10.0.0.15")
+        self.assertNotEqual(self.pair()[0], second[0])
+        self.assertIn("IP Address:10.0.0.15", self.names())
+        self.kept(self.install())
+
+    def test_a_key_that_is_not_the_certificates_is_replaced(self):
+        self.created(self.install())
+        certificate = self.pair()[1]
+        # Another key in its place, and then the first certificate again.
+        other = os.path.join(self.dir, "other.key")
+        self.new_pair(3650, key=other)
+        os.replace(other, self.key)
+        with open(self.crt, "wb") as f:
+            f.write(certificate)
+        self.created(self.install())
+        self.assertNotEqual(self.pair()[1], certificate)
+        self.kept(self.install())
+
+    def test_a_certificate_near_its_end_is_replaced(self):
+        for days, replaced in ((20, True), (29, True), (40, False)):
+            with self.subTest(days_left=days):
+                self.new_pair(days)
+                before = self.pair()
+                result = self.install()
+                if replaced:
+                    self.created(result)
+                    self.assertNotEqual(self.pair()[0], before[0])
+                else:
+                    self.kept(result)
+                    self.assertEqual(self.pair(), before)
+
+    def test_a_key_that_others_could_read_is_replaced(self):
+        # As releases up to v3.4.1 left it on Amazon Linux 2: such a key is
+        # replaced, not only protected.
+        for mode in (0o644, 0o640, 0o604):
+            with self.subTest(mode=oct(mode)):
+                self.new_pair(3650)
+                os.chmod(self.key, mode)
+                before = self.pair()
+                self.created(self.install())
+                self.assertNotEqual(self.pair()[0], before[0])
+                self.assertEqual(self.modes(), (0o600, 0o644))
+
+    def test_a_broken_or_missing_file_is_replaced(self):
+        self.created(self.install())
+        for label, damage in (("no certificate", lambda: os.remove(self.crt)),
+                              ("no key", lambda: os.remove(self.key)),
+                              ("an empty key", lambda: open(self.key, "w").close()),
+                              ("a certificate that is not one", lambda: self.put("nginx/ssl/nginx.crt", "x\n"))):
+            with self.subTest(damage=label):
+                damage()
+                self.created(self.install())
+                self.kept(self.install())
+
+    def test_a_node_without_a_name_or_an_address(self):
+        os.remove(os.path.join(self.dir, "host-name"))
+        os.remove(os.path.join(self.dir, "addresses"))
+        self.created(self.install(), host="n/a", address="n/a")
+        self.assertEqual(self.names(), ["DNS:localhost", "IP Address:127.0.0.1"])
+        self.kept(self.install())
+
+    def test_the_template_is_not_changed(self):
+        # Up to v3.4.4 the installer appended the names to it at every run.
+        template = q.read(OPENSSL_CNF)
+        self.created(self.install())
+        self.kept(self.install())
+        self.assertEqual(q.read(os.path.join(self.nginx, "openssl.cnf")), template)
+        self.assertTrue(template.rstrip("\n").endswith("[alt_names]"))
+        # The private copy is gone.
+        self.assertEqual(os.listdir(self.tmp), [])
+
+    def test_the_trace_shows_no_part_of_the_key(self):
+        self.created(self.install())
+        result = self.install(options=["-x"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(TLS_KEPT, result.stdout)
+        self.assertIn("+ nginx_tls_is_current ", result.stderr)
+        self.assertNotIn("Modulus=", result.stderr)
+        self.assertNotIn("openssl rsa", result.stderr)
+        # Tracing is on again afterwards.
+        self.assertIn("+ chmod 0600 %s\n" % self.key, result.stderr)
 
 
 class ImagePinTest(unittest.TestCase):

@@ -407,6 +407,19 @@ class DownloadTest(PostInstallCase):
         self.assert_installed(result)
         self.assertEqual(self.box.calls("chown"), ["chown -R ec2-user:ec2-user " + self.home])
 
+    def test_nginxs_key_and_certificate_go_back_to_root(self):
+        # On a head or login node that an earlier run set up: the installer
+        # keeps the key, and it is root's.
+        key = os.path.join(self.home, "nginx", "ssl", "nginx.key")
+        self.box.write(key, "the key of an earlier run\n", 0o600)
+        result = self.run_script("localtest")
+        self.assert_installed(result)
+        self.assertEqual(self.box.calls("chown"), ["chown -R ec2-user:ec2-user " + self.home,
+                                                   "chown -R root:root " + os.path.dirname(key)])
+        # The download doesn't touch it.
+        self.assertEqual(q.read(key), "the key of an earlier run\n")
+        self.assertEqual(stat.S_IMODE(os.stat(key).st_mode), 0o600)
+
 
 class ClusterUserTest(PostInstallCase):
 

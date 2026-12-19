@@ -422,6 +422,12 @@ else
 fi
 
 chown -R "${CLUSTER_USER}:${CLUSTER_USER}" "${MONITORING_HOME}"
+# But not nginx's TLS key and certificate on a head or login node that an
+# earlier run set up: they are root's, and the installer keeps them
+# (install_nginx_tls in installer/common.sh). Give them back at once.
+if [[ -d "${MONITORING_HOME}/nginx/ssl" ]]; then
+    chown -R root:root "${MONITORING_HOME}/nginx/ssl"
+fi
 
 # Hand off to the platform-aware installer.
 # The log holds the full shell trace, so make it root-only. tee keeps an
