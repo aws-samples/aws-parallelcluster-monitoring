@@ -102,9 +102,9 @@ _load_pcs() {
     # there. post-install.sh --role sets MONITORING_ROLE, to login or
     # compute; with a launch template the monitoring-role tag does. Default:
     # compute. Any other value of the tag, or of the role that an earlier
-    # install saved from it, stops the install: up to v3.4.4 a tag such as
-    # Login installed nothing and the install reported success, and head ran
-    # the stack without the address of the Slurm controller.
+    # install saved from it, stops the install: in earlier releases a tag
+    # such as Login installed nothing and the install reported success, and
+    # head ran the stack without the address of the Slurm controller.
     if [[ -n "${MONITORING_ROLE:-}" ]]; then
         case "${MONITORING_ROLE}" in
             login|compute) node_type="${MONITORING_ROLE}" ;;

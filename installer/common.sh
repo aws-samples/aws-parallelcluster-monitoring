@@ -1358,7 +1358,7 @@ install_slurm_snapshot() {
 # Remove v3.3's job-to-node collector, which the Slurm snapshot replaces:
 # stop its timer and service, and delete the two units, its script in
 # /usr/local/bin, and the copies of all three that an in-place upgrade leaves
-# in the install tree. Up to v3.4.4 install.sh copied custom-metrics/ to
+# in the install tree. Earlier releases copied custom-metrics/ to
 # /usr/local/bin on every run, so a copy left in the tree came back at the
 # next run. slurm_jobs.prom stays, and the snapshot overwrites it. Does
 # nothing when none of them is there.
@@ -1670,8 +1670,8 @@ container_ports() {
 #   containers_stay_up <compose project> <seconds>
 # docker compose up succeeds once it has started the containers. When a
 # container's process then ends, for example because another process holds
-# its port, Docker starts it again, in a loop, and until v3.4.4 the install
-# ended with Done. This reads the status and the restart count of each
+# its port, Docker starts it again, in a loop, and in earlier releases the
+# install ended with Done. This reads the status and the restart count of each
 # container of the project, waits <seconds>, and reads them again.
 # A container that isn't running at the second read, or that Docker started
 # again in between, is reported on stderr: a line with its name, its status
