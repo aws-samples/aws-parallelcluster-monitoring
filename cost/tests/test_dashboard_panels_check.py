@@ -113,7 +113,7 @@ class CheckTest(unittest.TestCase):
 
 class ImportTest(CheckTest):
     def test_a_grafana_com_id_fails(self):
-        self.assertFound(dashboard(panel("stat"), gnetId=11074), ("import", "grafana/dashboards/test.json", "-", "gnetId"))
+        self.assertFound(dashboard(panel("stat"), gnetId=1), ("import", "grafana/dashboards/test.json", "-", "gnetId"))
 
     def test_import_inputs_and_requires_fail(self):
         self.assertFound(dashboard(panel("stat"), __inputs=[], __requires=[]),

@@ -89,6 +89,12 @@ jobs:
         run: |
           actionlint --version
           actionlint
+      # The screenshot tool runs only against a cluster. This parses it,
+      # with the Node.js of the runner image.
+      - name: node --check (test-clusters/screenshots.js)
+        run: |
+          node --version
+          node --check test-clusters/screenshots.js
 
   configs:
     name: Prometheus, Compose, nginx and cloudwatch-exporter configs
