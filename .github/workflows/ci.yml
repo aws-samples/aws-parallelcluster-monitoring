@@ -2,26 +2,33 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 #
-# Checks on every push to main and on every pull request: lint, the
-# configuration files, the dashboards and the Markdown links, the unit tests,
-# and the installer, run in OS containers that have no network. They need no
-# AWS account and no secrets. Each step runs one command from the repository
-# root, so a check can be repeated locally with the same command; the checks
-# in .github/ci/check-configs.sh and the installer runs need Docker.
-# tests/README.md says what each check covers. The installer runs that
-# install from package repositories are in installer-full.yml.
+# Checks on every push to main, on every pull request and every week: lint,
+# the configuration files, the dashboards and the Markdown links, the unit
+# tests, and the installer, run in OS containers that have no network. They
+# need no AWS account and no secrets. Each step runs one command from the
+# repository root, so a check can be repeated locally with the same command;
+# the checks in .github/ci/check-configs.sh and the installer runs need
+# Docker. tests/README.md says what each check covers. The installer runs
+# that install from package repositories are in installer-full.yml.
 #
 # The tools are pinned here by version and SHA-256, the Python images by
 # digest, and the operating system images of the installer runs by digest in
 # tests/installer/images. The Prometheus, nginx and cloudwatch-exporter
 # images are the ones compose/head.yml deploys, so the configurations are
 # checked by the versions that run them.
+#
+# The weekly run is on main. When it fails without a change in this
+# repository, something that the checks download has changed: an image that
+# its registry withdrew or no longer serves under the pinned digest, or a
+# tool's release file. pins.yml and installer-full.yml run every week too.
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '41 4 * * 1'
 
 permissions:
   contents: read

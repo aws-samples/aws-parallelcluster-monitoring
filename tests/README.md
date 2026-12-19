@@ -10,6 +10,7 @@ the command that CI uses. None needs an AWS account or a secret.
 | [Configuration files](#configuration-files-dashboards-and-links) | `.github/ci/check-configs.sh prometheus compose nginx cloudwatch` | Docker with the Compose plugin |
 | [Dashboards and links](#configuration-files-dashboards-and-links) | `python3 .github/ci/check-dashboards.py`, `python3 .github/ci/check-markdown-links.py` | Python 3 |
 | [Lint](#lint) | shellcheck, yamllint and actionlint | The three tools |
+| [Pinned versions](#pinned-versions) | `python3 .github/ci/check-pins.py images`, `python3 .github/ci/check-pins.py upstream` | Docker with buildx, git, and the network |
 
 ## Unit tests
 
@@ -194,16 +195,50 @@ actionlint
 CI pins the versions: shellcheck and actionlint in
 `.github/workflows/ci.yml`, yamllint in `.github/ci/requirements.txt`.
 
+## Pinned versions
+
+```bash
+python3 .github/ci/check-pins.py images
+python3 .github/ci/check-pins.py upstream
+```
+
+The stack pins its container images by tag and digest in `compose/*.yml`,
+and its downloads and CI tools by version in `installer/common.sh` and
+`.github/workflows/ci.yml`. `check-pins.py` is the check that such a pin
+still holds and is not stale:
+
+- `images` asks each registry what every pinned tag names now. It fails
+  when a tag no longer resolves to the pinned digest, or when the image
+  doesn't exist for both linux/amd64 and linux/arm64. It needs Docker with
+  buildx, and pulls nothing.
+- `upstream` compares every pin with the newest stable version of its
+  upstream project, read from the project's git tags, and the newest Python
+  of the unit tests with the `python:<version>-slim` images on Docker Hub.
+  It fails when a pin is behind. nginx and Grafana are compared within
+  their pinned minor version; a newer minor version is printed, and
+  doesn't fail the check.
+
+Both use the network, and no token. The unit tests in `test_pins.py` run
+the comparisons on fixed lists, without the network.
+
+[Dependabot](../.github/dependabot.yml) watches the pins that it can read:
+the GitHub Actions of the workflows and the Python packages of
+`.github/ci/requirements.txt`. It opens a pull request for a newer version.
+It can't read the images of `compose/*.yml` or a version in shell, which is
+why `check-pins.py` exists.
+
 ## What CI runs, and when
 
 | Workflow | When | What |
 |---|---|---|
-| [ci.yml](../.github/workflows/ci.yml) | Every push to `main` and every pull request | Lint; the configuration files; the dashboards and links; the unit tests on Python 3.7, 3.14 and 3.15 and in an Amazon Linux 2 image, which has bash 4.2 and gawk 4.0; the installer harness, set `pr` |
+| [ci.yml](../.github/workflows/ci.yml) | Every push to `main`, every pull request, and every Monday | Lint; the configuration files; the dashboards and links; the unit tests on Python 3.7, 3.14 and 3.15 and in an Amazon Linux 2 image, which has bash 4.2 and gawk 4.0; the installer harness, set `pr` |
 | [installer-full.yml](../.github/workflows/installer-full.yml) | Every Monday, on demand, and on pushes to `main` and pull requests that change the installer, the AMI build component or the harness | The installer harness, set `full`; the lookup and the download of the latest release from GitHub, with `post-install.sh`'s own functions |
+| [pins.yml](../.github/workflows/pins.yml) | Every Monday, on demand, and on pull requests that change a compose file, `installer/common.sh`, a workflow or the check | `check-pins.py images`; on Mondays and on demand also `check-pins.py upstream` |
 
 A weekly run that fails without a change in this repository shows that
-something a node boot depends on has changed upstream: a package, a
-repository, a download or GitHub's redirect.
+something has changed upstream: a package, a repository, a download or
+GitHub's redirect that a node boot depends on, an image that its registry
+no longer serves as pinned, or a pinned version that has a newer release.
 
 ## What no test covers
 
@@ -213,4 +248,3 @@ repository, a download or GitHub's redirect.
 - arm64. The harness and its downloads are x86_64 only.
 - The package fallbacks of the installer on a node that has Docker but lacks
   jq or python3.
-- Whether each pinned container image still exists for both architectures.
