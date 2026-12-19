@@ -10,6 +10,11 @@ Wants=network-online.target
 Type=oneshot
 User=root
 EnvironmentFile=/etc/aws-parallelcluster-monitoring/grafana-cognito.env
+# The proxy of a cluster whose only way out is one, as the installer saved
+# it: HTTPS_PROXY for the AWS CLI, and NO_PROXY, which keeps its requests to
+# the instance metadata service direct. The file is empty on a node without
+# a proxy, and "-" makes a missing file no error.
+EnvironmentFile=-/etc/aws-parallelcluster-monitoring/proxy.env
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=AWS_PAGER=
 # At boot the network or SSM can be slow to answer: the AWS CLI retries

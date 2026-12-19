@@ -1103,9 +1103,9 @@ prometheus_retention_size() {
 #     with a proxy the file holds these six lines and nothing else;
 #   - sets MONITORING_PROXY, MONITORING_HTTP_PROXY and MONITORING_NO_PROXY
 #     to the proxy, the proxy for http:// addresses and the list of hosts,
-#     and logs one line with the proxy and where it comes from.
-#     MONITORING_PROXY_SOURCE is post-install.sh's word for that: option
-#     for --proxy, saved for the file that it read.
+#     for docker_proxy_fallback, and logs one line with the proxy and where
+#     it comes from. MONITORING_PROXY_SOURCE is post-install.sh's word for
+#     that: option for --proxy, saved for the file that it read.
 # Only http://<host>[:<port>] and https://<host>[:<port>] are accepted
 # (MONITORING_PROXY_RE; post-install.sh has the same two patterns, and a
 # unit test compares them). An address with a user name or a password is
@@ -1214,7 +1214,6 @@ _monitoring_proxy() {
     if [[ "${keep_http}" == 0 ]]; then
         export HTTP_PROXY="${http}" http_proxy="${http}"
     fi
-    # shellcheck disable=SC2034  # for the step that gives the Docker daemon the proxy
     MONITORING_PROXY="${proxy}" MONITORING_HTTP_PROXY="${http}" MONITORING_NO_PROXY="${list}"
     content="$(printf 'HTTPS_PROXY=%s\nhttps_proxy=%s\nHTTP_PROXY=%s\nhttp_proxy=%s\nNO_PROXY=%s\nno_proxy=%s' \
         "${proxy}" "${proxy}" "${http}" "${http}" "${list}" "${list}")"
@@ -1568,6 +1567,69 @@ image_registry() {
 }
 
 # ---------------------------------------------------------------------------
+# Give the Docker daemon the proxy, when it can't pull an image without it:
+#   docker_proxy_fallback
+# pull_missing_images calls it after a pull that failed. On a cluster whose
+# only way out is a proxy, the installer's downloads go through the proxy
+# of its environment, but the Docker daemon has its own, and none unless
+# its image or the operator gave it one: the first pull fails.
+# When the installer knows a proxy (monitoring_proxy) and `docker info`
+# names none for HTTPS, this writes the drop-in
+#   /etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf
+# with HTTP_PROXY, HTTPS_PROXY and NO_PROXY for the daemon, restarts Docker,
+# waits until `docker info` answers, for 60 s at most, logs one line and
+# returns 0: the pull is worth another try. Docker starts its containers
+# again when it restarts.
+# After a pull that failed, and not before the first one: a node that has a
+# proxy in its environment and also a direct route pulls its images
+# directly, and the proxy may not allow the registries.
+# Returns 1, and changes nothing, in every other case: no proxy is known,
+# the daemon has one, `docker info` doesn't answer, or the drop-in can't be
+# written. It asks Docker once per run: a later call returns 1 at once.
+# Local accounts can read the drop-in. monitoring_proxy takes no address
+# with a user name or a password, so it holds none.
+# ---------------------------------------------------------------------------
+DOCKER_PROXY_FALLBACK_TRIED=0
+docker_proxy_fallback() {
+    local dir=/etc/systemd/system/docker.service.d
+    local dropin="${dir}/aws-parallelcluster-monitoring-proxy.conf" current answers=0 _
+    if [[ -z "${MONITORING_PROXY}" || "${DOCKER_PROXY_FALLBACK_TRIED}" == 1 ]]; then
+        return 1
+    fi
+    DOCKER_PROXY_FALLBACK_TRIED=1
+    current="$(docker info --format '{{.HTTPSProxy}}' </dev/null 2>/dev/null)" || return 1
+    [[ -z "${current}" ]] || return 1
+    if ! { install -d -m 0755 "${dir}" \
+            && printf '%s\n' \
+                "# Written by the aws-parallelcluster-monitoring installer: the proxy of the" \
+                "# Docker daemon, after an image pull that failed without one." \
+                "[Service]" \
+                "Environment=\"HTTP_PROXY=${MONITORING_HTTP_PROXY}\"" \
+                "Environment=\"HTTPS_PROXY=${MONITORING_PROXY}\"" \
+                "Environment=\"NO_PROXY=${MONITORING_NO_PROXY}\"" > "${dropin}.new" \
+            && chmod 0644 "${dropin}.new" \
+            && mv -f "${dropin}.new" "${dropin}"; }; then
+        warn "Could not write ${dropin}: the Docker daemon has no proxy"
+        return 1
+    fi
+    if ! { systemctl daemon-reload && systemctl restart docker; }; then
+        warn "Could not restart Docker with the proxy of ${dropin}"
+    fi
+    for _ in $(seq 1 60); do
+        if docker info </dev/null >/dev/null 2>&1; then
+            answers=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "${answers}" == 0 ]]; then
+        warn "Docker does not answer 60 s after its restart with the proxy of ${dropin}"
+    fi
+    log "The Docker daemon had no proxy: it now has ${MONITORING_PROXY} (${dropin}), and was restarted"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
 # Pull the images of a Compose file that the node doesn't have, before
 # Compose starts the containers:
 #   pull_missing_images <compose arguments...>
@@ -1579,6 +1641,10 @@ image_registry() {
 # apart, with a line before each wait, and Compose then starts the containers
 # without a pull. An image that the node has, from a custom AMI or an earlier
 # install, is not pulled.
+# After a pull that failed, on a cluster whose only way out is a proxy, the
+# Docker daemon gets the proxy that the installer knows
+# (docker_proxy_fallback, once per run), and the three attempts start again
+# at once.
 # Returns 1 at the first image that can't be pulled, after one WARN line
 # with the image, its registry, the attempts and Docker's last error, and
 # with the image in PULL_FAILED_IMAGE. Returns 0 in every other case, also
@@ -1598,16 +1664,24 @@ pull_missing_images() {
             continue
         fi
         log "Pulling ${image}"
-        for attempt in 1 2 3; do
+        attempt=1
+        while :; do
             # Docker's message on one line: stdout is the image's name.
             if error="$(docker pull -q "${image}" 2>&1 >/dev/null </dev/null)"; then
                 continue 2
             fi
             read -r error <<<"${error//$'\n'/ }" || true
-            if [[ "${attempt}" -lt 3 ]]; then
-                log "Could not pull ${image} (${error}): attempt $((attempt + 1)) of 3 in ${waits[attempt - 1]} s"
-                sleep "${waits[attempt - 1]}"
+            if docker_proxy_fallback; then
+                log "Could not pull ${image} (${error}): trying again, through the proxy"
+                attempt=1
+                continue
             fi
+            if [[ "${attempt}" == 3 ]]; then
+                break
+            fi
+            log "Could not pull ${image} (${error}): attempt $((attempt + 1)) of 3 in ${waits[attempt - 1]} s"
+            sleep "${waits[attempt - 1]}"
+            attempt=$((attempt + 1))
         done
         # shellcheck disable=SC2034  # used by installer/install.sh
         PULL_FAILED_IMAGE="${image}"

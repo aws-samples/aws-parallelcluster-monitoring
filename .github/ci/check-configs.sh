@@ -295,12 +295,20 @@ check_compose() {
                  and ((.volumes // []) | any(.type == "bind" and .source == "/etc/aws-parallelcluster-monitoring/aws"
                                              and .target == "/etc/aws-parallelcluster-monitoring/aws" and .read_only == true))]
               | all)'
-    for f in head head-pushgateway; do
-        expect "${f}" "no service reads the static credentials file or takes keys from its environment" \
-            '[.services[] | (.environment // {}) | to_entries[]
-              | select(.value == "/run/prometheus-ec2-creds/credentials"
-                       or (.key | test("^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)$")))] == []'
-    done
+    # The proxy that the installer saved, for a cluster whose only way out
+    # is one (monitoring_proxy in installer/common.sh): the three services
+    # that call AWS get it, as an env_file. No other service does: each of
+    # them talks to the node itself.
+    expect head "the services that get the credentials group, and only they, get the saved proxy as an env_file" \
+        "([.services | to_entries[] | select((.value.group_add // []) | index(\"${CREDS_GID}\") != null) | .key] | sort) as \$aws
+         | (\$aws | length) == 3
+           and ([.services | to_entries[]
+                 | select((.value.env_file // []) | map(.path) | index(\"/etc/aws-parallelcluster-monitoring/proxy.env\") != null)
+                 | .key] | sort) == \$aws"
+    expect head "no service reads the static credentials file or takes keys from its environment" \
+        '[.services[] | (.environment // {}) | to_entries[]
+          | select(.value == "/run/prometheus-ec2-creds/credentials"
+                   or (.key | test("^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)$")))] == []'
     expect compute.gpu "the default dcgm-exporter image is pinned by digest" \
         '.services["dcgm-exporter"].image | test("@sha256:[0-9a-f]{64}$")'
     # Compose pulls an image only when the node doesn't have it. A tag that

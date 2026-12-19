@@ -61,6 +61,16 @@ services:
       # credentials file, whose static keys would take precedence.
       - 'AWS_CONFIG_FILE=/etc/aws-parallelcluster-monitoring/aws/config'
       - 'AWS_SHARED_CREDENTIALS_FILE=/nonexistent'
+    env_file:
+      # The proxy of a cluster whose only way out is one, as the installer
+      # saved it (monitoring_proxy in installer/common.sh): HTTPS_PROXY,
+      # HTTP_PROXY, NO_PROXY and their lowercase names. Prometheus uses it
+      # for its calls to the EC2 API, because each EC2 service discovery in
+      # prometheus.yml has proxy_from_environment, and for nothing else:
+      # scrapes stay direct. The file is empty on a node without a proxy.
+      # It must exist, because Compose refuses an env_file that is missing:
+      # the installer creates it before it starts the stack.
+      - '/etc/aws-parallelcluster-monitoring/proxy.env'
     volumes:
       # The install tree's prometheus directory, not prometheus.yml alone:
       # tar and sed -i replace the file with a new inode, which a
@@ -181,6 +191,11 @@ services:
       # configured, the OAuth2 settings. Grafana builds the OAuth2 callback
       # URL from the root URL.
       - '/run/grafana-secrets/cognito.env'
+      # The saved proxy, as for Prometheus, for the CloudWatch data source
+      # of the Cluster Logs dashboard: its plugin gets Grafana's
+      # environment (GF_PLUGINS_FORWARD_HOST_ENV_VARS above). Grafana's
+      # queries to Prometheus on 127.0.0.1 stay direct.
+      - '/etc/aws-parallelcluster-monitoring/proxy.env'
     volumes:
       - '__MONITORING_HOME__/grafana:/etc/grafana/provisioning'
       - 'grafana-data:/var/lib/grafana'
@@ -264,6 +279,11 @@ services:
       # AWS credentials through credential_process, as for Prometheus.
       - 'AWS_CONFIG_FILE=/etc/aws-parallelcluster-monitoring/aws/config'
       - 'AWS_SHARED_CREDENTIALS_FILE=/nonexistent'
+    env_file:
+      # The saved proxy, as for Prometheus. The exporter's AWS SDK for Java
+      # takes the proxy of its HTTPS calls to CloudWatch from HTTP_PROXY,
+      # which the file holds for that.
+      - '/etc/aws-parallelcluster-monitoring/proxy.env'
     volumes:
       # The image reads /config/config.yml. A directory, not the file alone:
       # the container then sees the file that the installer's tar replaces,
