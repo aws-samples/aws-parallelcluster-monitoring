@@ -1641,6 +1641,36 @@ class MemoryLimitFailureDocsTest(unittest.TestCase):
         self.assertIn(MEMORY_SET, fenced_blocks(list_item(release_notes(), "Prometheus has a memory limit:")))
 
 
+class VersionSkewDocsTest(unittest.TestCase):
+    """The MonitoringVersionSkew alert lists a compute node that is on
+    another version than the head or login node, older or newer: the README
+    and the upgrade note say what clears it in each case."""
+
+    def test_the_quickstart_gives_queues_latest_and_a_head_node_installs_once(self):
+        # Why compute nodes get ahead: the Quickstart's queues install
+        # latest at every boot, and nodes that run keep their release.
+        text = section(read(README), "Quickstart — ParallelCluster")
+        self.assertIn("          Args:\n            - latest\n", text)
+        self.assertIn("Nodes that boot after a new release run that release", " ".join(text.split()))
+
+    def test_the_readme_covers_older_and_newer_compute_nodes(self):
+        text = " ".join(section(read(README), "Installed versions").split())
+        self.assertIn("for a compute node that has reported another version than the head or login node for 24 "
+                      "hours, older or newer, or none", text)
+        self.assertIn("- **Compute nodes on an older release, or without a version.**", text)
+        self.assertIn("- **Compute nodes on a newer release.**", text)
+        self.assertIn("It clears when the head or login node is upgraded to that release", text)
+        # Installing latest clears the alert only while latest is the
+        # release of the head or login node.
+        self.assertNotIn("the version of the head or login node, or `latest`. ", text)
+        self.assertIn("or `latest` while that is the release of the head or login node", text)
+
+    def test_the_upgrade_note_says_what_queues_with_latest_get_after_the_next_release(self):
+        note = " ".join(list_item(release_notes(), "A new alert, `MonitoringVersionSkew`.").split())
+        self.assertIn("on a newer release than the head or login node", note)
+        self.assertIn("until the head or login node is upgraded", note)
+
+
 class EfaCollectorNotesTest(unittest.TestCase):
 
     def test_the_notes_count_the_processes_as_the_script_and_its_test_do(self):

@@ -54,14 +54,18 @@ groups:
       # version="none". Causes: a queue or a node group that installs a
       # fixed version, a custom AMI that nodes boot from with --offline, or
       # a head or login node that was upgraded in place while its compute
-      # nodes kept running. 24 hours, because nodes come and go during an
-      # upgrade. The alert is silent while the head or login node reports no
-      # version, or while more than one is reported for it: there is then
-      # nothing to compare with. Like the two alerts above, it reads a
-      # compute node's node_exporter only (port 9100 of the ec2_instances
-      # job), and the monitoring node's own, as the cost rules select it: the
-      # same series from port 9400, a RES desktop or the Pushgateway raises
-      # nothing.
+      # nodes kept running. The versions are compared for equality, so the
+      # alert also lists a compute node on a newer release than the head or
+      # login node, as the nodes of a queue that installs latest are after
+      # a new release, until the head or login node is upgraded: the
+      # description says what to do on either side. 24 hours, because nodes
+      # come and go during an upgrade. The alert is silent while the head or
+      # login node reports no version, or while more than one is reported
+      # for it: there is then nothing to compare with. Like the two alerts
+      # above, it reads a compute node's node_exporter only (port 9100 of
+      # the ec2_instances job), and the monitoring node's own, as the cost
+      # rules select it: the same series from port 9400, a RES desktop or
+      # the Pushgateway raises nothing.
       - alert: MonitoringVersionSkew
         expr: |
           (
@@ -80,4 +84,4 @@ groups:
           severity: warning
         annotations:
           summary: 'Compute node {{ $labels.instance_id }} is not on the monitoring version of the head or login node (it reports {{ $labels.version }})'
-          description: 'For 24 hours, node_exporter on {{ $labels.instance }} has reported the monitoring version {{ $labels.version }}, and the head or login node {{ with query "aws_parallelcluster_monitoring_info{job=~\"ec2_instances|login_node\",instance_name=\"HeadNode\"}" }}{{ . | first | label "version" }}{{ end }}. A node that reports none answers without a version: it installed a release that has no version metric, or its install did not finish. Its exporters and collectors may not be what the dashboards and the rules of the head or login node expect. Check which version the node installs: the first argument of post-install.sh in the custom action of its queue, in the lifecycle action or the user data of its node group, or the custom AMI that it boots from with --offline. Then replace the node, or run post-install.sh on it with the version of the head or login node. The Monitoring Health dashboard lists the versions.'
+          description: 'For 24 hours, node_exporter on {{ $labels.instance }} has reported the monitoring version {{ $labels.version }}, and the head or login node {{ with query "aws_parallelcluster_monitoring_info{job=~\"ec2_instances|login_node\",instance_name=\"HeadNode\"}" }}{{ . | first | label "version" }}{{ end }}. A node that reports none answers without a version: it installed a release that has no version metric, or its install did not finish. Its exporters and collectors may not be what the dashboards and the rules of the head or login node expect. Check which version the node installs: the first argument of post-install.sh in the custom action of its queue, in the lifecycle action or the user data of its node group, or the custom AMI that it boots from with --offline. For a node on an older release than the head or login node, or one that reports none: replace the node, or run post-install.sh on it with the version of the head or login node. For a node on a newer release, as the nodes of a queue that installs latest are after a new release: upgrade the head or login node to that release. The Monitoring Health dashboard lists the versions.'

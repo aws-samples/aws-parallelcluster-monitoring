@@ -47,6 +47,12 @@ DASHBOARDS = os.path.join(q.REPO, "grafana", "dashboards")
 RULE_FILES = os.path.join(q.PROMETHEUS, "rules", "*.yml")
 PCS_COMPAT = os.path.join(q.PROMETHEUS, "rules", "pcs-compat.yml")
 HEALTH = os.path.join(q.PROMETHEUS, "rules", "monitoring-health.yml")
+# What the MonitoringVersionSkew alert and the dashboard's list say to do,
+# for a compute node on either side of the head or login node's version.
+VERSION_SKEW_ADVICE = ("For a node on an older release than the head or login node, or one that reports none: "
+                       "replace the node, or run post-install.sh on it with the version of the head or login node. "
+                       "For a node on a newer release, as the nodes of a queue that installs latest are after a new "
+                       "release: upgrade the head or login node to that release.")
 HEALTH_DASHBOARD = os.path.join(DASHBOARDS, "monitoring-health.json")
 README = os.path.join(q.REPO, "README.md")
 
@@ -673,6 +679,18 @@ class RuleSourceTest(unittest.TestCase):
         queries = re.findall(r'\{\{ with query "((?:[^"\\]|\\.)*)" \}\}', rule)
         self.assertEqual([query.replace('\\"', '"') for query in queries], [VERSION + MONITORING_NODE_SOURCE])
 
+    def test_version_skew_alert_says_what_to_do_for_an_older_and_for_a_newer_compute_node(self):
+        # The alert compares versions for equality, so it lists a compute
+        # node on a newer release than the head or login node as it lists
+        # one on an older release. The nodes of a queue that installs latest
+        # get ahead with every release, until the head node is upgraded:
+        # for them, installing the head node's version is a step back.
+        rule = alert_rule(q.read(HEALTH), "MonitoringVersionSkew")
+        self.assertIn("\n            unless on(version)\n", rule)
+        description = re.search(r"^          description: '(.*)'$", rule, re.M).group(1)
+        self.assertIn(VERSION_SKEW_ADVICE, description)
+        self.assertNotIn("Then replace the node", description)
+
     def test_the_alert_rules_of_the_file(self):
         names = re.findall(r"^      - alert: (\S+)$", q.read(HEALTH), re.M)
         self.assertEqual(names, ["ComputeNodeNotMonitored", "MonitoringInstallFailed", "MonitoringVersionSkew"])
@@ -749,6 +767,14 @@ class MonitoringHealthDashboardTest(unittest.TestCase):
         targets = self.panels[2]["targets"]
         self.assertEqual(len(targets), 1)
         self.assertEqual(" ".join(targets[0]["expr"].split()), " ".join(alert.split()))
+
+    def test_the_list_says_how_to_clear_an_older_and_a_newer_compute_node(self):
+        # As the alert's description does.
+        text = self.panels[2]["description"]
+        self.assertIn("those that report another version than the head or login node, older or newer, and those "
+                      "that answer and report none", text)
+        self.assertIn(VERSION_SKEW_ADVICE[0].lower() + VERSION_SKEW_ADVICE[1:], text)
+        self.assertNotIn("then replace it", text)
 
 
 if __name__ == "__main__":
