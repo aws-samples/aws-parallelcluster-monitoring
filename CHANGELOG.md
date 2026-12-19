@@ -198,11 +198,12 @@ ended with `Done.` before.
     fix of v2.13 had reached one copy of three. On every operating
     system, a GPU node that has the NVIDIA Container Toolkit no longer
     runs a package manager for it.
-- **Amazon RES desktops on Rocky Linux 9 failed the install.** The
-  installer took `ec2-user` for the default user of every desktop. On a
-  Rocky Linux 9 desktop without Docker in its image, it installed Docker
-  and stopped at `usermod: user 'ec2-user' does not exist`, with exit
-  status 6: no exporter ran, and the launch script reported a failure.
+- **Amazon RES desktops on Rocky Linux 9 failed the install.** On a
+  desktop, the installer took `ec2-user` for the default user unless the
+  image had an `ubuntu` user. On a Rocky Linux 9 desktop without Docker in
+  its image, it installed Docker and stopped at
+  `usermod: user 'ec2-user' does not exist`, with exit status 6: no
+  exporter ran, and the launch script reported a failure.
   - **Affected releases.** v2.10, which added Amazon RES desktops, and
     every later release before this one.
   - **The fix.** A desktop gets the default user as the other platforms
@@ -531,7 +532,7 @@ ended with `Done.` before.
 - **A GPU node whose image has the NVIDIA Container Toolkit keeps that
   version,** at boot and in an AMI build. The installer no longer runs the
   package manager for it, so it no longer brings a newer toolkit.
-- **On Enterprise Linux, a GPG key of Docker's repository that can't be
+- **On Enterprise Linux 9, a GPG key of Docker's repository that can't be
   downloaded fails the install,** after four attempts. Before, the
   install went on without checking the packages' signatures.
 - **Every install takes a few seconds longer:** the check of the
