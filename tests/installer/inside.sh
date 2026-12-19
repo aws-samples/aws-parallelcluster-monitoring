@@ -285,6 +285,44 @@
 #                        The unit's stop command deletes both rules. On
 #                        pc-head and pcs-compute the option changes
 #                        nothing: one WARN line, no file, no call.
+#   proxy                pc-head, pc-compute, pcsla-login, res-desktop.
+#                        Pre-baked runtime. A cluster whose only way out is
+#                        a proxy. A first boot with
+#                        HTTPS_PROXY=http://proxy.example.com:3128 and
+#                        NO_PROXY=10.0.0.11 in the environment, as
+#                        ParallelCluster gives a custom action the cluster's
+#                        proxy: the installer saves the six proxy variables
+#                        in /etc/aws-parallelcluster-monitoring/proxy.env
+#                        (root, 0644), with localhost, 127.0.0.1 and
+#                        169.254.169.254 after NO_PROXY's own entry, and
+#                        every request of curl to 127.0.0.1 and to the
+#                        instance metadata service has its host in no_proxy
+#                        (state/curl-no-proxy). On the head and login
+#                        roles, Compose accepts the rendered head.yml, in
+#                        which prometheus, grafana and cloudwatch-exporter,
+#                        and no other service, name the file and get its
+#                        variables; each EC2 service discovery of the
+#                        rendered prometheus.yml takes the proxy from the
+#                        environment; and three units read the file. A
+#                        re-run of install.sh and one of post-install.sh
+#                        without the variable name the saved proxy and
+#                        don't write the file again. On a node without the
+#                        file, --proxy=http://proxy.example.com:3128 with
+#                        no variable saves the same proxy. With
+#                        state/images-missing and state/pull-needs-proxy, a
+#                        Docker daemon that reaches no registry without the
+#                        proxy: after the first pull that fails, the
+#                        installer writes the daemon's drop-in, restarts
+#                        Docker once, pulls that image again at once and
+#                        the others once, and ends with Done. A boot
+#                        without any proxy, whose pulls fail once: the head
+#                        and login roles have the file, empty, the other
+#                        roles have none, and Docker is neither asked for
+#                        its proxy nor restarted. A boot with a proxy
+#                        address that holds a user name and a password: one
+#                        WARN line, nothing saved, no drop-in, and the
+#                        password in no captured output, install log,
+#                        record of a stub or file of the node.
 #
 # --offline and the AMI bake marker. bake, offline-boot and baked-default
 # run the AMI build component
@@ -541,6 +579,10 @@ case "${SCENARIO}" in
     imds-root-only)
         [[ "${ROLE}" == pcs-login || "${ROLE}" == pcsla-login || "${ROLE}" == pc-head || "${ROLE}" == pcs-compute ]] \
             || setup_error "imds-root-only needs pcs-login, pcsla-login, pc-head or pcs-compute"
+        fake_runtime=1 ;;
+    proxy)
+        [[ "${ROLE}" == pc-head || "${ROLE}" == pc-compute || "${ROLE}" == pcsla-login || "${ROLE}" == res-desktop ]] \
+            || setup_error "proxy needs pc-head, pc-compute, pcsla-login or res-desktop"
         fake_runtime=1 ;;
     bake|offline-boot|baked-default)
         [[ "${ROLE}" == pc-compute || "${ROLE}" == pc-gpu ]] || setup_error "${SCENARIO} needs pc-compute or pc-gpu"
@@ -2650,6 +2692,237 @@ scenario_imds_root_only() {
     imds_rules off "" ""
     check_not "[imds] off: the unit is no longer enabled" has_line "${IMDS_UNIT%.service}" "${S}/enabled-units"
 }
+# ---------------------------------------------------------------------------
+# A cluster whose only way out is a proxy
+# ---------------------------------------------------------------------------
+PROXY_URL=http://proxy.example.com:3128
+PROXY_ENV=/etc/aws-parallelcluster-monitoring/proxy.env
+DOCKER_DROPIN=/etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf
+# What the installer adds to NO_PROXY.
+DIRECT_HOSTS=localhost,127.0.0.1,169.254.169.254
+# The password of a proxy address that the installer must not keep: a word
+# that no output of an install and no file of the node holds. In two parts,
+# because the tree under test holds this file.
+PROXY_PASSWORD="not-for-any""-log"
+# proxy_line <source> <NO_PROXY>: the installer's line about the proxy.
+proxy_line() { echo "[monitoring-install] Proxy: ${PROXY_URL} ($1). No proxy for: $2"; }
+# proxy_saved <label> <NO_PROXY>: proxy.env holds the six proxy variables,
+# and root owns it, mode 0644.
+proxy_saved() {
+    printf 'HTTPS_PROXY=%s\nhttps_proxy=%s\nHTTP_PROXY=%s\nhttp_proxy=%s\nNO_PROXY=%s\nno_proxy=%s\n' \
+        "${PROXY_URL}" "${PROXY_URL}" "${PROXY_URL}" "${PROXY_URL}" "$2" "$2" > /w/proxy-env.want
+    check "[proxy] $1: ${PROXY_ENV} holds the six proxy variables, with NO_PROXY=$2" \
+        same_content /w/proxy-env.want "${PROXY_ENV}"
+    check_eq "[proxy] $1: ${PROXY_ENV}: owner, group and mode" "$(stat -c '%u:%g %a' "${PROXY_ENV}" 2>/dev/null)" "0:0 644"
+}
+# no_proxy_kept <label>: what a run without a proxy leaves. A head or login
+# node has the file, empty, because Compose needs it, and any other node has
+# none. Docker was neither asked for its proxy nor given one.
+no_proxy_kept() {
+    if [[ "${monitoring_node}" == 1 ]]; then
+        check_eq "[proxy] $1: ${PROXY_ENV}: owner, group, mode and size" \
+            "$(stat -c '%u:%g %a %s' "${PROXY_ENV}" 2>/dev/null)" "0:0 644 0"
+    else
+        check "[proxy] $1: no ${PROXY_ENV}" test ! -e "${PROXY_ENV}"
+    fi
+    check "[proxy] $1: no drop-in for the Docker daemon" test ! -e "${DOCKER_DROPIN}"
+    check_not "[proxy] $1: systemctl-calls has no 'restart docker'" has_line 'systemctl restart docker' "${S}/systemctl-calls"
+    check_not "[proxy] $1: docker-calls has no 'info --format {{.HTTPSProxy}}'" has_text '{{.HTTPSProxy}}' "${S}/docker-calls"
+    check_not "[proxy] $1: install log has no 'Proxy:' line" has_text '[monitoring-install] Proxy: ' "${LOG}"
+}
+# direct_requests <label>: every request that curl made to 127.0.0.1 and to
+# the instance metadata service had its host in no_proxy (stubs/curl).
+direct_requests() {
+    local all through
+    all="$(grep -c . "${S}/curl-no-proxy" 2>/dev/null || true)"
+    through="$(awk '{ if (index("," $2 ",", "," $1 ",") == 0) n++ } END { print n + 0 }' "${S}/curl-no-proxy" 2>/dev/null)"
+    if [[ "${ROLE}" == pc-compute ]]; then
+        # A ParallelCluster compute node asks neither.
+        echo "# info: $1: requests to 127.0.0.1 and to the instance metadata service: ${all:-0}"
+    else
+        check "[proxy] $1: curl made requests to 127.0.0.1 or to the instance metadata service (${all:-0})" \
+            test "${all:-0}" -gt 0
+    fi
+    check_eq "[proxy] $1: such requests without their host in no_proxy" "${through:-0}" 0
+}
+# rerun_installer <label>: install.sh in place with no proxy variable, as a
+# re-run through sudo. A RES desktop names its environment again.
+rerun_installer() {
+    if [[ "${ROLE}" == res-desktop ]]; then
+        RES_ENVIRONMENT_NAME=res-a installer "$1"
+    else
+        installer "$1"
+    fi
+}
+scenario_proxy() {
+    local file="${TREE}/compose/${compute_compose}" images first unit before want last_pull first_up
+    local compose=/usr/local/libexec/monitoring-installer-test/docker-compose
+    local boot_hosts="10.0.0.11,${DIRECT_HOSTS}"
+    [[ "${monitoring_node}" == 1 ]] && file="${TREE}/compose/head.yml"
+    # Each run below names the proxy that it gives the installer: nothing
+    # comes from the environment of the harness.
+    unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy NO_PROXY no_proxy MONITORING_PROXY_SOURCE
+
+    # A first boot with the proxy in the environment, as ParallelCluster
+    # gives a custom action the cluster's proxy.
+    rm -f "${S}/curl-no-proxy"
+    HTTPS_PROXY="${PROXY_URL}" NO_PROXY=10.0.0.11 post_install boot localtest
+    check_rc "[proxy] boot: post-install" "${rc}" /w/boot.out /w/boot.err
+    check "[proxy] boot: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    proxy_saved boot "${boot_hosts}"
+    want="$(proxy_line "from HTTPS_PROXY in the environment, saved in ${PROXY_ENV}" "${boot_hosts}")"
+    check "[proxy] boot: install log has '${want}'" has_line "${want}" "${LOG}"
+    check_not "[proxy] boot: install log has no WARN line about a proxy" \
+        grep -q -i -E '^\[monitoring-install\]\[WARN\] .*proxy' "${LOG}"
+    direct_requests boot
+    # The node has its images: nothing is pulled, and Docker is left alone.
+    check "[proxy] boot: no drop-in for the Docker daemon" test ! -e "${DOCKER_DROPIN}"
+    check_not "[proxy] boot: systemctl-calls has no 'restart docker'" has_line 'systemctl restart docker' "${S}/systemctl-calls"
+    role_checks
+    if [[ "${monitoring_node}" == 1 ]]; then
+        # role_checks ran 'compose config -q' on the rendered head.yml,
+        # which fails without the file.
+        check_eq "[proxy] boot: the services of compose/head.yml that name ${PROXY_ENV} as an env_file" \
+            "$("${compose}" -f "${file}" config --no-env-resolution --format json 2>/dev/null \
+                | jq -r --arg f "${PROXY_ENV}" '[.services | to_entries[] | select((.value.env_file // []) | map(.path) | index($f) != null) | .key] | sort | join(" ")')" \
+            "cloudwatch-exporter grafana prometheus"
+        check_eq "[proxy] boot: the services that get a proxy variable, as Compose reads the file" \
+            "$("${compose}" -f "${file}" config --format json 2>/dev/null \
+                | jq -r '[.services | to_entries[] | select((.value.environment // {}) | keys | any(test("(?i)_proxy$"))) | .key] | sort | join(" ")')" \
+            "cloudwatch-exporter grafana prometheus"
+        check_eq "[proxy] boot: their HTTPS_PROXY, HTTP_PROXY and NO_PROXY" \
+            "$("${compose}" -f "${file}" config --format json 2>/dev/null \
+                | jq -r '[.services["cloudwatch-exporter","grafana","prometheus"].environment | "\(.HTTPS_PROXY) \(.HTTP_PROXY) \(.NO_PROXY)"] | unique | join("; ")')" \
+            "${PROXY_URL} ${PROXY_URL} ${boot_hosts}"
+        check "[proxy] boot: prometheus.yml has EC2 service discoveries" \
+            grep -q -E '^ +region: ' "${TREE}/prometheus/prometheus.yml"
+        check_eq "[proxy] boot: EC2 service discoveries of prometheus.yml with 'proxy_from_environment: true'" \
+            "$(grep -c -E '^ +proxy_from_environment: true$' "${TREE}/prometheus/prometheus.yml" || true)" \
+            "$(grep -c -E '^ +region: ' "${TREE}/prometheus/prometheus.yml" || true)"
+        for unit in cluster-cost grafana-password-refresh grafana-cognito-refresh; do
+            check "[proxy] boot: /etc/systemd/system/${unit}.service has 'EnvironmentFile=-${PROXY_ENV}'" \
+                has_line "EnvironmentFile=-${PROXY_ENV}" "/etc/systemd/system/${unit}.service"
+        done
+        save_config proxy-boot
+    fi
+
+    # install.sh again, without the variable: sudo drops it.
+    before="$(stat -c '%i %Y' "${PROXY_ENV}" 2>/dev/null)"
+    rm -f "${S}/curl-no-proxy"
+    rerun_installer again
+    check_rc "[proxy] again: install.sh" "${rc}" /w/again.out
+    check "[proxy] again: output ends with '[monitoring-install] Done.'" ends_done /w/again.out
+    want="$(proxy_line "saved by an earlier run in ${PROXY_ENV}" "${boot_hosts}")"
+    check "[proxy] again: output has '${want}'" has_line "${want}" /w/again.out
+    proxy_saved again "${boot_hosts}"
+    check_eq "[proxy] again: ${PROXY_ENV} is not written again (inode and time)" \
+        "$(stat -c '%i %Y' "${PROXY_ENV}" 2>/dev/null)" "${before:-none}"
+    direct_requests again
+
+    # post-install.sh again, without the variable: the downloads use the
+    # saved proxy too.
+    rm -f "${S}/curl-no-proxy"
+    post_install rerun localtest
+    check_rc "[proxy] rerun: post-install" "${rc}" /w/rerun.out /w/rerun.err
+    check "[proxy] rerun: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check_eq "[proxy] rerun: the first line of post-install.sh's output" "$(head -n 1 /w/rerun.out)" \
+        "Using the proxy ${PROXY_URL}, which an earlier install saved in ${PROXY_ENV}"
+    check "[proxy] rerun: install log has '${want}'" has_line "${want}" "${LOG}"
+    proxy_saved rerun "${boot_hosts}"
+    check_eq "[proxy] rerun: ${PROXY_ENV} is not written again (inode and time)" \
+        "$(stat -c '%i %Y' "${PROXY_ENV}" 2>/dev/null)" "${before:-none}"
+    direct_requests rerun
+
+    # A node that has neither the file nor a variable, as on AWS PCS, where
+    # a node lifecycle action can't set one: the option names the proxy.
+    cp -f "${PROXY_ENV}" /w/proxy-env.boot 2>/dev/null
+    rm -f "${PROXY_ENV}"
+    post_install option localtest "--proxy=${PROXY_URL}"
+    check_rc "[proxy] option: post-install" "${rc}" /w/option.out /w/option.err
+    check "[proxy] option: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    proxy_saved option "${DIRECT_HOSTS}"
+    check "[proxy] option: the four lines of the proxy are those of the boot with the variable" \
+        bash -c "[[ -s /w/proxy-env.boot && \"\$(head -n 4 '${PROXY_ENV}')\" == \"\$(head -n 4 /w/proxy-env.boot)\" ]]"
+    want="$(proxy_line "from --proxy, saved in ${PROXY_ENV}" "${DIRECT_HOSTS}")"
+    check "[proxy] option: install log has '${want}'" has_line "${want}" "${LOG}"
+
+    # A Docker daemon that reaches no registry without the proxy, on a node
+    # without the stack's images. No variable: the saved proxy.
+    touch "${S}/images-missing" "${S}/pull-needs-proxy"
+    rm -f "${S}/pulled-images" "${S}/pull-attempts"
+    : > "${S}/docker-calls"
+    : > "${S}/systemctl-calls"
+    : > "${S}/sleep-calls"
+    post_install pull localtest
+    check_rc "[proxy] pull: post-install" "${rc}" /w/pull.out /w/pull.err
+    check "[proxy] pull: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    images="$("${compose}" -f "${file}" config --images 2>/dev/null)"
+    first="$(sed -n 's/^docker pull -q //p' "${S}/docker-calls" | head -n 1)"
+    check "[proxy] pull: the first image that was pulled is one of ${file##*/} (${first:-none})" \
+        grep -q -x -F -- "${first:-none}" <<<"${images}"
+    check_eq "[proxy] pull: pulls of ${first:-none}: one without the proxy, then one through it" "$(pulls_of "${first:-none}")" 2
+    check_eq "[proxy] pull: pulls in all (every other image once)" "$(all_pulls)" "$(($(grep -c . <<<"${images}") + 1))"
+    printf '%s\n' \
+        "# Written by the aws-parallelcluster-monitoring installer: the proxy of the" \
+        "# Docker daemon, after an image pull that failed without one." \
+        "[Service]" \
+        "Environment=\"HTTP_PROXY=${PROXY_URL}\"" \
+        "Environment=\"HTTPS_PROXY=${PROXY_URL}\"" \
+        "Environment=\"NO_PROXY=${DIRECT_HOSTS}\"" > /w/docker-dropin.want
+    check "[proxy] pull: ${DOCKER_DROPIN} gives the daemon the saved proxy" same_content /w/docker-dropin.want "${DOCKER_DROPIN}"
+    check_eq "[proxy] pull: ${DOCKER_DROPIN}: owner, group and mode" "$(stat -c '%u:%g %a' "${DOCKER_DROPIN}" 2>/dev/null)" "0:0 644"
+    check_eq "[proxy] pull: 'systemctl restart docker' calls" \
+        "$(grep -c -x -F 'systemctl restart docker' "${S}/systemctl-calls" || true)" 1
+    check_eq "[proxy] pull: the systemctl call before 'restart docker'" \
+        "$(grep -B 1 -x -F 'systemctl restart docker' "${S}/systemctl-calls" | head -n 1)" "systemctl daemon-reload"
+    check_eq "[proxy] pull: 'docker info --format {{.HTTPSProxy}}' calls" \
+        "$(grep -c -F '{{.HTTPSProxy}}' "${S}/docker-calls" || true)" 1
+    want="[monitoring-install] The Docker daemon had no proxy: it now has ${PROXY_URL} (${DOCKER_DROPIN}), and was restarted"
+    check "[proxy] pull: install log has '${want}'" has_line "${want}" "${LOG}"
+    check "[proxy] pull: install log has 'Could not pull ${first:-none} (…): trying again, through the proxy'" \
+        has_line "[monitoring-install] Could not pull ${first:-none} (${PULL_ERROR}): trying again, through the proxy" "${LOG}"
+    check_not "[proxy] pull: no wait before the second pull (no '… attempt 2 of 3 …' line, no 'sleep 15')" \
+        bash -c "grep -q -F 'attempt 2 of 3' '${LOG}' || grep -q -x -F 'sleep 15' '${S}/sleep-calls'"
+    last_pull="$(grep -n -E '^docker pull ' "${S}/docker-calls" | tail -n 1 | cut -d: -f1)"
+    first_up="$(grep -n -E '^docker compose .* up( |$)' "${S}/docker-calls" | head -n 1 | cut -d: -f1)"
+    check "[proxy] pull: every pull comes before the first 'compose … up'" \
+        test -n "${last_pull}" -a -n "${first_up}" -a "${last_pull:-0}" -lt "${first_up:-0}"
+    rm -f "${S}/pull-needs-proxy"
+
+    # A node without any proxy, as a new one: neither the file nor the
+    # drop-in. Its pulls fail once, and Docker is left as it is.
+    rm -f "${PROXY_ENV}" "${DOCKER_DROPIN}" "${S}/pulled-images" "${S}/pull-attempts"
+    echo 1 > "${S}/flaky-pull"
+    : > "${S}/docker-calls"
+    : > "${S}/systemctl-calls"
+    post_install none localtest
+    check_rc "[proxy] none: post-install" "${rc}" /w/none.out /w/none.err
+    check "[proxy] none: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    no_proxy_kept none
+    check_not "[proxy] none: post-install.sh names no saved proxy" has_text 'Using the proxy' /w/none.out
+    check_eq "[proxy] none: pulls (each image twice: its first pull fails)" "$(all_pulls)" "$((2 * $(grep -c . <<<"${images}")))"
+
+    # A proxy that needs credentials: its address is neither saved nor
+    # passed on, also when a pull fails, and it is in no output.
+    rm -f "${S}/pulled-images" "${S}/pull-attempts"
+    : > "${S}/docker-calls"
+    : > "${S}/systemctl-calls"
+    HTTPS_PROXY="http://user:${PROXY_PASSWORD}@proxy.example.com:3128" post_install credentials localtest
+    check_rc "[proxy] credentials: post-install" "${rc}" /w/credentials.out /w/credentials.err
+    check "[proxy] credentials: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    want="[monitoring-install][WARN] HTTPS_PROXY holds a proxy address with a user name or a password. Such an address is not saved in ${PROXY_ENV} and not given to the Docker daemon or to the monitoring stack, where local accounts could read it. The environment stays as it is, so this install uses it for its own downloads"
+    check "[proxy] credentials: install log has '[WARN] HTTPS_PROXY holds a proxy address with a user name or a password. …'" \
+        has_line "${want}" "${LOG}"
+    check_eq "[proxy] credentials: WARN lines about a proxy" \
+        "$(grep -c -i -E '^\[monitoring-install\]\[WARN\] .*proxy' "${LOG}" || true)" 1
+    no_proxy_kept credentials
+    check_eq "[proxy] credentials: pulls (each image twice: its first pull fails)" "$(all_pulls)" "$((2 * $(grep -c . <<<"${images}")))"
+    check_not "[proxy] credentials: the password is in no captured output, install log or record of a stub" \
+        grep -r -q -D skip -F -- "${PROXY_PASSWORD}" /w "${LOG}"
+    check_not "[proxy] credentials: the password is in no file under /etc, /run and ${TREE}" \
+        grep -r -q -D skip -F -- "${PROXY_PASSWORD}" /etc /run "${TREE}"
+    rm -f "${S}/flaky-pull" "${S}/images-missing"
+}
 # A node whose AMI has the container runtime: a first boot and a re-run,
 # both through the fast path, with no package-manager call.
 # What the installer installs in /usr/local/bin on a head or login node,
@@ -2739,6 +3012,7 @@ case "${SCENARIO}" in
     role-tag)               scenario_role_tag ;;
     stay-up)                scenario_stay_up ;;
     imds-root-only)         scenario_imds_root_only ;;
+    proxy)                  scenario_proxy ;;
     bake)                   scenario_bake ;;
     offline-boot)           scenario_offline_boot ;;
     baked-default)          scenario_baked_default ;;
