@@ -22,7 +22,8 @@ from . import test_queries as q
 # What the installer reads from its environment. A test sets what it needs;
 # nothing comes from the environment of whoever runs the tests: the proxy
 # variables are among them, on a workstation that has a proxy.
-INSTALLER_INPUTS = ("PROMETHEUS_RETENTION_SIZE", "PCS_CLUSTER_ID", "PCS_COMPUTE_NODE_GROUP_ID", "MONITORING_ROLE",
+INSTALLER_INPUTS = ("PROMETHEUS_RETENTION_SIZE", "PROMETHEUS_MEMORY_LIMIT", "PCS_CLUSTER_ID",
+                    "PCS_COMPUTE_NODE_GROUP_ID", "MONITORING_ROLE",
                     "MONITORING_OFFLINE", "MONITORING_NODE_TYPE_FILE", "MONITORING_COMPONENT_FILE",
                     "RES_ENVIRONMENT_NAME", "DCGM_EXPORTER_IMAGE", "MONITORING_IMDS_ROOT_ONLY",
                     "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy",

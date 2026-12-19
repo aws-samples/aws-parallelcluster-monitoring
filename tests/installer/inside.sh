@@ -133,8 +133,8 @@
 #                        Pre-baked runtime. Argument parsing: no arguments, an
 #                        empty ref, a third positional (WARN), options before
 #                        the ref, --role in every position, and unknown
-#                        options, sizes and proxy addresses (exit 2, nothing
-#                        fetched).
+#                        options, sizes, memory limits and proxy addresses
+#                        (exit 2, nothing fetched).
 #   retention            pc-head, pcs-login, pcsla-login. Pre-baked runtime.
 #                        The size cap on Prometheus data: the first boot
 #                        renders the default (a quarter of /var/lib/docker's
@@ -323,6 +323,29 @@
 #                        WARN line, nothing saved, no drop-in, and the
 #                        password in no captured output, install log,
 #                        record of a stub or file of the node.
+#   memory               pc-head, pcs-login, pcsla-login. Pre-baked runtime.
+#                        The memory limit of the prometheus container
+#                        (mem_limit in compose/head.yml). The first boot
+#                        renders the default, half of the node's memory in
+#                        MiB, and Compose gives it to the prometheus
+#                        service alone; PROMETHEUS_MEMORY_LIMIT=3GB on an
+#                        install.sh re-run renders 3072m and saves it; a
+#                        re-run without it and a post-install.sh re-run keep
+#                        it; --prometheus-memory-limit=2048MB renders 2048m;
+#                        3G in install.sh's environment fails before compose
+#                        up; 3G on a post-install.sh run (option or
+#                        environment) exits 2 before any download, and the
+#                        node stays as it was; removing
+#                        prometheus-memory.env and re-running restores the
+#                        default. Then the upgrade of a node whose
+#                        prometheus container has no limit, as one of an
+#                        earlier release (state/prometheus-memory: 0). When
+#                        Prometheus reports half of the default as its
+#                        resident memory (state/prometheus-rss), the default
+#                        applies. With nine tenths of it, the limit is the
+#                        node's whole memory, saved, with one WARN line that
+#                        gives both numbers, and a later run keeps it
+#                        without asking Prometheus.
 #
 # --offline and the AMI bake marker. bake, offline-boot and baked-default
 # run the AMI build component
@@ -557,7 +580,7 @@ case "${SCENARIO}" in
     opts)
         [[ "${ROLE}" == pc-compute ]] || setup_error "opts needs pc-compute"
         fake_runtime=1 ;;
-    retention|pushgateway)
+    retention|memory)
         [[ "${monitoring_node}" == 1 ]] || setup_error "${SCENARIO} needs a head or login role"
         fake_runtime=1 ;;
     apt-lock)
@@ -1247,7 +1270,7 @@ scenario_fail_early() {
 }
 
 # The options that the unknown-option message lists.
-OPTIONS_LIST="Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only, --proxy=URL"
+OPTIONS_LIST="Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE"
 fetched_localtest() { has_line "curl GET https://github.com/${SLUG}/archive/refs/tags/localtest.tar.gz rc=0" "${S}/curl-calls"; }
 # role_refused <label> <value>: --role with a bad value exits 2 before any
 # download, with its message and the usage line.
@@ -1292,7 +1315,8 @@ scenario_opts() {
     local err
     : > "${S}/curl-calls"
     : > "${S}/logger-calls"
-    for opt in --bogus --compute-failure=maybe --compute-failure --prometheus-retention-size= --prometheus-retention-size --offline=yes --imds-root-only=yes --proxy --proxy=; do
+    for opt in --bogus --compute-failure=maybe --compute-failure --prometheus-retention-size= --prometheus-retention-size --offline=yes --imds-root-only=yes --proxy --proxy= \
+               --prometheus-memory-limit --prometheus-memory-limit=; do
         post_install unknown localtest "${opt}"
         err=/w/unknown.err
         check_eq "[opts] '${opt}': rc" "${rc}" 2
@@ -1314,6 +1338,15 @@ scenario_opts() {
     check_eq "[opts] '--proxy=proxy.example.com:3128': rc" "${rc}" 2
     check "[opts] '--proxy=proxy.example.com:3128': stderr has \"ERROR: Invalid proxy address 'proxy.example.com:3128': …\"" \
         has_line "ERROR: Invalid proxy address 'proxy.example.com:3128': use http://<host>[:<port>] or https://<host>[:<port>], for example http://proxy.example.com:3128" /w/badproxy.err
+    # Nor does a memory limit that isn't one.
+    post_install badmemory localtest --prometheus-memory-limit=6G
+    check_eq "[opts] '--prometheus-memory-limit=6G': rc" "${rc}" 2
+    check "[opts] '--prometheus-memory-limit=6G': stderr has \"ERROR: Invalid Prometheus memory limit '6G': …\"" \
+        has_line "ERROR: Invalid Prometheus memory limit '6G': use a whole number followed by MB or GB, for example 6GB" /w/badmemory.err
+    PROMETHEUS_MEMORY_LIMIT=0GB post_install badmemory-env localtest
+    check_eq "[opts] PROMETHEUS_MEMORY_LIMIT=0GB: rc" "${rc}" 2
+    check "[opts] PROMETHEUS_MEMORY_LIMIT=0GB: stderr names '0GB'" \
+        has_line "ERROR: Invalid Prometheus memory limit '0GB': use a whole number followed by MB or GB, for example 6GB" /w/badmemory-env.err
     check "[opts] unknown options: no curl call" test ! -s "${S}/curl-calls"
     check "[opts] unknown options: ${TREE} doesn't exist" test ! -e "${TREE}"
     check "[opts] unknown options: no install log" test ! -e "${LOG}"
@@ -1467,118 +1500,159 @@ scenario_retention() {
 }
 
 # ---------------------------------------------------------------------------
-# --pushgateway / PUSHGATEWAY
+# --prometheus-memory-limit / PROMETHEUS_MEMORY_LIMIT
 # ---------------------------------------------------------------------------
-# pushgateway_state <label> <on|off> [output file]: what the last install
-# left for the Pushgateway. docker-calls and curl-calls hold that run only.
-pushgateway_state() {
-    local l="$1" want="$2" out="${3:-${LOG}}" cfg="${TREE}/prometheus/prometheus.yml"
-    local location="${TREE}/nginx/conf.d/pushgateway.location" calls="${S}/docker-calls" up_all reload removed
-    up_all="$(first_line "docker compose -f ${TREE}/compose/head.yml -p monitoring-head up -d" "${calls}")"
-    reload="$(first_line "docker exec nginx nginx -s reload" "${calls}")"
-    removed="$(first_line "${PUSHGATEWAY_RM}" "${calls}")"
-    check "[pushgateway] ${l}: docker-calls has the stack's 'up -d'" test -n "${up_all}"
-    check_eq "[pushgateway] ${l}: BEGIN and END pushgateway lines in prometheus.yml" \
-        "$(grep -c -x -E '  # (BEGIN|END) pushgateway' "${cfg}" || true)" 2
-    if [[ "${want}" == on ]]; then
-        check_eq "[pushgateway] ${l}: pushgateway jobs in prometheus.yml" "$(count_text "job_name: 'pushgateway'" "${cfg}")" 1
-        check_eq "[pushgateway] ${l}: drop rules between the BEGIN and END lines" \
-            "$(sed -n '/^  # BEGIN pushgateway$/,/^  # END pushgateway$/p' "${cfg}" | grep -c -x -F '        action: drop' || true)" 2
-        check "[pushgateway] ${l}: the job scrapes 127.0.0.1:9091" has_line "      - targets: ['127.0.0.1:9091']" "${cfg}"
-        check "[pushgateway] ${l}: nginx/conf.d/pushgateway.location is nginx/pushgateway.location" \
-            same_content "${TREE}/nginx/pushgateway.location" "${location}"
-        check_eq "[pushgateway] ${l}: its mode" "$(stat -c %a "${location}" 2>/dev/null)" 644
-        check "[pushgateway] ${l}: output has 'Pushgateway: on'" has_line '[monitoring-install] Pushgateway: on' "${out}"
-        check "[pushgateway] ${l}: the container is not removed" test -z "${removed}"
-        check "[pushgateway] ${l}: curl-calls has the DELETE of the legacy push group, which needs the Pushgateway" \
-            has_line 'curl DELETE http://127.0.0.1:9091/metrics/job/cost rc=0' "${S}/curl-calls"
+MEMF=/etc/aws-parallelcluster-monitoring/prometheus-memory.env
+# The node's memory, and the two limits that install.sh must compute from
+# it: half of it and the whole, in MiB.
+mem_total_kb="$(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo)"
+HALF_MIB=$((mem_total_kb / 2 / 1024))
+WHOLE_MIB=$((mem_total_kb / 1024))
+bad_memory_msg="Invalid Prometheus memory limit '3G': use a whole number followed by MB or GB, for example 6GB"
+NO_LIMIT_WARN='[monitoring-install][WARN] Prometheus has run without a memory limit'
+# The value of every mem_limit line of the rendered compose/head.yml.
+memory_limit() { sed -n -E 's/^ *mem_limit: //p' "${TREE}/compose/head.yml"; }
+# memory_state <label> <want MiB> <want saved value|none> [output file]
+memory_state() {
+    local l="$1" want="$2" saved="$3" out="${4:-${LOG}}"
+    check_eq "[memory] ${l}: mem_limit of compose/head.yml" "$(memory_limit)" "${want}m"
+    check_eq "[memory] ${l}: the services that Compose gives a memory limit, and the limit in bytes" \
+        "$(/usr/local/libexec/monitoring-installer-test/docker-compose -f "${TREE}/compose/head.yml" config --no-env-resolution --format json 2>/dev/null \
+            | jq -r '[.services | to_entries[] | select(.value.mem_limit != null) | "\(.key) \(.value.mem_limit)"] | join("; ")')" \
+        "prometheus $((want * 1048576))"
+    check "[memory] ${l}: output has 'Prometheus may use up to ${want} MiB of memory'" \
+        has_line "[monitoring-install] Prometheus may use up to ${want} MiB of memory" "${out}"
+    if [[ "${saved}" == none ]]; then
+        check "[memory] ${l}: no ${MEMF}" test ! -e "${MEMF}"
     else
-        check_eq "[pushgateway] ${l}: pushgateway jobs in prometheus.yml" "$(count_text "job_name: 'pushgateway'" "${cfg}")" 0
-        check_not "[pushgateway] ${l}: prometheus.yml names port 9091 nowhere outside its comments" \
-            grep -q -F '9091' <<<"$(grep -v -E '^ *#' "${cfg}")"
-        check "[pushgateway] ${l}: no nginx/conf.d/pushgateway.location" test ! -e "${location}"
-        check "[pushgateway] ${l}: output has 'Pushgateway: off (post-install.sh --pushgateway=on turns it on)'" \
-            has_line '[monitoring-install] Pushgateway: off (post-install.sh --pushgateway=on turns it on)' "${out}"
-        check "[pushgateway] ${l}: 'compose … rm --stop --force pushgateway' comes after the stack's 'up -d' and nginx's reload" \
-            test -n "${removed}" -a -n "${reload}" -a "${removed:-0}" -gt "${up_all:-0}" -a "${removed:-0}" -gt "${reload:-0}"
-        check_not "[pushgateway] ${l}: curl-calls has no request to the Pushgateway's port" \
-            grep -q -F 'http://127.0.0.1:9091/' "${S}/curl-calls"
+        check_eq "[memory] ${l}: ${MEMF}" "$(cat "${MEMF}" 2>/dev/null)" "PROMETHEUS_MEMORY_LIMIT=${saved}"
+        check_eq "[memory] ${l}: ${MEMF}: owner, group and mode" "$(stat -c '%u:%g %a' "${MEMF}" 2>/dev/null)" "0:0 644"
     fi
-    check_not "[pushgateway] ${l}: no 'docker rm', 'stop' or 'kill' of a container by name" \
-        grep -q -E '^docker (kill|stop|rm)( |$)' "${calls}"
-    save_config "pushgateway-${l}"
+    check_not "[memory] ${l}: no warning about a missing mem_limit line" has_text 'has no mem_limit line' "${out}"
 }
-# pushgateway_saved <label> <on|off>: the choice that the installer saved.
-pushgateway_saved() {
-    check_eq "[pushgateway] $1: ${PUSHGATEWAY_ENV} owner, group and mode" \
-        "$(stat -c '%u:%g %a' "${PUSHGATEWAY_ENV}" 2>/dev/null)" "0:0 644"
-    check_eq "[pushgateway] $1: ${PUSHGATEWAY_ENV}" "$(cat "${PUSHGATEWAY_ENV}" 2>/dev/null)" "PUSHGATEWAY=$2"
+# memory_refused <label> [env] <args...>: post-install.sh with 3G, as the
+# option or with 'env' as PROMETHEUS_MEMORY_LIMIT, exits 2 before any
+# download, and the node is as the last good run left it: the tree with its
+# rendered files, /usr/local/bin, prometheus-memory.env, the stack.
+memory_refused() {
+    local l="$1" tree_before bin_before
+    shift
+    tree_before="$(tree_digest "${TREE}")"
+    bin_before="$(tree_digest /usr/local/bin)"
+    : > "${S}/curl-calls"
+    : > "${S}/docker-calls"
+    if [[ "$1" == env ]]; then
+        shift
+        PROMETHEUS_MEMORY_LIMIT=3G post_install "${l}" "$@"
+    else
+        post_install "${l}" "$@"
+    fi
+    check_eq "[memory] ${l}: post-install.sh rc" "${rc}" 2
+    check "[memory] ${l}: stderr has 'ERROR: ${bad_memory_msg}'" has_line "ERROR: ${bad_memory_msg}" "/w/${l}.err"
+    check_not "[memory] ${l}: no FAILED banner (it stops before the EXIT trap is set)" has_text 'monitoring install FAILED' "/w/${l}.err"
+    check "[memory] ${l}: no curl call (nothing downloaded)" test ! -s "${S}/curl-calls"
+    check "[memory] ${l}: no docker call" test ! -s "${S}/docker-calls"
+    check "[memory] ${l}: no install log written" test ! -e "${LOG}"
+    check_eq "[memory] ${l}: ${TREE} unchanged (paths, modes, owners, mtimes, contents)" "$(tree_digest "${TREE}")" "${tree_before}"
+    check_eq "[memory] ${l}: /usr/local/bin unchanged" "$(tree_digest /usr/local/bin)" "${bin_before}"
+    check_eq "[memory] ${l}: mem_limit unchanged" "$(memory_limit)" 2048m
+    check_eq "[memory] ${l}: ${MEMF} unchanged" "$(cat "${MEMF}" 2>/dev/null)" "PROMETHEUS_MEMORY_LIMIT=2048MB"
+    check_eq "[memory] ${l}: work dirs left in /tmp" "$(workdirs_left)" 0
 }
-pushgateway_reset_calls() { : > "${S}/docker-calls"; : > "${S}/curl-calls"; }
-scenario_pushgateway() {
-    local before
-    unset PUSHGATEWAY
-    pushgateway_reset_calls
+scenario_memory() {
+    local rss_mib want
+    unset PROMETHEUS_MEMORY_LIMIT
+    echo "# info: MemTotal: ${mem_total_kb} kB; half of it ${HALF_MIB} MiB, the whole ${WHOLE_MIB} MiB"
     post_install boot localtest
-    check_rc "[pushgateway] boot: post-install" "${rc}" /w/boot.out /w/boot.err
-    check "[pushgateway] boot: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check_rc "[memory] boot: post-install" "${rc}" /w/boot.out /w/boot.err
+    check "[memory] boot: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
     role_checks
-    pushgateway_state boot off
-    check "[pushgateway] boot: no ${PUSHGATEWAY_ENV} (nothing was chosen)" test ! -e "${PUSHGATEWAY_ENV}"
+    memory_state boot "${HALF_MIB}" none
+    # A new node has no prometheus container: Docker says so, and
+    # Prometheus is not asked what it uses.
+    check "[memory] boot: docker-calls has 'inspect -f {{.HostConfig.Memory}} prometheus'" \
+        has_line 'docker inspect -f {{.HostConfig.Memory}} prometheus' "${S}/docker-calls"
+    check_not "[memory] boot: no request for Prometheus's own metrics" has_text 'http://127.0.0.1:9090/metrics ' "${S}/curl-calls"
 
-    # Turned on in place, as the README shows.
-    pushgateway_reset_calls
-    PUSHGATEWAY=on installer on
-    check_rc "[pushgateway] on: install.sh with PUSHGATEWAY=on" "${rc}" /w/on.out
-    check "[pushgateway] on: output ends with '[monitoring-install] Done.'" ends_done /w/on.out
-    pushgateway_state on on /w/on.out
-    pushgateway_saved on on
+    PROMETHEUS_MEMORY_LIMIT=3GB installer env3
+    check_rc "[memory] env3: install.sh" "${rc}" /w/env3.out
+    check "[memory] env3: output ends with '[monitoring-install] Done.'" ends_done /w/env3.out
+    memory_state env3 3072 3GB /w/env3.out
 
-    # Later runs keep it on: an install.sh re-run, and a post-install.sh
-    # re-run, which installs a new tree, as an upgrade does.
-    pushgateway_reset_calls
     installer keep
-    check_rc "[pushgateway] keep: install.sh without the variable" "${rc}" /w/keep.out
-    pushgateway_state keep on /w/keep.out
-    pushgateway_saved keep on
-    pushgateway_reset_calls
+    check_rc "[memory] keep: install.sh without the variable" "${rc}" /w/keep.out
+    memory_state keep 3072 3GB /w/keep.out
+
+    post_install reextract localtest
+    check_rc "[memory] reextract: post-install.sh re-run" "${rc}" /w/reextract.out /w/reextract.err
+    check "[memory] reextract: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    memory_state reextract 3072 3GB
+
+    post_install opt localtest --prometheus-memory-limit=2048MB
+    check_rc "[memory] opt: post-install.sh --prometheus-memory-limit=2048MB" "${rc}" /w/opt.out /w/opt.err
+    check "[memory] opt: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    memory_state opt 2048 2048MB
+
+    : > "${S}/docker-calls"
+    PROMETHEUS_MEMORY_LIMIT=3G installer bad-env
+    check_rc_nonzero "[memory] bad-env: install.sh with PROMETHEUS_MEMORY_LIMIT=3G" "${rc}"
+    check "[memory] bad-env: output has '[monitoring-install][ERROR] ${bad_memory_msg}'" \
+        has_line "[monitoring-install][ERROR] ${bad_memory_msg}" /w/bad-env.out
+    check_eq "[memory] bad-env: ${MEMF} unchanged" "$(cat "${MEMF}" 2>/dev/null)" "PROMETHEUS_MEMORY_LIMIT=2048MB"
+    check_eq "[memory] bad-env: mem_limit unchanged" "$(memory_limit)" 2048m
+    check_not "[memory] bad-env: no 'compose … up' call" grep -q -E '^docker compose .* up( |$)' "${S}/docker-calls"
+
+    memory_refused bad-opt localtest --prometheus-memory-limit=3G
+    memory_refused bad-env-post-install env localtest
+
+    rm -f "${MEMF}"
+    installer reset
+    check_rc "[memory] reset: install.sh after removing ${MEMF}" "${rc}" /w/reset.out
+    check "[memory] reset: output ends with '[monitoring-install] Done.'" ends_done /w/reset.out
+    memory_state reset "${HALF_MIB}" none /w/reset.out
+
+    # The upgrade of a node whose prometheus container has no limit, as one
+    # that an earlier release started, and whose Prometheus uses half of the
+    # default limit: the default applies.
+    echo 0 > "${S}/prometheus-memory"
+    printf '%.15e\n' "$((HALF_MIB * 1048576 / 2))" > "${S}/prometheus-rss"
+    : > "${S}/curl-calls"
+    post_install small localtest
+    check_rc "[memory] small: post-install" "${rc}" /w/small.out /w/small.err
+    check "[memory] small: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    memory_state small "${HALF_MIB}" none
+    check "[memory] small: Prometheus was asked for its own metrics" \
+        has_line 'curl GET http://127.0.0.1:9090/metrics rc=0' "${S}/curl-calls"
+    check_not "[memory] small: install log has no WARN line about a Prometheus without a limit" has_text "${NO_LIMIT_WARN}" "${LOG}"
+
+    # The same node with a Prometheus that uses nine tenths of the default
+    # limit: the upgrade doesn't put it under a limit that it exceeds.
+    rss_mib=$((HALF_MIB * 9 / 10))
+    printf '%.15e\n' "$((rss_mib * 1048576))" > "${S}/prometheus-rss"
+    echo "# info: Prometheus reports process_resident_memory_bytes $(cat "${S}/prometheus-rss")"
     post_install upgrade localtest
-    check_rc "[pushgateway] upgrade: post-install.sh re-run without the option" "${rc}" /w/upgrade.out /w/upgrade.err
-    check "[pushgateway] upgrade: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
-    pushgateway_state upgrade on
-    pushgateway_saved upgrade on
+    check_rc "[memory] upgrade: post-install" "${rc}" /w/upgrade.out /w/upgrade.err
+    check "[memory] upgrade: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    memory_state upgrade "${WHOLE_MIB}" "${WHOLE_MIB}MB"
+    want="${NO_LIMIT_WARN} and uses ${rss_mib} MiB, more than 80% of the default limit of ${HALF_MIB} MiB (half of this node's memory). So that this run doesn't put it under a limit that stops it, its limit is this node's whole memory, ${WHOLE_MIB} MiB, saved in ${MEMF}: for Prometheus, nothing changes. To set another limit, run post-install.sh with --prometheus-memory-limit=SIZE or install.sh with PROMETHEUS_MEMORY_LIMIT=SIZE: see 'Prometheus memory use' in README.md"
+    check "[memory] upgrade: install log has '[WARN] Prometheus has run without a memory limit and uses ${rss_mib} MiB, more than 80% of the default limit of ${HALF_MIB} MiB … its limit is this node's whole memory, ${WHOLE_MIB} MiB …'" \
+        has_line "${want}" "${LOG}"
+    check_eq "[memory] upgrade: WARN lines about a Prometheus without a limit" "$(grep -c -F -- "${NO_LIMIT_WARN}" "${LOG}" || true)" 1
 
-    # Off again, with the option.
-    pushgateway_reset_calls
-    post_install off localtest --pushgateway=off
-    check_rc "[pushgateway] off: post-install.sh --pushgateway=off" "${rc}" /w/off.out /w/off.err
-    check "[pushgateway] off: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
-    pushgateway_state off off
-    pushgateway_saved off off
-
-    # Another value stops post-install.sh before any download.
-    before="$(tree_digest "${TREE}")"
-    pushgateway_reset_calls
-    post_install bad-opt localtest --pushgateway=maybe
-    check_eq "[pushgateway] bad-opt: post-install.sh --pushgateway=maybe rc" "${rc}" 2
-    check "[pushgateway] bad-opt: stderr has \"ERROR: --pushgateway must be on or off, not 'maybe'\"" \
-        has_line "ERROR: --pushgateway must be on or off, not 'maybe'" /w/bad-opt.err
-    check "[pushgateway] bad-opt: no curl call (nothing downloaded)" test ! -s "${S}/curl-calls"
-    check "[pushgateway] bad-opt: no docker call" test ! -s "${S}/docker-calls"
-    check "[pushgateway] bad-opt: no install log written" test ! -e "${LOG}"
-    check_eq "[pushgateway] bad-opt: ${TREE} unchanged (paths, modes, owners, mtimes, contents)" "$(tree_digest "${TREE}")" "${before}"
-    pushgateway_saved bad-opt off
-
-    # And install.sh, in place, before it changes prometheus.yml or the stack.
-    before="$(sha256sum < "${TREE}/prometheus/prometheus.yml")"
-    pushgateway_reset_calls
-    PUSHGATEWAY=maybe installer bad-env
-    check_rc_nonzero "[pushgateway] bad-env: install.sh with PUSHGATEWAY=maybe" "${rc}"
-    check "[pushgateway] bad-env: output has \"[monitoring-install][ERROR] Invalid PUSHGATEWAY value 'maybe': use on or off\"" \
-        has_line "[monitoring-install][ERROR] Invalid PUSHGATEWAY value 'maybe': use on or off" /w/bad-env.out
-    check_not "[pushgateway] bad-env: no 'compose … up' call" grep -q -E '^docker compose .* up( |$)' "${S}/docker-calls"
-    check_eq "[pushgateway] bad-env: prometheus.yml unchanged" "$(sha256sum < "${TREE}/prometheus/prometheus.yml")" "${before}"
-    pushgateway_saved bad-env off
+    # The container that the upgrade made has the limit. A later run keeps
+    # the saved one, and asks neither Docker nor Prometheus.
+    echo "$((WHOLE_MIB * 1048576))" > "${S}/prometheus-memory"
+    : > "${S}/curl-calls"
+    : > "${S}/docker-calls"
+    installer after
+    check_rc "[memory] after: install.sh" "${rc}" /w/after.out
+    check "[memory] after: output ends with '[monitoring-install] Done.'" ends_done /w/after.out
+    memory_state after "${WHOLE_MIB}" "${WHOLE_MIB}MB" /w/after.out
+    check_not "[memory] after: output has no WARN line about a Prometheus without a limit" has_text "${NO_LIMIT_WARN}" /w/after.out
+    check_not "[memory] after: no request for Prometheus's own metrics" has_text 'http://127.0.0.1:9090/metrics ' "${S}/curl-calls"
+    check_not "[memory] after: docker-calls has no 'inspect -f {{.HostConfig.Memory}} prometheus'" \
+        has_text '{{.HostConfig.Memory}}' "${S}/docker-calls"
+    rm -f "${S}/prometheus-memory" "${S}/prometheus-rss"
 }
 
 # ---------------------------------------------------------------------------
@@ -3005,6 +3079,7 @@ case "${SCENARIO}" in
     fail-dcgm)              scenario_fail_dcgm ;;
     opts)                   scenario_opts ;;
     retention)              scenario_retention ;;
+    memory)                 scenario_memory ;;
     download-retry)         scenario_download_retry ;;
     pull-retry)             scenario_pull_retry ;;
     apt-lock)               scenario_apt_lock ;;

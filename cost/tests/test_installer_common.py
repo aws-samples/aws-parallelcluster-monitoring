@@ -2,9 +2,7 @@
 
   pick_os_script, detect_os     which OS script installs Docker
   prometheus_retention_size     the size cap on Prometheus data
-  set_scrape_block              the marked blocks of scrape jobs
-  pushgateway_choice, set_pushgateway, remove_pushgateway_container
-                                the Pushgateway, off by default
+  prometheus_memory_limit       the memory limit of the prometheus container
   detect_slurm_metrics_source   native Slurm metrics or the Slurm exporter
   compose_up_compute, installing_component
                                 the component that a kept failure names
@@ -361,368 +359,286 @@ class RetentionSizeTest(CommonCase):
         self.assertEqual(result.stdout, "")
 
 
-# A prometheus.yml with two marked blocks, and a snippet in the form of
-# prometheus/scrape-*.yml: a header comment, then unindented jobs.
-BLOCK_CONFIG = ("scrape_configs:\n"
-                "  # BEGIN alpha\n"
-                "  - job_name: 'old_alpha'\n"
-                "  # END alpha\n"
-                "\n"
-                "  # BEGIN beta\n"
-                "  # END beta\n"
-                "\n"
-                "  - job_name: 'other'\n")
-SNIPPET = ("#\n# A header comment.\n#\n\n# More of the header.\n"
-           "- job_name: 'new'\n"
-           "  static_configs:\n"
-           "    - targets: ['127.0.0.1:1']\n"
-           "\n"
-           "# A comment between two jobs.\n"
-           "- job_name: 'second'\n")
-SNIPPET_JOBS = ("  - job_name: 'new'\n"
-                "    static_configs:\n"
-                "      - targets: ['127.0.0.1:1']\n"
-                "\n"
-                "  # A comment between two jobs.\n"
-                "  - job_name: 'second'\n")
-PROMETHEUS_DIR = os.path.join(q.REPO, "prometheus")
-PUSHGATEWAY_SNIPPET = os.path.join(PROMETHEUS_DIR, "scrape-pushgateway.yml")
-PUSHGATEWAY_LOCATION = os.path.join(q.REPO, "nginx", "pushgateway.location")
-EMPTY_PUSHGATEWAY_BLOCK = "  # BEGIN pushgateway\n  # END pushgateway\n"
+# docker inspect -f '{{.HostConfig.Memory}}' prometheus prints
+# $STUB/prometheus-memory: the memory limit of the running container in
+# bytes, 0 for a container without one. Without that file it fails, as for a
+# container that doesn't exist. Any other call fails too.
+DOCKER_MEMORY = r'''#!/bin/bash
+echo "docker $*" >> "${STUB}/docker.log"
+if [[ "$*" != "inspect -f {{.HostConfig.Memory}} prometheus" || ! -e "${STUB}/prometheus-memory" ]]; then
+    echo "Error: No such object: prometheus" >&2
+    exit 1
+fi
+cat "${STUB}/prometheus-memory"
+'''
+# Prometheus's own metrics: curl prints $STUB/metrics for
+# http://127.0.0.1:9090/metrics. Without that file, exit 7: nothing listens.
+CURL_METRICS = r'''#!/bin/bash
+echo "curl $*" >> "${STUB}/curl.log"
+[[ "${*: -1}" == http://127.0.0.1:9090/metrics && -e "${STUB}/metrics" ]] || exit 7
+cat "${STUB}/metrics"
+'''
+METRICS_CALL = "curl -fsS --max-time 5 http://127.0.0.1:9090/metrics"
+MEMORY_CALL = "docker inspect -f {{.HostConfig.Memory}} prometheus"
+# /proc/meminfo. An instance with 8 GiB has 8007680 kB: half of it is
+# 3910 MiB, the whole 7820 MiB, and 80% of the half 3279945728 bytes.
+MEMINFO = ("MemTotal:        %s kB\nMemFree:          412344 kB\nMemAvailable:    6021120 kB\n"
+           "Buffers:            2088 kB\nSwapTotal:             0 kB\n")
+EIGHT_GIB_KB = 8007680
+# What Prometheus serves about itself. It prints a large number as Go does:
+# 3.5e+09.
+METRICS = ("# HELP process_open_fds Number of open file descriptors.\n# TYPE process_open_fds gauge\n"
+           "process_open_fds 57\n"
+           "# HELP process_resident_memory_bytes Resident memory size in bytes.\n"
+           "# TYPE process_resident_memory_bytes gauge\nprocess_resident_memory_bytes %s\n"
+           "# HELP process_virtual_memory_bytes Virtual memory size in bytes.\n"
+           "# TYPE process_virtual_memory_bytes gauge\nprocess_virtual_memory_bytes 9.9e+10\n")
+MEMORY_RE = "^[1-9][0-9]{0,8}(MB|GB)$"
+INVALID_LIMIT = ("[monitoring-install][ERROR] Invalid Prometheus memory limit '%s': use a whole number followed by "
+                 "MB or GB, for example 6GB\n")
+# The warning of an upgrade that finds a Prometheus without a limit that
+# uses more than 80% of the default one: resident, default and whole memory
+# in MiB, and the file.
+WITHOUT_A_LIMIT = (
+    "[monitoring-install][WARN] Prometheus has run without a memory limit and uses %d MiB, more than 80%% of the "
+    "default limit of %d MiB (half of this node's memory). So that this run doesn't put it under a limit that "
+    "stops it, its limit is this node's whole memory, %d MiB, saved in %s: for Prometheus, nothing changes. To set "
+    "another limit, run post-install.sh with --prometheus-memory-limit=SIZE or install.sh with "
+    "PROMETHEUS_MEMORY_LIMIT=SIZE: see 'Prometheus memory use' in README.md\n")
 
 
-class ScrapeBlockTest(CommonCase):
-    """set_scrape_block: the lines between two marker lines of a
-    prometheus.yml become the jobs of a snippet, or nothing."""
-
-    def setUp(self):
-        super().setUp()
-        self.config = self.box.write(os.path.join(self.box.dir, "prometheus.yml"), BLOCK_CONFIG, 0o640)
-        self.snippet = self.box.write(os.path.join(self.box.dir, "snippet.yml"), SNIPPET)
-
-    def block(self, *args):
-        result = self.bash('set_scrape_block "${@:2}"\n', self.config, *args)
-        self.assertEqual((result.stdout, result.stderr), ("", ""))
-        return result.returncode
-
-    def test_fill(self):
-        self.assertEqual(self.block("beta", self.snippet), 0)
-        self.assertEqual(q.read(self.config), BLOCK_CONFIG.replace(
-            "  # BEGIN beta\n", "  # BEGIN beta\n" + SNIPPET_JOBS))
-
-    def test_replace(self):
-        self.assertEqual(self.block("alpha", self.snippet), 0)
-        self.assertEqual(q.read(self.config), BLOCK_CONFIG.replace("  - job_name: 'old_alpha'\n", SNIPPET_JOBS))
-
-    def test_empty(self):
-        for args in (("alpha",), ("alpha", "")):
-            with self.subTest(args=args):
-                self.box.write(self.config, BLOCK_CONFIG, 0o640)
-                self.assertEqual(self.block(*args), 0)
-                self.assertEqual(q.read(self.config), BLOCK_CONFIG.replace("  - job_name: 'old_alpha'\n", ""))
-
-    def test_a_second_run_changes_nothing(self):
-        self.assertEqual(self.block("beta", self.snippet), 0)
-        filled = q.read(self.config)
-        self.assertEqual(self.block("beta", self.snippet), 0)
-        self.assertEqual(q.read(self.config), filled)
-        self.assertEqual(self.block("beta"), 0)
-        self.assertEqual(q.read(self.config), BLOCK_CONFIG)
-        self.assertEqual(self.block("beta"), 0)
-        self.assertEqual(q.read(self.config), BLOCK_CONFIG)
-
-    def test_the_file_is_rewritten_in_place(self):
-        # Prometheus's container mounts the directory, and reads the file as
-        # nobody: the mode and the inode stay.
-        before = os.stat(self.config)
-        self.assertEqual(self.block("beta", self.snippet), 0)
-        after = os.stat(self.config)
-        self.assertEqual((after.st_ino, stat.S_IMODE(after.st_mode)), (before.st_ino, 0o640))
-        self.assertEqual(os.listdir(self.box.tmp), [])
-
-    def test_without_both_marker_lines_the_file_stays_as_it_is(self):
-        for label, text in (("no BEGIN line", BLOCK_CONFIG.replace("  # BEGIN beta\n", "")),
-                            ("no END line", BLOCK_CONFIG.replace("  # END beta\n", "")),
-                            ("neither", "scrape_configs:\n  - job_name: 'mine'\n"),
-                            ("other indentation", BLOCK_CONFIG.replace("  # BEGIN beta", "# BEGIN beta")),
-                            ("a longer name", BLOCK_CONFIG.replace("# BEGIN beta", "# BEGIN beta2"))):
-            with self.subTest(config=label):
-                self.box.write(self.config, text, 0o640)
-                self.assertEqual(self.block("beta", self.snippet), 1)
-                self.assertEqual(q.read(self.config), text)
-        # The name is not a pattern.
-        self.box.write(self.config, BLOCK_CONFIG, 0o640)
-        self.assertEqual(self.block("b.ta", self.snippet), 1)
-        self.assertEqual(q.read(self.config), BLOCK_CONFIG)
-
-    def test_the_slurm_jobs_go_through_it(self):
-        # set_slurm_scrape_jobs, which install.sh calls, fills the block
-        # slurm_metrics.
-        native = os.path.join(PROMETHEUS_DIR, "scrape-slurm-native.yml")
-        results = []
-        for call in ('set_slurm_scrape_jobs "$2" "$3"\n', 'set_scrape_block "$2" slurm_metrics "$3"\n'):
-            self.box.write(self.config, q.read(os.path.join(PROMETHEUS_DIR, "prometheus.yml")))
-            result = self.bash(call, self.config, native)
-            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
-            results.append(q.read(self.config))
-        self.assertEqual(results[0], results[1])
-        self.assertIn("  - job_name: 'slurm_openmetrics_jobs_users_accts'\n", results[0])
-        self.assertNotIn("job_name: 'slurm_exporter'", results[0])
-
-    def test_the_pushgateway_block_of_both_configurations(self):
-        for name in ("prometheus.yml", "prometheus-pcs.yml"):
-            with self.subTest(config=name):
-                original = q.read(os.path.join(PROMETHEUS_DIR, name))
-                # As shipped, the block is there once, and empty.
-                self.assertEqual(original.count(EMPTY_PUSHGATEWAY_BLOCK), 1)
-                self.assertEqual(original.count("# BEGIN pushgateway"), 1)
-                self.box.write(self.config, original)
-                self.assertEqual(self.block("pushgateway", PUSHGATEWAY_SNIPPET), 0)
-                filled = q.read(self.config)
-                self.assertIn("  # BEGIN pushgateway\n  - job_name: 'pushgateway'\n    honor_labels: true\n", filled)
-                self.assertIn("        action: drop\n  # END pushgateway\n", filled)
-                self.assertEqual(self.block("pushgateway"), 0)
-                self.assertEqual(q.read(self.config), original)
-
-
-class PushgatewayChoiceTest(CommonCase):
-    """pushgateway_choice, with MONITORING_ETC_DIR in the sandbox: off unless
-    the operator turns the Pushgateway on, and the choice is kept."""
+class MemoryLimitTest(CommonCase):
+    """prometheus_memory_limit, with MONITORING_ETC_DIR and /proc/meminfo in
+    the sandbox, and stubs of docker and curl."""
 
     def setUp(self):
         super().setUp()
+        self.box.relocate(["installer/common.sh"], ["/proc/meminfo"])
+        self.box.stub("docker", DOCKER_MEMORY)
+        self.box.stub("curl", CURL_METRICS)
         self.etc = os.path.join(self.box.dir, "etc")
-        self.env_file = os.path.join(self.etc, "pushgateway.env")
+        self.env_file = os.path.join(self.etc, "prometheus-memory.env")
+        self.meminfo = self.box.path("/proc/meminfo")
+        self.box.write(self.meminfo, MEMINFO % EIGHT_GIB_KB)
 
-    def choice(self, **env):
-        return self.bash('MONITORING_ETC_DIR="$2"\npushgateway_choice\n', self.etc, env=env)
+    def limit(self, options=(), **env):
+        return self.bash('MONITORING_ETC_DIR="$2"\nprometheus_memory_limit\n', self.etc, env=env,
+                         tree=self.box.tree, options=list(options))
 
-    def assert_choice(self, result, value):
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, value + "\n", ""))
+    def assert_limit(self, result, limit):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, limit + "\n")
 
-    def test_off_by_default_and_nothing_is_saved(self):
-        for env in ({}, {"PUSHGATEWAY": ""}):
-            with self.subTest(environment=env):
-                self.assert_choice(self.choice(**env), "off")
-                self.assertFalse(os.path.exists(self.etc))
+    def running(self, memory, resident=None):
+        """The prometheus container: its memory limit in bytes, and what
+        Prometheus reports as its resident memory (None: no answer)."""
+        self.state("prometheus-memory", "%s\n" % memory)
+        self.forget("metrics", "docker.log", "curl.log")
+        if resident is not None:
+            self.state("metrics", METRICS % resident)
 
-    def test_a_given_value_is_printed_and_saved(self):
-        for value in ("on", "off", "on"):
-            with self.subTest(value=value):
-                self.assert_choice(self.choice(PUSHGATEWAY=value), value)
-                self.assertEqual(q.read(self.env_file), "PUSHGATEWAY=%s\n" % value)
+    def test_a_given_limit_is_printed_in_mib_and_saved(self):
+        # Neither the node's memory, Docker nor Prometheus is asked.
+        os.remove(self.meminfo)
+        self.running(0, "7e+09")
+        for given, limit in (("6GB", "6144m"), ("512MB", "512m"), ("1GB", "1024m"), ("3910MB", "3910m"),
+                             ("1MB", "1m"), ("999999999GB", "1023999998976m")):
+            with self.subTest(given=given):
+                result = self.limit(PROMETHEUS_MEMORY_LIMIT=given)
+                self.assert_limit(result, limit)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(q.read(self.env_file), "PROMETHEUS_MEMORY_LIMIT=%s\n" % given)
                 self.assertEqual(stat.S_IMODE(os.stat(self.env_file).st_mode), 0o644)
-                self.assertEqual(os.listdir(self.etc), ["pushgateway.env"])
-                # Later runs keep it, without the variable.
-                self.assert_choice(self.choice(), value)
+                self.assertEqual(os.listdir(self.etc), ["prometheus-memory.env"])
         self.assertEqual(stat.S_IMODE(os.stat(self.etc).st_mode), 0o755)
+        self.assertEqual(self.box.calls("docker") + self.box.calls("curl"), [])
 
-    def test_another_value_dies_and_keeps_the_saved_one(self):
-        self.box.write(self.env_file, "PUSHGATEWAY=on\n")
-        for value in ("maybe", "ON", "1", "true", "on ", " off", "off;id"):
-            with self.subTest(value=value):
-                result = self.choice(PUSHGATEWAY=value)
+    def test_an_invalid_limit_dies_and_keeps_the_saved_one(self):
+        self.box.write(self.env_file, "PROMETHEUS_MEMORY_LIMIT=6GB\n")
+        for given in ("6G", "0GB", "1.5GB", "6gb", "GB", "6 GB", "-1GB", "6GB ", "06GB", "6TB", "6KB", "6B", "6GiB",
+                      "6144", "6144m", "1234567890MB", "6GB;id"):
+            with self.subTest(given=given):
+                result = self.limit(PROMETHEUS_MEMORY_LIMIT=given)
                 self.assertEqual(result.returncode, 1)
-                self.assertEqual(result.stderr, "[monitoring-install][ERROR] Invalid PUSHGATEWAY value '%s': use on "
-                                                "or off\n" % value)
+                self.assertEqual(result.stderr, INVALID_LIMIT % given)
                 self.assertEqual(result.stdout, "")
-                self.assertEqual(q.read(self.env_file), "PUSHGATEWAY=on\n")
+                self.assertEqual(q.read(self.env_file), "PROMETHEUS_MEMORY_LIMIT=6GB\n")
 
-    def test_a_saved_file_without_a_valid_line_warns_and_gives_off(self):
-        for text in ("PUSHGATEWAY=maybe\n", "PUSHGATEWAY=\n", "# no choice\n", "",
-                     "PUSHGATEWAY=on\nPUSHGATEWAY=oops\n"):
+    def test_post_install_has_the_same_pattern(self):
+        # post-install.sh checks the option before it downloads the tree.
+        self.assertIn("    local re='%s'\n" % MEMORY_RE, function_text("installer/common.sh", "prometheus_memory_limit"))
+        self.assertEqual(q.read(POST_INSTALL).count("\nmemory_re='%s'\n" % MEMORY_RE), 1)
+
+    def test_the_saved_limit_is_used(self):
+        self.box.write(self.env_file, "PROMETHEUS_MEMORY_LIMIT=6GB\n")
+        os.remove(self.meminfo)
+        self.running(0, "7e+09")
+        result = self.limit()
+        self.assert_limit(result, "6144m")
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(self.box.calls("docker") + self.box.calls("curl"), [])
+
+    def test_a_given_limit_replaces_the_saved_one(self):
+        self.box.write(self.env_file, "PROMETHEUS_MEMORY_LIMIT=6GB\n")
+        self.assert_limit(self.limit(PROMETHEUS_MEMORY_LIMIT="4096MB"), "4096m")
+        self.assertEqual(q.read(self.env_file), "PROMETHEUS_MEMORY_LIMIT=4096MB\n")
+        self.assert_limit(self.limit(), "4096m")
+
+    def test_an_invalid_saved_line_warns_and_falls_back_to_the_default(self):
+        for text in ("PROMETHEUS_MEMORY_LIMIT=6G\n", "PROMETHEUS_MEMORY_LIMIT=\n", "# no limit\n", "",
+                     "PROMETHEUS_MEMORY_LIMIT=6144m\n", "PROMETHEUS_MEMORY_LIMIT=6GB\nPROMETHEUS_MEMORY_LIMIT=oops\n"):
             with self.subTest(saved=text):
                 self.box.write(self.env_file, text)
-                result = self.choice()
-                self.assertEqual((result.returncode, result.stdout), (0, "off\n"))
-                self.assertEqual(result.stderr, "[monitoring-install][WARN] Ignoring %s: no valid PUSHGATEWAY line\n"
-                                 % self.env_file)
+                result = self.limit()
+                self.assert_limit(result, "3910m")
+                self.assertEqual(result.stderr, "[monitoring-install][WARN] Ignoring %s: no valid "
+                                                "PROMETHEUS_MEMORY_LIMIT line\n" % self.env_file)
                 self.assertEqual(q.read(self.env_file), text)
 
-    def test_the_last_saved_line_counts(self):
-        self.box.write(self.env_file, "PUSHGATEWAY=off\nPUSHGATEWAY=on\n")
-        self.assert_choice(self.choice(), "on")
+    def test_the_default_is_half_of_the_nodes_memory_in_whole_mib(self):
+        # A new node has no prometheus container: Prometheus is not asked.
+        for kb, limit in ((EIGHT_GIB_KB, "3910m"), (3924480, "1916m"), (16000000, "7812m"), (129108548, "63041m"),
+                          (4096, "2m"), (2047999, "999m")):
+            with self.subTest(kb=kb):
+                self.forget("docker.log")
+                self.box.write(self.meminfo, MEMINFO % kb)
+                result = self.limit()
+                self.assert_limit(result, limit)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(self.box.calls("docker"), [MEMORY_CALL])
+                self.assertEqual(self.box.calls("curl"), [])
+                # The default is computed at every run, and not saved.
+                self.assertFalse(os.path.exists(self.etc))
 
-    def test_a_value_that_cannot_be_saved_dies(self):
+    def test_memory_that_cannot_be_read_dies(self):
+        for label, text in (("no file", None), ("no MemTotal line", "MemFree:  412344 kB\n"),
+                            ("not a number", "MemTotal:  unknown kB\n"), ("zero", "MemTotal:  0 kB\n")):
+            with self.subTest(meminfo=label):
+                if text is None:
+                    os.remove(self.meminfo)
+                else:
+                    self.box.write(self.meminfo, text)
+                result = self.limit()
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "[monitoring-install][ERROR] Could not read this node's memory "
+                                                "(MemTotal) from %s\n" % self.meminfo)
+                self.assertEqual(result.stdout, "")
+
+    def test_a_prometheus_without_a_limit_that_uses_most_of_the_default_gets_the_whole_memory(self):
+        # An upgrade from a release that set no limit: half of the memory
+        # would stop a Prometheus that already uses that much.
+        self.running(0, "3.5e+09")
+        result = self.limit()
+        self.assert_limit(result, "7820m")
+        self.assertEqual(result.stderr, WITHOUT_A_LIMIT % (3337, 3910, 7820, self.env_file))
+        self.assertEqual(q.read(self.env_file), "PROMETHEUS_MEMORY_LIMIT=7820MB\n")
+        self.assertEqual(stat.S_IMODE(os.stat(self.env_file).st_mode), 0o644)
+        self.assertEqual(os.listdir(self.etc), ["prometheus-memory.env"])
+        self.assertEqual(self.box.calls("docker"), [MEMORY_CALL])
+        self.assertEqual(self.box.calls("curl"), [METRICS_CALL])
+
+    def test_later_runs_keep_that_limit(self):
+        self.running(0, "3.5e+09")
+        self.assert_limit(self.limit(), "7820m")
+        # The container that this run made has the limit, and Prometheus
+        # still uses as much.
+        self.running(7820 * 1048576, "3.5e+09")
+        result = self.limit()
+        self.assert_limit(result, "7820m")
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(self.box.calls("docker") + self.box.calls("curl"), [])
+
+    def test_above_80_percent_of_the_default_and_not_at_it(self):
+        # 80% of 3910 MiB is 3279945728 bytes.
+        for resident, limit in (("3279945729", "7820m"), ("3.279945729e+09", "7820m"), ("3279945728", "3910m"),
+                                ("3.279945728e+09", "3910m"), ("4.2e+09", "7820m"), ("9e+10", "7820m"),
+                                ("1.31072e+08", "3910m"), ("0", "3910m")):
+            with self.subTest(resident=resident):
+                if os.path.exists(self.env_file):
+                    os.remove(self.env_file)
+                self.running(0, resident)
+                result = self.limit()
+                self.assert_limit(result, limit)
+                self.assertEqual(os.path.exists(self.env_file), limit == "7820m")
+                self.assertEqual(result.stderr == "", limit == "3910m")
+                self.assertEqual(self.box.calls("curl"), [METRICS_CALL])
+
+    def test_a_container_with_a_limit_is_not_asked_for_its_memory(self):
+        # This release made it: the default applies, whatever it uses.
+        for memory in (3910 * 1048576, 7820 * 1048576, 1):
+            with self.subTest(memory=memory):
+                self.running(memory, "7e+09")
+                result = self.limit()
+                self.assert_limit(result, "3910m")
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(self.box.calls("curl"), [])
+                self.assertFalse(os.path.exists(self.etc))
+
+    def test_a_prometheus_that_does_not_say_what_it_uses_gets_the_default(self):
+        cases = (("no answer", None), ("no such series", METRICS.replace("process_resident_memory_bytes", "other")),
+                 ("not a number", METRICS % "NaN"), ("a negative number", METRICS % "-3.5e+09"),
+                 ("no value", METRICS % ""), ("an empty answer", ""))
+        for label, metrics in cases:
+            with self.subTest(prometheus=label):
+                self.running(0)
+                if metrics is not None:
+                    self.state("metrics", metrics)
+                result = self.limit()
+                self.assert_limit(result, "3910m")
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(self.box.calls("curl"), [METRICS_CALL])
+                self.assertFalse(os.path.exists(self.etc))
+
+    def test_only_the_answer_0_is_a_container_without_a_limit(self):
+        for answer in ("", "<no value>", "00", "0 0", "unlimited"):
+            with self.subTest(answer=answer):
+                self.running(answer, "7e+09")
+                result = self.limit()
+                self.assert_limit(result, "3910m")
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(self.box.calls("curl"), [])
+                self.assertFalse(os.path.exists(self.etc))
+
+    def test_a_given_and_a_saved_limit_win_over_the_running_prometheus(self):
+        self.running(0, "7e+09")
+        self.assert_limit(self.limit(PROMETHEUS_MEMORY_LIMIT="2GB"), "2048m")
+        self.assert_limit(self.limit(), "2048m")
+        self.assertEqual(self.box.calls("docker") + self.box.calls("curl"), [])
+
+    def test_a_limit_that_cannot_be_saved_dies(self):
         # A file where the directory would be.
         self.box.write(self.etc, "")
-        result = self.choice(PUSHGATEWAY="on")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("[monitoring-install][ERROR] Could not save the Pushgateway choice to %s\n" % self.env_file,
-                      result.stderr)
-        self.assertEqual(result.stdout, "")
+        self.running(0, "3.5e+09")
+        for label, env in (("given", {"PROMETHEUS_MEMORY_LIMIT": "6GB"}), ("the whole memory", {})):
+            with self.subTest(limit=label):
+                result = self.limit(**env)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("[monitoring-install][ERROR] Could not save the Prometheus memory limit to %s\n"
+                              % self.env_file, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertNotIn("[WARN]", result.stderr)
 
+    def test_under_bash_x_the_metrics_are_not_in_the_trace(self):
+        # post-install.sh runs the installer under bash -x, and Prometheus
+        # serves thousands of lines about itself.
+        self.running(0, "3.5e+09")
+        result = self.limit(options=["-x"])
+        self.assert_limit(result, "7820m")
+        self.assertIn("[monitoring-install][WARN] Prometheus has run without a memory limit", result.stderr)
+        self.assertNotIn("process_open_fds", result.stderr)
+        self.assertNotIn("process_virtual_memory_bytes", result.stderr)
 
-class SetPushgatewayTest(CommonCase):
-    """set_pushgateway on a tree with the repository's files: the scrape job,
-    the nginx route and the Compose profile, all three or none. With the
-    Pushgateway off, nothing of the stack listens on 127.0.0.1:9091, so
-    neither a scrape job nor a route may name that port."""
-
-    def setUp(self):
-        super().setUp()
-        self.home = os.path.join(self.box.dir, "home")
-        self.config = os.path.join(self.home, "prometheus", "prometheus.yml")
-        self.location = os.path.join(self.home, "nginx", "conf.d", "pushgateway.location")
-        self.box.write(os.path.join(self.home, "prometheus", "scrape-pushgateway.yml"), q.read(PUSHGATEWAY_SNIPPET))
-        self.box.write(os.path.join(self.home, "nginx", "pushgateway.location"), q.read(PUSHGATEWAY_LOCATION))
-        self.box.write(os.path.join(self.home, "nginx", "conf.d", "nginx.conf"), "server {}\n")
-        self.use("prometheus.yml")
-
-    def use(self, name):
-        """The tree's prometheus.yml is a copy of the repository's file."""
-        self.original = q.read(os.path.join(PROMETHEUS_DIR, name))
-        self.box.write(self.config, self.original)
-
-    def set(self, state, **env):
-        """Returns (the result, COMPOSE_PROFILES as a child process sees it:
-        None when it isn't exported)."""
-        result = self.bash('MONITORING_HOME="$2"\nset_pushgateway "$3"\n'
-                           'bash -c \'echo "profiles=${COMPOSE_PROFILES-not exported}"\'\n', self.home, state, env=env)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        lines = result.stdout.split("\n")
-        self.assertEqual(lines[-1], "")
-        self.assertTrue(lines[-2].startswith("profiles="), result.stdout)
-        result.stdout = "\n".join(lines[:-2] + [""])
-        profiles = lines[-2][len("profiles="):]
-        return result, None if profiles == "not exported" else profiles
-
-    def test_on(self):
-        for name in ("prometheus.yml", "prometheus-pcs.yml"):
-            with self.subTest(config=name):
-                self.use(name)
-                result, profiles = self.set("on")
-                self.assertEqual((result.stdout, result.stderr), ("[monitoring-install] Pushgateway: on\n", ""))
-                self.assertEqual(profiles, "pushgateway")
-                self.assertEqual(q.read(self.location), q.read(PUSHGATEWAY_LOCATION))
-                self.assertEqual(stat.S_IMODE(os.stat(self.location).st_mode), 0o644)
-                job = q.jobs(q.read(self.config))["pushgateway"]
-                self.assertIn("      - targets: ['127.0.0.1:9091']\n", job)
-                self.assertEqual(job.count("action: drop\n"), 2)
-                self.assertEqual(q.read(self.config).count("- job_name: 'pushgateway'"), 1)
-
-    def test_off(self):
-        for name in ("prometheus.yml", "prometheus-pcs.yml"):
-            with self.subTest(config=name):
-                self.use(name)
-                result, profiles = self.set("off")
-                self.assertEqual((result.stdout, result.stderr), (
-                    "[monitoring-install] Pushgateway: off (post-install.sh --pushgateway=on turns it on)\n", ""))
-                # Exported and empty: a profile in the caller's environment
-                # can't start the container.
-                self.assertEqual(profiles, "")
-                self.assertFalse(os.path.exists(self.location))
-                self.assertEqual(q.read(self.config), self.original)
-                self.assertNotIn("9091", q.without_comments(q.read(self.config)))
-
-    def test_off_after_on_removes_all_three(self):
-        _, profiles = self.set("on")
-        self.assertEqual(profiles, "pushgateway")
-        _, profiles = self.set("off", COMPOSE_PROFILES="pushgateway")
-        self.assertEqual(profiles, "")
-        self.assertFalse(os.path.exists(self.location))
-        self.assertEqual(q.read(self.config), self.original)
-        self.assertEqual(os.listdir(os.path.dirname(self.location)), ["nginx.conf"])
-
-    def test_on_twice_keeps_one_job(self):
-        self.set("on")
-        once = q.read(self.config)
-        self.set("on")
-        self.assertEqual(q.read(self.config), once)
-
-    def test_a_configuration_without_the_block_is_left_alone_with_a_warning(self):
-        # A prometheus.yml that the operator maintains.
-        own = "scrape_configs:\n  - job_name: 'mine'\n"
-        block = "(the lines '  # BEGIN pushgateway' and '  # END pushgateway'): keeping its scrape jobs as they are."
-        for state, advice in (("on", "To scrape the Pushgateway, add the job of %s to it"
-                               % os.path.join(self.home, "prometheus", "scrape-pushgateway.yml")),
-                              ("off", "The Pushgateway is off, so nothing of the stack listens on 127.0.0.1:9091: "
-                                      "remove a job that scrapes that port")):
-            with self.subTest(state=state):
-                self.box.write(self.config, own)
-                result, profiles = self.set(state)
-                self.assertEqual(result.stderr, "[monitoring-install][WARN] %s has no pushgateway block %s %s\n"
-                                 % (self.config, block, advice))
-                self.assertEqual(q.read(self.config), own)
-                # The route and the profile still follow the choice.
-                self.assertEqual((profiles, os.path.exists(self.location)),
-                                 ("pushgateway", True) if state == "on" else ("", False))
-
-
-# Records its arguments in $STUB/docker.log, and exits with the status in
-# $STUB/docker-rc (default 0).
-DOCKER_RC = r'''#!/bin/bash
-echo "docker $*" >> "${STUB}/docker.log"
-exit "$(cat "${STUB}/docker-rc" 2>/dev/null || echo 0)"
-'''
-
-
-class RemovePushgatewayContainerTest(CommonCase):
-    """remove_pushgateway_container: Compose leaves a container alone when
-    its service's profile isn't active, so the installer removes it."""
-
-    def setUp(self):
-        super().setUp()
-        self.box.stub("docker", DOCKER_RC)
-
-    def remove(self):
-        return self.bash('MONITORING_HOME="$2"\nremove_pushgateway_container\n', "/opt/tree")
-
-    def test_the_container_of_the_installers_project_is_stopped_and_removed(self):
-        result = self.remove()
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
-        self.assertEqual(self.box.calls("docker"), [
-            "docker compose -f /opt/tree/compose/head.yml -p monitoring-head rm --stop --force pushgateway"])
-
-    def test_a_failure_only_warns(self):
-        self.state("docker-rc", "1\n")
-        result = self.remove()
-        self.assertEqual((result.returncode, result.stdout), (0, ""))
-        self.assertEqual(result.stderr, "[monitoring-install][WARN] Could not remove the Pushgateway's container: "
-                                        "it may still run, without a route in nginx or a scrape job in Prometheus. "
-                                        "See 'docker ps -a'\n")
-
-
-class PushgatewayInstallOrderTest(unittest.TestCase):
-    """Where install.sh calls the four functions."""
-
-    def setUp(self):
-        self.lines = [line.strip() for line in q.read(os.path.join(q.REPO, "installer", "install.sh")).split("\n")]
-
-    def index(self, line):
-        self.assertEqual(self.lines.count(line), 1, line)
-        return self.lines.index(line)
-
-    def test_the_choice_is_read_before_anything_changes(self):
-        # An invalid value stops the install with prometheus.yml and the
-        # stack as the last good run left them.
-        choice = self.index('pushgateway="$(pushgateway_choice)"')
-        changes = [i for i, line in enumerate(self.lines)
-                   if line.startswith(("sed -i ", "cp ", "set_", "add_res_scrape_job ", "docker compose"))]
-        self.assertLess(choice, min(i for i in changes if "prometheus" in self.lines[i] or "docker" in self.lines[i]))
-
-    def test_the_files_are_set_before_the_stack_starts(self):
-        set_files = self.index('set_pushgateway "${pushgateway}"')
-        first_compose = next(i for i, line in enumerate(self.lines) if line.startswith("docker compose"))
-        self.assertLess(set_files, first_compose)
-        # After the platform's configuration is in place, and before the RES
-        # job is appended to the end of the file.
-        self.assertLess(self.index('cp "${MONITORING_HOME}/prometheus/prometheus-pcs.yml" \\'), set_files)
-        self.assertLess(set_files, self.index('add_res_scrape_job "${MONITORING_HOME}/prometheus/prometheus.yml" \\'))
-
-    def test_the_container_is_removed_last_and_only_when_off(self):
-        remove = self.index("remove_pushgateway_container")
-        self.assertEqual(self.lines[remove - 1:remove + 2],
-                         ['if [[ "${pushgateway}" != on ]]; then', "remove_pushgateway_container", "fi"])
-        # After nginx and Prometheus have loaded a configuration without
-        # the route and the scrape job.
-        self.assertLess(self.index("reload_nginx"), remove)
-        self.assertLess(self.index("reload_prometheus_load_rules"), remove)
-
-    def test_the_legacy_push_group_is_deleted_only_when_on(self):
-        delete = self.index("delete_legacy_cost_push_group")
-        self.assertEqual(self.lines[delete - 1:delete + 2],
-                         ['if [[ "${pushgateway}" == on ]]; then', "delete_legacy_cost_push_group", "fi"])
+    def test_compose_has_one_memory_limit_which_the_installer_sets(self):
+        # installer/install.sh finds the line by its key, so that a re-run
+        # in place sets the limit again: no other service may have one.
+        text = q.read(HEAD_YML)
+        self.assertEqual(re.findall(r"^ *mem_limit:.*$", text, re.M), ["    mem_limit: __PROMETHEUS_MEMORY_LIMIT__"])
+        service = re.search(r"^  prometheus:\n(?:    .*\n|\n)+", text, re.M).group(0)
+        self.assertIn("    mem_limit: __PROMETHEUS_MEMORY_LIMIT__\n", service)
+        self.assertNotIn("memswap_limit", text)
+        install = q.read(INSTALL_SH)
+        self.assertEqual(install.count('prometheus_memory="$(prometheus_memory_limit)"\n'), 1)
+        self.assertEqual(install.count("sed -i -E \"s|^( *mem_limit: ).*$|\\1${prometheus_memory}|\" "), 1)
 
 
 # slurmctld's metrics endpoint. Records the URL in $STUB/curl.log. The first

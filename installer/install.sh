@@ -157,10 +157,11 @@ case "${PLATFORM_NODE_TYPE}" in
         # before prometheus.yml changes, so an invalid value stops the install
         # with the file as the last good run left it.
         prometheus_retention="$(prometheus_retention_size)"
-        # Whether the Pushgateway runs (pushgateway_choice): off unless
-        # --pushgateway=on, or an earlier run, turned it on. Read here for
-        # the same reason.
-        pushgateway="$(pushgateway_choice)"
+        # The memory limit of the prometheus container
+        # (prometheus_memory_limit), read here for the same reason, and
+        # while the Prometheus of the last install still runs: an upgrade
+        # doesn't put it under a limit that it already exceeds.
+        prometheus_memory="$(prometheus_memory_limit)"
         # Pick the right Prometheus config for the platform.
         if [[ "${PLATFORM}" == "pcs" ]]; then
             cp "${MONITORING_HOME}/prometheus/prometheus-pcs.yml" \
@@ -219,6 +220,17 @@ case "${PLATFORM_NODE_TYPE}" in
         sed -i "s/__AWS_REGION__/${PLATFORM_REGION}/g"        "${MONITORING_HOME}/grafana/datasources/datasource.yml"
         sed -i "s|__MONITORING_HOME__|${MONITORING_HOME}|g" "${MONITORING_HOME}/compose/head.yml"
         sed -i "s|__CREDS_GID__|${creds_gid}|g" "${MONITORING_HOME}/compose/head.yml"
+        # The memory limit of the prometheus container, read above. The sed
+        # finds the line by its key, where a new tree has the placeholder
+        # __PROMETHEUS_MEMORY_LIMIT__ and an in-place re-run the limit of
+        # the last run, so every run sets it. No other service of
+        # compose/head.yml has such a line.
+        if grep -q -E '^ *mem_limit: ' "${MONITORING_HOME}/compose/head.yml"; then
+            sed -i -E "s|^( *mem_limit: ).*$|\1${prometheus_memory}|" "${MONITORING_HOME}/compose/head.yml"
+            log "Prometheus may use up to ${prometheus_memory%m} MiB of memory"
+        else
+            warn "compose/head.yml has no mem_limit line; Prometheus's memory has no limit"
+        fi
         # Size cap on Prometheus data, read above. The sed keeps the anchor
         # comment, so an in-place re-run sets the cap again.
         if grep -q -E '^ *size: [^ ]+ +# __PROMETHEUS_RETENTION_SIZE__$' "${MONITORING_HOME}/prometheus/prometheus.yml"; then

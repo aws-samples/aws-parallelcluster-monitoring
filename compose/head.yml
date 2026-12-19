@@ -71,6 +71,16 @@ services:
       # It must exist, because Compose refuses an env_file that is missing:
       # the installer creates it before it starts the stack.
       - '/etc/aws-parallelcluster-monitoring/proxy.env'
+    # The most memory that Prometheus may use: half of the node's memory by
+    # default, or what --prometheus-memory-limit set
+    # (prometheus_memory_limit in installer/common.sh). installer/install.sh
+    # writes the value on this line at every run. Prometheus sets its own
+    # Go memory limit to 90% of it, so it first collects garbage harder. At
+    # the limit the kernel stops it inside this container, and Docker starts
+    # it again: slurmctld, the users' sessions and the rest of the stack
+    # keep their memory. Without a limit Prometheus could take all of the
+    # node's, and the kernel then chose what to stop.
+    mem_limit: __PROMETHEUS_MEMORY_LIMIT__
     volumes:
       # The install tree's prometheus directory, not prometheus.yml alone:
       # tar and sed -i replace the file with a new inode, which a

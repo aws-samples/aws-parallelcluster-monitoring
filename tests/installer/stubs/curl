@@ -37,6 +37,9 @@
 #   rotated-credentials    IMDS gives the role's second key
 #   imds-credentials-down  IMDS doesn't answer for the role's credentials
 #   instance-id-down       IMDS doesn't answer for the instance ID
+#   prometheus-rss         holds the resident memory, in bytes, that
+#                          Prometheus reports about itself, as it prints
+#                          it: 3.5e+09. See http://127.0.0.1:9090/metrics.
 #
 # Answers:
 #   https://api.github.com/*       exit 7: the harness never offers the
@@ -73,6 +76,9 @@
 #                                  prometheus container got
 #   http://127.0.0.1:9090/api/v1/rules
 #                                  a rules answer with the group cluster_cost
+#   http://127.0.0.1:9090/metrics  with prometheus-rss, Prometheus's own
+#                                  metrics, with that value for
+#                                  process_resident_memory_bytes; else 404
 #   http://127.0.0.1:6820/metrics/jobs
 #                                  with native-metrics, a slurm_jobs series;
 #                                  else exit 7 (nothing listens there)
@@ -242,6 +248,18 @@ case "${url}" in
         printf '# HELP slurm_jobs Total number of jobs\n# TYPE slurm_jobs gauge\nslurm_jobs 3\n' | emit ;;
     http://127.0.0.1:9090/api/v1/rules)
         printf '%s' '{"status":"success","data":{"groups":[{"name":"cluster_cost"}]}}' | emit ;;
+    http://127.0.0.1:9090/metrics)
+        [[ -f "${S}/prometheus-rss" ]] || not_found
+        printf '%s\n' \
+            '# HELP process_open_fds Number of open file descriptors.' \
+            '# TYPE process_open_fds gauge' \
+            'process_open_fds 57' \
+            '# HELP process_resident_memory_bytes Resident memory size in bytes.' \
+            '# TYPE process_resident_memory_bytes gauge' \
+            "process_resident_memory_bytes $(cat "${S}/prometheus-rss")" \
+            '# HELP process_virtual_memory_bytes Virtual memory size in bytes.' \
+            '# TYPE process_virtual_memory_bytes gauge' \
+            'process_virtual_memory_bytes 9.9e+10' | emit ;;
     http://127.0.0.1:9091/metrics/job/cost)
         [[ "${method}" == DELETE ]] || not_found
         : | emit ;;

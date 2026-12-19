@@ -25,8 +25,8 @@
 #             latest-unresolvable | fail-late | fail-early | fail-dcgm |
 #             opts | retention | logs | credentials | slurm-metrics |
 #             download-retry | pull-retry | apt-lock | pcs-address |
-#             role-tag | stay-up | imds-root-only | proxy | bake |
-#             offline-boot | baked-default | offline-no-marker |
+#             role-tag | stay-up | imds-root-only | proxy | memory |
+#             bake | offline-boot | baked-default | offline-no-marker |
 #             offline-latest | offline-mismatch | offline-head |
 #             offline-runtime-down | offline-gpu-no-toolkit |
 #             offline-continue
