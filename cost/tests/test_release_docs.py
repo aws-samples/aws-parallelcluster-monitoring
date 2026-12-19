@@ -49,6 +49,12 @@
     Prometheus's memory limit stops it during an install, and say what to
     do.
   - The README says when to run the check of the metadata rule again.
+  - Every fix of the release notes names its affected releases, the fix and
+    a check, and the checks quote what the installer logs.
+  - The times after which a node that can't reach GitHub fails follow from
+    post-install.sh, for a pinned version and for latest.
+  - The upgrade note on the check of the containers says what an upgrade
+    that fails there has replaced, by the order of installer/install.sh.
 """
 import glob
 import os
@@ -1318,6 +1324,141 @@ class DockerKeyNoteTest(unittest.TestCase):
         self.assertEqual(notes.count("**On Enterprise Linux 9, a GPG key of Docker's repository that can't be "
                                      "downloaded fails the install,** after four attempts. Before, the install "
                                      "went on without checking the packages' signatures."), 1)
+
+
+class FixedEntriesTest(unittest.TestCase):
+    """The fixes of the release notes: each says which releases it
+    concerns, what the fix is and how to check it, and a check quotes what
+    the installer logs."""
+
+    def setUp(self):
+        lines = section(release_notes(), "Fixed").split("\n")
+        starts = [i for i, line in enumerate(lines) if line.startswith("- **")]
+        self.entries = ["\n".join(lines[a:b]) for a, b in zip(starts, starts[1:] + [len(lines)])]
+        self.titles = [entry.split("**")[1] for entry in self.entries]
+
+    def entry(self, start):
+        found = [entry for entry, title in zip(self.entries, self.titles) if title.startswith(start)]
+        self.assertEqual(len(found), 1, start)
+        return " ".join(found[0].split())
+
+    def test_every_fix_says_how_to_check_it(self):
+        # The upgrade command and the verify commands come first, as in the
+        # notes of the release before, then the fixes.
+        self.assertEqual(self.titles[:2], ["Upgrade.", "Verify"])
+        self.assertEqual(len(self.titles), 10)
+        for entry, title in list(zip(self.entries, self.titles))[2:]:
+            for item, pattern in (("the affected releases", r"^  - \*\*Affected releases\.\*\*"),
+                                  ("the fix", r"^  - \*\*The fix\.\*\*"),
+                                  ("a check", r"^  - \*\*Check(:\*\*|\*\*,) ")):
+                with self.subTest(fix=title, item=item):
+                    self.assertEqual(len(re.findall(pattern, entry, re.M)), 1)
+
+    def test_the_check_of_the_lock_waits_quotes_the_installer(self):
+        apt_get = shell_function(read(COMMON_SH), "apt_get")
+        self.assertIn('log "apt-get $1: another apt or dpkg process holds a lock (${lock#E: }); trying again in 10 s"',
+                      apt_get)
+        # With this option apt-get itself waits for the lock of dpkg, and
+        # says so.
+        self.assertIn("apt-get -o DPkg::Lock::Timeout=600 ", apt_get)
+        entry = self.entry("Ubuntu nodes failed at boot")
+        self.assertIn("`[monitoring-install] apt-get <command>: another apt or dpkg process holds a lock (<apt's "
+                      "message>); trying again in 10 s`", entry)
+        self.assertIn("apt's own `Waiting for cache lock` lines", entry)
+        self.assertIn("`[monitoring-install] Done.`", entry)
+
+    def test_the_check_of_the_desktop_names_what_runs_there(self):
+        self.assertIn("    container_name: node-exporter\n", read(os.path.join(COMPOSE_DIR, "compute.yml")))
+        self.assertIn('\nlog "Done."\n', read(INSTALL_SH))
+        entry = self.entry("Amazon RES desktops on Rocky Linux 9")
+        self.assertIn("**Check**, on a Rocky Linux 9 desktop: the install log ends with `[monitoring-install] "
+                      "Done.`, and the `node-exporter` container runs.", entry)
+
+    def test_the_check_of_the_role_tag_quotes_the_installer(self):
+        self.assertIn('    log "The monitoring-role tag of this node is none: nothing is installed"\n',
+                      read(INSTALL_SH))
+        self.assertIn("die \"The monitoring-role tag of this node is '${node_type:0:64}': it must be login, compute "
+                      "or none\" ;;", read(os.path.join(q.REPO, "installer", "platform", "pcs.sh")))
+        entry = self.entry("A `monitoring-role` tag that named no role")
+        self.assertIn("`[monitoring-install] The monitoring-role tag of this node is none: nothing is installed`",
+                      entry)
+        self.assertIn("`[monitoring-install][ERROR] The monitoring-role tag of this node is 'Login': it must be "
+                      "login, compute or none`", entry)
+
+    def test_the_check_of_the_containers_quotes_the_installer(self):
+        common = read(COMMON_SH)
+        self.assertIn('log "The container ${name} does not stay up: ${entry}" >&2',
+                      shell_function(common, "containers_stay_up"))
+        self.assertIn("die \"These containers of the monitoring stack don't stay up: ${CONTAINERS_NOT_UP}. ",
+                      read(INSTALL_SH))
+        self.assertIn('logger -t aws-parallelcluster-monitoring -p user.warning -- "${msg}"',
+                      shell_function(common, "compose_up_compute"))
+        entry = self.entry("The install didn't check that its containers stay up.")
+        self.assertIn("no line with `does not stay up`", entry)
+        self.assertIn("`[monitoring-install][ERROR] These containers of the monitoring stack don't stay up: …`", entry)
+        self.assertIn("in the journal under the tag `aws-parallelcluster-monitoring`", entry)
+
+
+class FailureTimesDocsTest(unittest.TestCase):
+    """How long a node that can't reach GitHub takes to fail: the README
+    and the upgrade note give the times that follow from post-install.sh,
+    for a pinned version and for latest."""
+
+    def times(self, function, attempts_re, waits):
+        """(seconds when every connection is refused, seconds when every
+        attempt hangs until its limit) of a function of post-install.sh
+        that tries several times."""
+        text = shell_function(read(POST_INSTALL), function)
+        attempts = len(re.search(attempts_re, text).group(1).split())
+        limit = re.findall(r" --max-time (\d+) ", text)
+        self.assertEqual(len(limit), 1)
+        self.assertEqual(len(waits), attempts - 1)
+        return sum(waits), attempts * int(limit[0]) + sum(waits)
+
+    def test_the_times_follow_from_the_code(self):
+        post_install = read(POST_INSTALL)
+        # A pinned version: download, four attempts, 5, 15 and 30 s apart.
+        waits = [int(n) for n in re.search(r"local waits=\(([0-9 ]+)\) ", shell_function(post_install, "download"))
+                 .group(1).split()]
+        refused, hangs = self.times("download", r"for attempt in ([0-9 ]+); do", waits)
+        self.assertEqual((refused, hangs), (50, 1250))
+        # latest: the lookup of the release comes first and ends the run,
+        # after three attempts, 5 and 10 s apart.
+        self.assertIn('            sleep "$((attempt * 5))"\n', shell_function(post_install, "resolve_latest"))
+        self.assertIn('        RESOLVED="$(resolve_latest)" || exit 1\n', post_install)
+        self.assertLess(post_install.index('RESOLVED="$(resolve_latest)"'), post_install.index("\n    fetch_tarball\n"))
+        lookup_refused, lookup_hangs = self.times("resolve_latest", r"for attempt in ([0-9 ]+); do", [5, 10])
+        self.assertEqual((lookup_refused, lookup_hangs), (15, 105))
+        pinned = ("fails, with a pinned version, after %d s when its connections are refused, and after about %d "
+                  "minutes when every attempt hangs until its limit" % (refused, round(hangs / 60.0)))
+        latest = ("With `latest`, the lookup of the release fails first: after %d s when its connections are "
+                  "refused, and after %d s when its attempts hang" % (lookup_refused, lookup_hangs))
+        readme = " ".join(list_item(section(read(README), "Failed installs on compute nodes"), "Downloads:").split())
+        note = " ".join(list_item(release_notes(), "Downloads and image pulls are tried again.").split())
+        for name, text in (("README.md", readme), ("the upgrade note", note)):
+            with self.subTest(doc=name):
+                self.assertIn(pinned, text)
+                self.assertIn(latest, text)
+
+
+class FailedContainerCheckNoteTest(unittest.TestCase):
+
+    def test_the_upgrade_note_says_what_a_failed_check_leaves(self):
+        # installer/install.sh checks the containers right after it started
+        # them, and installs the Slurm snapshot and the collectors after
+        # that: an upgrade that fails at the check has done the first and
+        # not the second.
+        lines = [line.strip() for line in read(INSTALL_SH).split("\n")]
+        check = lines.index("containers_stay_up monitoring-head 10 \\")
+        self.assertLess(lines.index("-p monitoring-head up -d"), check)
+        for step in ('install_slurm_snapshot "${snapshot_source}"', "install_efa_collector", "install_slurm_exporter",
+                     "install_cost_collector", "reload_prometheus_load_rules"):
+            with self.subTest(step=step):
+                self.assertLess(check, lines.index(step))
+        note = " ".join(list_item(release_notes(), "Three installs fail that ended with `Done.` before,").split())
+        self.assertIn("Until that run succeeds, the node is between two releases: its containers and their "
+                      "configuration are this release's, and the Slurm snapshot, the collectors and their units "
+                      "are still those of the release that it had.", note)
 
 
 class MetadataRuleDocsTest(unittest.TestCase):

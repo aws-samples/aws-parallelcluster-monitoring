@@ -856,9 +856,11 @@ is final only after several attempts:
   `WARN: could not download <url> (<error>): attempt <n> of 4 in <seconds> s`,
   and the fourth failure
   `ERROR: could not download <url> after 4 attempts: <error>`. A node that
-  can't reach GitHub at all fails after 50 s when its connections are
-  refused, and after about 21 minutes when every attempt hangs until its
-  limit.
+  can't reach GitHub at all fails, with a pinned version, after 50 s when
+  its connections are refused, and after about 21 minutes when every
+  attempt hangs until its limit. With `latest`, the lookup of the release
+  fails first: after 15 s when its connections are refused, and after 105 s
+  when its attempts hang.
 - **Image pulls:** before Compose starts the containers, the installer
   pulls each image that the node doesn't have, with three attempts, 15 and
   45 s apart. Each wait logs

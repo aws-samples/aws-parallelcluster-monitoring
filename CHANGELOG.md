@@ -2023,6 +2023,14 @@ ended with `Done.` before.
     fix of v2.13 had reached one copy of three. On every operating
     system, a GPU node that has the NVIDIA Container Toolkit no longer
     runs a package manager for it.
+  - **Check**, in the install log of an Ubuntu node,
+    `/var/log/parallelcluster-monitoring-install.log`: a node that met a
+    lock has one line
+    `[monitoring-install] apt-get <command>: another apt or dpkg process holds a lock (<apt's message>); trying again in 10 s`
+    for each wait for the lock of the package lists, and apt's own
+    `Waiting for cache lock` lines for the lock of dpkg, and its log ends
+    with `[monitoring-install] Done.` all the same. A node that met no
+    lock has neither kind of line.
 - **Amazon RES desktops on Rocky Linux 9 failed the install.** On a
   desktop, the installer took `ec2-user` for the default user unless the
   image had an `ubuntu` user. On a Rocky Linux 9 desktop without Docker in
@@ -2036,6 +2044,12 @@ ended with `Done.` before.
     `docker` group can no longer stop an install: a failure there is one
     warning. The README names the operating systems that the installer
     accepts on a desktop, and says that it refuses RHEL 8.
+  - **Check**, on a Rocky Linux 9 desktop: the install log ends with
+    `[monitoring-install] Done.`, and the `node-exporter` container runs.
+    With RES discovery on, the desktop's target is `up` in
+    `https://localhost:8443/prometheus/targets` on the head or login
+    node, through the SSM port forward, and the desktop is in the **RES
+    Node List** dashboard.
 - **On AWS PCS with IPv6 networking, Prometheus scraped the wrong host and
   the install reported success.** On such a cluster the PCS API gives the
   Slurm controller an IPv6 address and an empty IPv4 one. The installer
@@ -2068,6 +2082,11 @@ ended with `Done.` before.
     installed, with the value and the three names. `none`, the way to
     leave a node out, now ends at once: one log line, exit status 0, and
     nothing installed, where the installer installed Docker first.
+  - **Check:** a node whose tag is `none` logs
+    `[monitoring-install] The monitoring-role tag of this node is none: nothing is installed`,
+    and its install log has no `Done.` line. A node whose tag is `Login`
+    fails its user data script, and `/var/log/cloud-init-output.log` has
+    `[monitoring-install][ERROR] The monitoring-role tag of this node is 'Login': it must be login, compute or none`.
 - **The install didn't check that its containers stay up.** With another
   node_exporter on port 9100, as some images ship one, the install ended
   with `Done.` while the stack's `node-exporter` container restarted in a
@@ -2083,6 +2102,14 @@ ended with `Done.` before.
     with one warning in its log and in the journal: an image with its own
     node_exporter works today, with that exporter's metrics, and a failure
     would keep such nodes from booting.
+  - **Check:** the install log of a node whose containers stay up has no
+    line with `does not stay up`. Where another process holds a
+    container's port, the install of a head or login node ends with
+    `[monitoring-install][ERROR] These containers of the monitoring stack don't stay up: …`,
+    which names the container, its port and that process. On a compute
+    node the same list is in one `[monitoring-install][WARN]` line of the
+    install log, and in the journal under the tag
+    `aws-parallelcluster-monitoring`.
 - **Clusters whose only way out is a proxy could not install, and the
   stack's own calls to AWS failed.** The installer's downloads went
   through the proxy of its environment, but the Docker daemon had none:
@@ -2336,7 +2363,11 @@ ended with `Done.` before.
   - `These containers of the monitoring stack don't stay up: <containers>. …`,
     on a head or login node, also at this upgrade. Stop the process that
     holds the container's port, which the message names, or take it out
-    of the image, and run the installer again.
+    of the image, and run the installer again. Until that run succeeds,
+    the node is between two releases: its containers and their
+    configuration are this release's, and the Slurm snapshot, the
+    collectors and their units are still those of the release that it
+    had.
   - `The PCS API gave no address for the Slurm controller of cluster <cluster-id>: …`,
     on an AWS PCS login node. Check that the cluster is `ACTIVE` and that
     the node's role allows `pcs:GetCluster`.
@@ -2351,12 +2382,15 @@ ended with `Done.` before.
 - **`monitoring-role=none` installs nothing,** Docker included, and the
   install log has no `Done.` line.
 - **Downloads and image pulls are tried again.** A node that can't reach
-  GitHub fails after 50 s when its connections are refused, and after up
-  to about 21 minutes when every attempt hangs until its limit. A tag
-  that GitHub can't serve for a while is no longer taken for a missing
-  tag: the installer tries a branch of that name only when GitHub answers
-  that there is no such tag. The installer pulls missing images itself,
-  one after the other, before Compose starts the containers.
+  GitHub fails, with a pinned version, after 50 s when its connections are
+  refused, and after about 21 minutes when every attempt hangs until its
+  limit. With `latest`, the lookup of the release fails first: after 15 s
+  when its connections are refused, and after 105 s when its attempts
+  hang, as since v3.3. A tag that GitHub can't serve for a while
+  is no longer taken for a missing tag: the installer tries a branch of
+  that name only when GitHub answers that there is no such tag. The
+  installer pulls missing images itself, one after the other, before
+  Compose starts the containers.
 - **Ubuntu nodes wait for the package manager's locks,** for up to 10
   minutes, where the install failed at once.
 - **A GPU node whose image has the NVIDIA Container Toolkit keeps that
