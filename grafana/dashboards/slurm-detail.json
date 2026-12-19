@@ -19,7 +19,7 @@
     {
       "type": "stat",
       "title": "Slurm data",
-      "description": "Current: a Slurm source supplies data. Missing: none does, and the Slurm panels read \"No data\". On a ParallelCluster head node that runs the Slurm exporter, the source is the exporter: its last scrape must hold the nodes' CPU totals. Elsewhere it is the Slurm snapshot, when it is less than 150 s old and holds node data, or slurmctld's native metrics, when one of their endpoints answered the last scrape. A stat below reads 0 only while the source of its own figure answered, and \"No data\" otherwise. So after slurmctld stops, the job and scheduler counts can read \"No data\" while this stat still reads Current and the Partitions table keeps the snapshot's last values, for up to about 3 minutes.",
+      "description": "Current: a Slurm source supplies data. Missing: none does. On a ParallelCluster head node that runs the Slurm exporter, the source is the exporter: its last scrape must hold the nodes' CPU totals. Elsewhere it is the Slurm snapshot, when it is less than 150 s old and holds node data, or slurmctld's native metrics, when one of their endpoints answered the last scrape. A stat below reads 0 only while the source of its own figure answered, and \"No data\" otherwise. So after slurmctld stops, the job and scheduler counts can read \"No data\" while this stat still reads Current and the Partitions table keeps the snapshot's last values, for up to about 3 minutes. This stat follows its sources by up to about a minute: it can still read Current just after every Slurm stat turned to \"No data\", and Missing while the first figures are back.",
       "gridPos": {
         "h": 3,
         "w": 24,

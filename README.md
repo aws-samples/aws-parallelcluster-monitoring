@@ -1085,14 +1085,14 @@ Requests of one monitoring node:
 
 | Request | How often | How many |
 |---|---|---|
-| `ListMetrics` | every 10 minutes | 17, one for each metric of `cloudwatch-exporter/config.yml`. More when a listing has more than one page |
+| `ListMetrics` | every 11 minutes | 17, one for each metric of `cloudwatch-exporter/config.yml`. More when a listing has more than one page |
 | `GetMetricStatistics` for an FSx for Lustre file system | every minute | 7, plus 1 for each metadata server, 1 for each object storage server, and 1 for each storage target where the file system publishes `DiskIopsUtilization` |
 | `GetMetricStatistics` for an EFS file system | every minute | up to 9: 3 for its connections, I/O limit and permitted throughput, up to 3 for its read, write and metadata bytes, which count only when the file system had such traffic in the last three hours, and up to 3 for its size by storage class |
 
 For example, a Region with one FSx for Lustre file system that has one
 metadata server, one object storage server and three storage targets, and one
 EFS file system in use, makes 12 + 9 = 21 `GetMetricStatistics` requests a
-minute and 1.7 `ListMetrics` requests a minute. That is about 980,000
+minute and 1.55 `ListMetrics` requests a minute. That is about 970,000
 requests in 30 days for each monitoring node. A Persistent 2 file system of
 2.4 TiB is such a file system: its three storage targets are one metadata
 target and two object storage targets.
