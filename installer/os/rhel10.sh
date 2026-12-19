@@ -1,5 +1,5 @@
 #!/bin/bash
-# shellcheck disable=SC2154  # PLATFORM_USER from installer/platform/platform.sh
+: "${OS_ID:?}" "${OS_VERSION_ID:?}"  # from detect_os (installer/common.sh)
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 # RHEL 10 / Rocky 10 / Alma 10 / CentOS Stream 10.
@@ -38,8 +38,10 @@ if ! modinfo xt_conntrack >/dev/null 2>&1; then
     dnf -y install "kernel-modules-extra-$(uname -r)"
 fi
 
+# Not curl: the node has curl or curl-minimal, and the package curl
+# conflicts with curl-minimal.
 dnf -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
-               jq bc curl tar
+               jq tar
 
 systemctl enable docker
 systemctl start docker

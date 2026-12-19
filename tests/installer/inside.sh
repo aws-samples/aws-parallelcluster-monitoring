@@ -435,10 +435,9 @@ compute_compose=compute.yml
 
 # ---------------------------------------------------------------------------
 # Setup. The prepared image (prepare.sh) has what the EC2 images have and the
-# installer expects. With the real bootstrap it has no docker, jq or bc: the
+# installer expects. With the real bootstrap it has no docker and no jq: the
 # bootstrap installs them. With the pre-baked runtime, head and login roles
-# need the image that has jq and bc, which the fast path would otherwise
-# install.
+# need the image that has jq, which the fast path would otherwise install.
 # ---------------------------------------------------------------------------
 PREPARED=/usr/local/libexec/monitoring-installer-test/prepared
 [[ -r "${PREPARED}" ]] || setup_error "this is not a prepared image: start the run with run.sh"
@@ -664,7 +663,10 @@ scenario_default() {
     check "[os] docker compose version --short works" test -n "${cv}"
     echo "# info: docker: ${dv:-none}; compose: ${cv:-none}"
     check "[os] jq is on PATH" command -v jq
-    check "[os] bc is on PATH" command -v bc
+    # No script uses bc. curl is on every node before the installer runs,
+    # and on images with curl-minimal the package curl conflicts with it.
+    check_not "[os] no dnf, yum or apt-get call names the package bc or curl" \
+        grep -q -E ' (bc|curl)( |$)' "${S}/pkg-calls"
     owner="$(stat -c %U "${TREE}" 2>/dev/null)"
     check_eq "[user] owner of the monitoring tree" "${owner:-none}" "${user}"
     check "[user] ${user} is in the docker group" bash -c "id -nG '${user}' | tr ' ' '\n' | grep -qx docker"

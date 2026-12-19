@@ -1,5 +1,5 @@
 #!/bin/bash
-# shellcheck disable=SC2154  # PLATFORM_USER from installer/platform/platform.sh
+: "${OS_ID:?}" "${OS_VERSION_ID:?}"  # from detect_os (installer/common.sh)
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 # RHEL 9 / Rocky 9 / Alma 9 / CentOS Stream 9.
@@ -33,8 +33,10 @@ if ! rpm --import "${docker_key_dir}/docker.gpg" 2>/dev/null; then
 fi
 rm -rf "${docker_key_dir}"
 
+# Not curl: the node has curl or curl-minimal, and the package curl
+# conflicts with curl-minimal.
 dnf -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
-               jq bc curl tar
+               jq tar
 
 systemctl enable docker
 systemctl start docker

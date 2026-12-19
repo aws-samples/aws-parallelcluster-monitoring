@@ -75,8 +75,8 @@ systemctl start docker >/dev/null 2>&1 || true
 if docker_runtime_ready; then
     log "Container runtime already present (pre-baked AMI) — skipping OS bootstrap (${os_script##*/})"
     systemctl enable docker >/dev/null 2>&1 || true
-    # The skipped OS bootstrap is what installs jq and bc on head/login nodes.
-    case "${PLATFORM_NODE_TYPE}" in head|login) ensure_jq_and_bc ;; esac
+    # The skipped OS bootstrap is what installs jq on head/login nodes.
+    case "${PLATFORM_NODE_TYPE}" in head|login) ensure_jq ;; esac
 elif [[ "${MONITORING_OFFLINE:-0}" == 1 ]]; then
     die "Offline mode: Docker and the Docker Compose plugin aren't usable on this node, and offline mode doesn't install them. Use an AMI built with parallelcluster-setup/build-ami.sh"
 else

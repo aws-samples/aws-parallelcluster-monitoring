@@ -506,36 +506,27 @@ docker_runtime_ready() {
 
 # ---------------------------------------------------------------------------
 # Head/login nodes need jq (Cognito config, refresh-ec2-credentials.sh). The
-# per-OS bootstrap installs it, together with bc, which no script uses any
-# more but which stays in the package lists. When the fast path skips that
-# bootstrap, install whichever of the two is missing. No package-manager
-# call when both are present, so a pre-baked AMI still makes no repo calls.
-# Each tool is installed on its own, because dnf and apt-get fail the whole
-# command when one package is unavailable.
+# per-OS bootstrap installs it. When the fast path skips that bootstrap,
+# install jq when it is missing. No package-manager call when it is present,
+# so a pre-baked AMI still makes no repo calls.
 # ---------------------------------------------------------------------------
-ensure_jq_and_bc() {
-    local tool missing=()
-    for tool in jq bc; do
-        command -v "${tool}" >/dev/null 2>&1 || missing+=("${tool}")
-    done
-    if [[ ${#missing[@]} -eq 0 ]]; then
-        log "Fast path: jq and bc already present"
+ensure_jq() {
+    if command -v jq >/dev/null 2>&1; then
+        log "Fast path: jq already present"
         return 0
     fi
-    log "Fast path: installing missing head/login tools: ${missing[*]}"
+    log "Fast path: installing jq, which head and login nodes need"
     # apt_get waits for the apt and dpkg locks instead of failing:
     # unattended-upgrades can hold them in the first minutes after boot,
     # when a node lifecycle action runs on an AMI with Docker baked in.
     if [[ "${OS_ID}" == "ubuntu" ]]; then
         apt_get update || true
     fi
-    for tool in "${missing[@]}"; do
-        case "${OS_ID}:${OS_VERSION_ID}" in
-            amzn:2)   yum -y install "${tool}" ;;
-            ubuntu:*) apt_get install -y "${tool}" ;;
-            *)        dnf -y install "${tool}" ;;
-        esac || warn "could not install ${tool}"
-    done
+    case "${OS_ID}:${OS_VERSION_ID}" in
+        amzn:2)   yum -y install jq ;;
+        ubuntu:*) apt_get install -y jq ;;
+        *)        dnf -y install jq ;;
+    esac || warn "could not install jq"
     command -v jq >/dev/null 2>&1 || die "jq is required on head/login nodes and could not be installed"
 }
 

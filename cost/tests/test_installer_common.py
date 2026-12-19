@@ -115,6 +115,30 @@ class OsScriptTest(CommonCase):
             with self.subTest(script=name):
                 self.assertNotIn("usermod", q.read(os.path.join(OS_DIR, name)))
 
+    def test_no_os_script_installs_bc_or_curl(self):
+        # No script uses bc, and Amazon Linux 2023 has no package for it.
+        # Every node has curl before these scripts run: post-install.sh
+        # downloads the tree with it. On Enterprise Linux 9 images that
+        # have curl-minimal, the package curl conflicts with it, and dnf
+        # then installs nothing.
+        install = re.compile(r"\b(dnf|yum|apt_get|apt-get|amazon-linux-extras)\b.*\binstall\b")
+        for name in sorted(os.listdir(OS_DIR)):
+            text = q.read(os.path.join(OS_DIR, name)).replace("\\\n", " ")
+            commands = [line for line in text.split("\n")
+                        if install.search(line) and not line.lstrip().startswith("#")]
+            with self.subTest(script=name):
+                self.assertNotEqual(commands, [])
+                for command in commands:
+                    self.assertEqual([word for word in command.split() if word in ("bc", "curl")], [], command)
+
+    def test_no_os_script_silences_shellcheck_for_the_whole_file(self):
+        # Line 2 states what the script needs from the installer.
+        for name in sorted(os.listdir(OS_DIR)):
+            with self.subTest(script=name):
+                lines = q.read(os.path.join(OS_DIR, name)).split("\n")
+                self.assertRegex(lines[1], r'^: "\$\{[A-Z_]+:\?\}"')
+                self.assertEqual([line for line in lines[:8] if "shellcheck disable" in line], [])
+
     def test_one_script_for_every_ubuntu(self):
         # Three copies had diverged: a fix for the apt locks reached one.
         self.assertEqual([name for name in sorted(os.listdir(OS_DIR)) if name.startswith("ubuntu")], ["ubuntu.sh"])
