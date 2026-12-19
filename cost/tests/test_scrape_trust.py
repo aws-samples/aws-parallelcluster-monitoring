@@ -26,7 +26,8 @@ must reach Prometheus only from the monitoring node's own sources:
   - RuleSourceTest: every selector of prometheus/rules/pcs-compat.yml names
     its source, MonitoringInstallFailed reads only a compute node's
     node_exporter, and MonitoringVersionSkew that and the monitoring node's
-    own.
+    own. The README's sentence on what a process on a compute node can
+    raise counts the alerts.
   - MonitoringHealthDashboardTest: the Monitoring Health dashboard shows the
     versions that the nodes report, every selector names its job, and its
     list of compute nodes is what MonitoringVersionSkew watches.
@@ -47,6 +48,7 @@ RULE_FILES = os.path.join(q.PROMETHEUS, "rules", "*.yml")
 PCS_COMPAT = os.path.join(q.PROMETHEUS, "rules", "pcs-compat.yml")
 HEALTH = os.path.join(q.PROMETHEUS, "rules", "monitoring-health.yml")
 HEALTH_DASHBOARD = os.path.join(DASHBOARDS, "monitoring-health.json")
+README = os.path.join(q.REPO, "README.md")
 
 # The jobs whose targets run software that the stack doesn't control.
 DISCOVERY_JOBS = (("prometheus.yml", "ec2_instances"), ("prometheus-pcs.yml", "ec2_instances"),
@@ -674,6 +676,21 @@ class RuleSourceTest(unittest.TestCase):
     def test_the_alert_rules_of_the_file(self):
         names = re.findall(r"^      - alert: (\S+)$", q.read(HEALTH), re.M)
         self.assertEqual(names, ["ComputeNodeNotMonitored", "MonitoringInstallFailed", "MonitoringVersionSkew"])
+
+    def test_the_readme_counts_the_alerts(self):
+        # README.md, "Security": of the targets that the stack doesn't
+        # control, the alerts read only a compute node's port 9100, as the
+        # tests above have it for each of them, so a process there can raise
+        # them only for its own node. The sentence says how many they are.
+        alerts = []
+        for path in sorted(glob.glob(RULE_FILES)):
+            alerts += re.findall(r"^ *- alert: (\S+)$", q.read(path), re.M)
+        number = {2: "two", 3: "three", 4: "four", 5: "five"}[len(alerts)]
+        bullets = [line for line in q.read(README).split("\n")
+                   if line.startswith("- **Scrape targets on compute nodes and RES desktops**")]
+        self.assertEqual(len(bullets), 1)
+        self.assertIn("of these targets the %s alerts read only a compute node's port 9100, so it can raise them "
+                      "only for its own node." % number, bullets[0])
 
 
 class MonitoringHealthDashboardTest(unittest.TestCase):

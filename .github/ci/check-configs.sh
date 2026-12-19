@@ -17,9 +17,9 @@
 #                the head node's listen addresses, Grafana's Unix socket,
 #                Prometheus's configuration mount and memory limit,
 #                credential-group grants, how the containers that call AWS
-#                get credentials, the image pins, and the image and the
-#                counters file of dcgm-exporter with and without the
-#                installer's two options for GPU nodes
+#                get credentials and the saved proxy, the image pins, and
+#                the image and the counters file of dcgm-exporter with and
+#                without the installer's two options for GPU nodes
 #   nginx        nginx -T on nginx/conf.d, and check-nginx-proxy.py on its
 #                output: every proxy_pass target is the listen address or
 #                the Unix socket of a service in the matching rendering of
