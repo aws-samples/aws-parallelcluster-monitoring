@@ -19,7 +19,8 @@
 #                connections, apps and session cookie, Prometheus's
 #                configuration mount, credential-group grants, how the
 #                containers that call AWS get credentials, log rotation,
-#                and the image pins
+#                the image pins, and which services share the host's PID
+#                namespace
 #   nginx        nginx -T on nginx/conf.d, without and with the
 #                Pushgateway's route, and check-nginx-proxy.py on its
 #                output: every proxy_pass target is the listen address or
@@ -315,6 +316,23 @@ check_compose() {
               | test(":v?[0-9]+\\.[0-9]+\\.[0-9]+([-.][0-9A-Za-z.-]+)?@sha256:[0-9a-f]{64}$")]
              | length > 0 and all'
     done
+    # A container in the host's PID namespace sees every process of the
+    # node. node_exporter's own instructions run it there; the other
+    # services are there too, and nothing records why. These lists are the
+    # services that have pid: host today. A new service gets the host's PID
+    # namespace only with a change here, and a service that leaves it is
+    # taken off its list.
+    pid_host() { # pid_host FILE SERVICE...: exactly these services have pid: host
+        local f="$1"
+        shift
+        expect "${f}" "the services in the host's PID namespace are $*, and no other" \
+            "[.services | to_entries[] | select(.value.pid == \"host\") | .key] | sort
+             == (\"$*\" | split(\" \") | sort)"
+    }
+    pid_host head cloudwatch-exporter grafana nginx prometheus prometheus-node-exporter
+    pid_host head-pushgateway cloudwatch-exporter grafana nginx prometheus prometheus-node-exporter pushgateway
+    pid_host compute prometheus-node-exporter
+    pid_host compute.gpu dcgm-exporter prometheus-node-exporter
 }
 
 check_nginx() {
