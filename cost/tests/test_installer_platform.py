@@ -25,10 +25,11 @@ FILES = ("installer/common.sh", "installer/platform/platform.sh", "installer/pla
 # The absolute paths of those files that the sandbox moves.
 ROOTS = ("/etc/parallelcluster", "/etc/aws-parallelcluster-monitoring", "/home/ubuntu")
 EXPORTED = ("PLATFORM", "PLATFORM_NODE_TYPE", "PLATFORM_CLUSTER_NAME", "PLATFORM_REGION", "PLATFORM_USER",
-            "PCS_CLUSTER_ID", "PCS_NODE_GROUP_ID", "PCS_SLURMCTLD_IP", "CFN_POSTINSTALL")
+            "PCS_CLUSTER_ID", "PCS_NODE_GROUP_ID", "PCS_SLURMCTLD_IP", "PCS_INSTANCE_ID", "CFN_POSTINSTALL")
 INSTANCE = "i-0123456789abcdef0"
 OTHER_INSTANCE = "i-0fedcba9876543210"
 SLURMCTLD = "10.0.0.10"
+SLURMCTLD_IPV6 = "2001:db8::10"
 
 # IMDSv2 from files. Records "<METHOD> <path>" in $STUB/curl.log.
 #   PUT /latest/api/token   the token in $STUB/imds/api/token, when the
@@ -71,19 +72,29 @@ else
     exit 22
 fi
 '''
-# The PCS API: prints $STUB/slurmctld, or fails as the AWS CLI does.
+# The PCS API: prints what the cluster has for the field that --query names,
+# $STUB/slurmctld for privateIpAddress and $STUB/slurmctld-ipv6 for
+# ipv6Address, or fails as the AWS CLI does when that file isn't there.
 AWS = r'''#!/bin/bash
 echo "aws $*" >> "${STUB}/aws.log"
-[[ -e "${STUB}/slurmctld" ]] || exit 255
-cat "${STUB}/slurmctld"
+answer="${STUB}/slurmctld"
+[[ "$*" == *.ipv6Address* ]] && answer="${STUB}/slurmctld-ipv6"
+[[ -e "${answer}" ]] || exit 255
+cat "${answer}"
 '''
+# The call that asks the PCS API for one field of the controller's endpoint.
+GET_CLUSTER = ("aws pcs get-cluster --region eu-west-1 --cluster-identifier pcs_env --query "
+               "cluster.endpoints[?type==`SLURMCTLD`].%s | [0] --output text")
+NO_ADDRESS = ("The PCS API gave no address for the Slurm controller of cluster pcs_env: privateIpAddress is '%s' "
+              "and ipv6Address is '%s'. Prometheus on this login node scrapes Slurm's metrics at that address. "
+              "Check that the cluster is ACTIVE and that this node's role allows pcs:GetCluster")
 # id <user>: 0 when $STUB/users lists the user.
 ID = '#!/bin/bash\ngrep -qxF -- "${1:-}" "${STUB}/users" 2>/dev/null\n'
 # Nothing but what a test sets: neither cfnconfig's variables nor an earlier
 # result come from the environment of whoever runs the tests.
 SOURCE = ('unset cfn_node_type cfn_cluster_user cfn_region stack_name cfn_postinstall\n'
           'unset PLATFORM PLATFORM_NODE_TYPE PLATFORM_CLUSTER_NAME PLATFORM_REGION PLATFORM_USER\n'
-          'unset PCS_NODE_GROUP_ID PCS_SLURMCTLD_IP CFN_POSTINSTALL\n'
+          'unset PCS_NODE_GROUP_ID PCS_SLURMCTLD_IP PCS_INSTANCE_ID CFN_POSTINSTALL\n'
           '. "$1/installer/common.sh"\n. "$1/installer/platform/platform.sh"\n')
 # Runs detect_platform, then writes the environment that a child gets.
 DETECT = SOURCE + 'detect_platform\nenv > "${STUB}/exported"\n'
@@ -138,8 +149,18 @@ class PlatformCase(unittest.TestCase):
         self.box.write(self.saved, "INSTANCE_ID=%s\nPCS_CLUSTER_ID=%s\nPCS_COMPUTE_NODE_GROUP_ID=%s\n"
                                    "MONITORING_ROLE=%s\n" % (instance, cluster, group, role))
 
-    def slurmctld(self, address=SLURMCTLD):
+    def slurmctld(self, address=SLURMCTLD, ipv6=None):
+        """What the PCS API answers for the controller's privateIpAddress
+        and, with ipv6, for its ipv6Address."""
         self.box.write(os.path.join(self.box.state, "slurmctld"), address + "\n")
+        if ipv6 is not None:
+            self.box.write(os.path.join(self.box.state, "slurmctld-ipv6"), ipv6 + "\n")
+
+    def forget(self, *names):
+        """Remove what the stubs recorded, between two runs of one test."""
+        for name in names:
+            if os.path.exists(os.path.join(self.box.state, name)):
+                os.remove(os.path.join(self.box.state, name))
 
     def detect(self, **env):
         return self.box.run(["bash", "-c", DETECT, "_", self.box.tree], env=env)
@@ -219,7 +240,7 @@ class PcsIdentityTest(PlatformCase):
         self.assertEqual(self.detected(result), {
             "PLATFORM": "pcs", "PLATFORM_NODE_TYPE": "compute", "PLATFORM_CLUSTER_NAME": "pcs_env",
             "PLATFORM_REGION": "eu-west-1", "PLATFORM_USER": "ec2-user", "PCS_CLUSTER_ID": "pcs_env",
-            "PCS_NODE_GROUP_ID": "pcs_ng_env", "PCS_SLURMCTLD_IP": ""})
+            "PCS_NODE_GROUP_ID": "pcs_ng_env", "PCS_SLURMCTLD_IP": "", "PCS_INSTANCE_ID": INSTANCE})
         self.assertIn(self.identity_line("node lifecycle action", "pcs_env", "pcs_ng_env", "compute", "default"),
                       result.stdout)
 
@@ -245,7 +266,7 @@ class PcsIdentityTest(PlatformCase):
         self.assertEqual(self.detected(result), {
             "PLATFORM": "pcs", "PLATFORM_NODE_TYPE": "login", "PLATFORM_CLUSTER_NAME": "pcs_mirror",
             "PLATFORM_REGION": "eu-west-1", "PLATFORM_USER": "ec2-user", "PCS_CLUSTER_ID": "pcs_mirror",
-            "PCS_NODE_GROUP_ID": "", "PCS_SLURMCTLD_IP": SLURMCTLD})
+            "PCS_NODE_GROUP_ID": "", "PCS_SLURMCTLD_IP": SLURMCTLD, "PCS_INSTANCE_ID": INSTANCE})
         self.assertIn(self.identity_line("instance tags", "pcs_mirror", "none", "login", "monitoring-role tag"),
                       result.stdout)
 
@@ -324,8 +345,11 @@ class PcsIdentityTest(PlatformCase):
 
 
 class PcsRoleTest(PlatformCase):
-    """login or compute: --role, then the monitoring-role tag, then the
-    saved role, then compute."""
+    """login, compute or none: --role (login or compute), then the
+    monitoring-role tag, then the saved role, then compute. Any other
+    value stops the install."""
+
+    TAG = "The monitoring-role tag of this node is '%s': it must be login, compute or none"
 
     def role(self, **env):
         self.slurmctld()
@@ -345,18 +369,48 @@ class PcsRoleTest(PlatformCase):
                 self.assertIn("role %s (--role)\n" % value, stdout)
 
     def test_another_role_dies(self):
-        for value in ("head", "Login", "login compute"):
+        # --role has no none: a node that is left out runs no installer.
+        for value in ("head", "Login", "login compute", "none"):
             with self.subTest(role=value):
                 result = self.detect(PCS_CLUSTER_ID="pcs_env", MONITORING_ROLE=value)
                 self.assert_dies(result, "MONITORING_ROLE must be login or compute, not '%s'" % value)
 
     def test_the_tag(self):
-        for value in ("login", "compute"):
+        for value in ("login", "compute", "none"):
             with self.subTest(tag=value):
                 self.tags(**{"monitoring-role": value})
                 role, stdout = self.role()
                 self.assertEqual(role, value)
                 self.assertIn("role %s (monitoring-role tag)\n" % value, stdout)
+
+    def test_another_tag_dies(self):
+        # In earlier releases such a tag installed nothing, and the install
+        # reported success; head ran the stack without a Slurm target.
+        for value in ("Login", "head", "login ", " login", "LOGIN", "computes", "None", "login,compute", ""):
+            with self.subTest(tag=value):
+                self.tags(**{"monitoring-role": value})
+                self.slurmctld()
+                self.assert_dies(self.detect(PCS_CLUSTER_ID="pcs_env"), self.TAG % value)
+                # Nothing is saved, and the PCS API is not asked.
+                self.assertFalse(os.path.exists(self.saved))
+                self.assertEqual(self.box.calls("aws"), [])
+
+    def test_the_message_holds_64_characters_of_the_tag(self):
+        self.tags(**{"monitoring-role": "x" * 100})
+        self.assert_dies(self.detect(PCS_CLUSTER_ID="pcs_env"), self.TAG % ("x" * 64))
+
+    def test_the_option_wins_over_a_tag_that_is_no_role(self):
+        self.tags(**{"monitoring-role": "Login"})
+        role, stdout = self.role(MONITORING_ROLE="login")
+        self.assertEqual(role, "login")
+        self.assertIn("role login (--role)\n", stdout)
+
+    def test_none_makes_no_aws_call_and_is_saved(self):
+        self.tags(**{"monitoring-role": "none"})
+        exported = self.detected(self.detect(PCS_CLUSTER_ID="pcs_env"))
+        self.assertEqual((exported["PLATFORM_NODE_TYPE"], exported["PCS_SLURMCTLD_IP"]), ("none", ""))
+        self.assertEqual(self.box.calls("aws"), [])
+        self.assertIn("MONITORING_ROLE=none\n", q.read(self.saved))
 
     def test_the_option_wins_over_the_tag_and_the_saved_role(self):
         self.tags(**{"monitoring-role": "login"})
@@ -374,30 +428,160 @@ class PcsRoleTest(PlatformCase):
 
     def test_the_saved_role(self):
         # A re-run of install.sh outside the lifecycle action: no --role.
-        self.save_identity(cluster="pcs_env", role="login")
+        for value in ("login", "compute", "none"):
+            with self.subTest(saved=value):
+                self.save_identity(cluster="pcs_env", role=value)
+                role, stdout = self.role()
+                self.assertEqual(role, value)
+                self.assertIn("role %s (saved identity)\n" % value, stdout)
+
+    def test_a_saved_role_that_is_no_role_dies(self):
+        # An earlier release saved the tag's value as it was.
+        for value in ("Login", "head", "computes"):
+            with self.subTest(saved=value):
+                self.save_identity(cluster="pcs_env", role=value)
+                self.slurmctld()
+                self.assert_dies(self.detect(), (
+                    "The role saved in %s is '%s': it must be login, compute or none. Run post-install.sh with "
+                    "--role login or --role compute to replace it") % (self.saved, value))
+                self.assertEqual(self.box.calls("aws"), [])
+
+    def test_an_empty_saved_role_is_the_default(self):
+        self.save_identity(cluster="pcs_env", role="")
         role, stdout = self.role()
+        self.assertEqual(role, "compute")
+        self.assertIn("role compute (default)\n", stdout)
+
+    def test_the_option_replaces_a_saved_role_that_is_no_role(self):
+        self.save_identity(cluster="pcs_env", role="head")
+        role, _ = self.role(MONITORING_ROLE="login")
         self.assertEqual(role, "login")
-        self.assertIn("role login (saved identity)\n", stdout)
+        self.assertIn("MONITORING_ROLE=login\n", q.read(self.saved))
 
 
 class SlurmctldTest(PlatformCase):
+    """The address of the Slurm controller, which Prometheus on a login node
+    scrapes: the endpoint's privateIpAddress, or its ipv6Address on a
+    cluster with IPv6 networking."""
+
+    def login(self):
+        self.forget("aws.log")
+        return self.detect(PCS_CLUSTER_ID="pcs_env", MONITORING_ROLE="login")
 
     def test_a_login_node_asks_the_pcs_api(self):
         self.slurmctld()
-        exported = self.detected(self.detect(PCS_CLUSTER_ID="pcs_env", MONITORING_ROLE="login"))
+        exported = self.detected(self.login())
         self.assertEqual(exported["PCS_SLURMCTLD_IP"], SLURMCTLD)
-        self.assertEqual(self.box.calls("aws"), [
-            "aws pcs get-cluster --region eu-west-1 --cluster-identifier pcs_env --query "
-            "cluster.endpoints[?type==`SLURMCTLD`].privateIpAddress | [0] --output text"])
+        # An IPv4 address is used as it is, after one call.
+        self.assertEqual(self.box.calls("aws"), [GET_CLUSTER % "privateIpAddress"])
+
+    def test_an_ipv6_address_goes_in_brackets(self):
+        # With IPv6 networking the API gives an empty privateIpAddress, and
+        # the address as ipv6Address. A target is written [address]:port.
+        for first in ("", "None"):
+            with self.subTest(privateIpAddress=first):
+                self.slurmctld(first, SLURMCTLD_IPV6)
+                exported = self.detected(self.login())
+                self.assertEqual(exported["PCS_SLURMCTLD_IP"], "[2001:db8::10]")
+                self.assertEqual(self.box.calls("aws"),
+                                 [GET_CLUSTER % "privateIpAddress", GET_CLUSTER % "ipv6Address"])
+
+    def test_ipv6_addresses(self):
+        for address in ("2001:db8:0:1:1234:5678:9abc:def0", "2001:DB8::A", "fd00:ec2::10",
+                        "2001:0db8:0000:0000:0000:0000:0000:0010"):
+            with self.subTest(address=address):
+                self.slurmctld("", address)
+                self.assertEqual(self.detected(self.login())["PCS_SLURMCTLD_IP"], "[%s]" % address)
+
+    def test_no_address_dies(self):
+        # Empty: the cluster has no such address. None: the AWS CLI's text
+        # for a field that isn't there, as before the cluster has endpoints.
+        for first, second in (("", ""), ("None", "None"), ("", "None"), ("None", "")):
+            with self.subTest(privateIpAddress=first, ipv6Address=second):
+                self.slurmctld(first, second)
+                self.assert_dies(self.login(), NO_ADDRESS % (first, second))
+
+    def test_an_answer_that_is_not_an_address_dies(self):
+        long_answer = "a" * 100
+        cases = (("10.0.0", ""), ("10.0.0.10.1", ""), ("10.0.0.10:6817", ""), ("", "10.0.0.10"),
+                 ("", "2001:db8::10/64"), ("", "fe80::1%eth0"), ("", "[2001:db8::10]"), ("", "abcd"), ("", ":"),
+                 ("", "2001:db8::10 2001:db8::11"), ("", "2001:db8::10|x"),
+                 ("", "2001:0db8:0000:0000:0000:0000:0000:0010:1"))
+        for first, second in cases:
+            with self.subTest(privateIpAddress=first, ipv6Address=second):
+                self.slurmctld(first, second)
+                self.assert_dies(self.login(), NO_ADDRESS % (first, second))
+        # The message holds 64 characters of an answer at most.
+        self.slurmctld(long_answer, long_answer)
+        self.assert_dies(self.login(), NO_ADDRESS % ("a" * 64, "a" * 64))
 
     def test_a_failing_call_dies(self):
-        result = self.detect(PCS_CLUSTER_ID="pcs_env", MONITORING_ROLE="login")
+        result = self.login()
         self.assert_dies(result, "Could not resolve slurmctld endpoint")
+        self.assertEqual(self.box.calls("aws"), [GET_CLUSTER % "privateIpAddress"])
+
+    def test_a_failing_second_call_dies(self):
+        self.slurmctld("")
+        self.assert_dies(self.login(), "Could not resolve slurmctld endpoint")
+        self.assertEqual(self.box.calls("aws"), [GET_CLUSTER % "privateIpAddress", GET_CLUSTER % "ipv6Address"])
 
     def test_a_compute_node_makes_no_aws_call(self):
         exported = self.detected(self.detect(PCS_CLUSTER_ID="pcs_env"))
         self.assertEqual(exported["PCS_SLURMCTLD_IP"], "")
         self.assertEqual(self.box.calls("aws"), [])
+
+
+class InstanceIdTest(PlatformCase):
+    """This instance's ID: read from IMDS once, saved with the identity, and
+    exported for the login node's own scrape target, which
+    installer/install.sh renders."""
+
+    ASKED = "GET meta-data/instance-id"
+    NOT_SAVED = ("[monitoring-install][WARN] Could not read this instance's ID from IMDS: not saving the PCS identity "
+                 "to %s\n")
+
+    def test_exported_and_asked_once(self):
+        self.slurmctld()
+        for env in ({"MONITORING_ROLE": "login"}, {}):
+            with self.subTest(env=env):
+                self.forget("curl.log")
+                # A first install: no identity is saved yet.
+                if os.path.exists(self.saved):
+                    os.remove(self.saved)
+                exported = self.detected(self.detect(PCS_CLUSTER_ID="pcs_env", **env))
+                self.assertEqual(exported["PCS_INSTANCE_ID"], INSTANCE)
+                self.assertEqual(self.requests().count(self.ASKED), 1)
+                self.assertIn("INSTANCE_ID=%s\n" % INSTANCE, q.read(self.saved))
+
+    def test_one_more_request_compares_a_saved_identity(self):
+        # platform.sh asks, before pcs.sh is loaded, whether the saved
+        # identity is this instance's.
+        self.save_identity(cluster="pcs_env", role="compute")
+        self.assertEqual(self.detected(self.detect())["PCS_INSTANCE_ID"], INSTANCE)
+        self.assertEqual(self.requests().count(self.ASKED), 2)
+
+    def test_empty_when_imds_gives_none(self):
+        os.remove(os.path.join(self.box.state, "imds", "meta-data", "instance-id"))
+        self.slurmctld()
+        result = self.detect(PCS_CLUSTER_ID="pcs_env", MONITORING_ROLE="login")
+        self.assertEqual(self.detected(result)["PCS_INSTANCE_ID"], "")
+        self.assertEqual(result.stderr, self.NOT_SAVED % self.saved)
+        self.assertEqual(self.requests().count(self.ASKED), 1)
+        self.assertFalse(os.path.exists(self.saved))
+
+    def test_an_answer_that_is_no_id_is_not_used(self):
+        # The ID goes into a sed expression and into prometheus.yml.
+        for answer in ("i-0123456789abcdef0|x", "i-0123 456", "$(id)", "a" * 129, ""):
+            with self.subTest(answer=answer[:24]):
+                self.imds({"meta-data/instance-id": answer})
+                result = self.detect(PCS_CLUSTER_ID="pcs_env")
+                self.assertEqual(self.detected(result)["PCS_INSTANCE_ID"], "")
+                self.assertEqual(result.stderr, self.NOT_SAVED % self.saved)
+                self.assertFalse(os.path.exists(self.saved))
+
+    def test_other_platforms_export_none(self):
+        self.cfnconfig()
+        self.assertNotIn("PCS_INSTANCE_ID", self.detected(self.detect()))
 
 
 class SavedIdentityTest(PlatformCase):
@@ -532,6 +716,21 @@ class ResTest(PlatformCase):
         self.users("ubuntu")
         os.makedirs(self.box.path("/home/ubuntu"))
         self.assertEqual(self.detected(self.detect(RES_ENVIRONMENT_NAME="res-a"))["PLATFORM_USER"], "ubuntu")
+
+    def test_a_rocky_linux_desktop(self):
+        # Rocky Linux images have the user rocky, and no ec2-user: with
+        # ec2-user here, the install failed when it added the user to the
+        # docker group.
+        self.users("rocky")
+        self.assertEqual(self.detected(self.detect(RES_ENVIRONMENT_NAME="res-a"))["PLATFORM_USER"], "rocky")
+
+    def test_the_users_of_a_desktop(self):
+        # As on AWS PCS (PcsUserTest): one lookup for both platforms.
+        for users, user in ((["ec2-user"], "ec2-user"), (["ec2-user", "rocky"], "ec2-user"), ([], "ec2-user"),
+                            (["ec2-user", "ubuntu"], "ec2-user")):
+            with self.subTest(users=users):
+                self.users(*users)
+                self.assertEqual(self.detected(self.detect(RES_ENVIRONMENT_NAME="res-a"))["PLATFORM_USER"], user)
 
     def test_pcs_wins_over_res(self):
         self.tags(**{"aws:pcs:cluster-id": "pcs_tagged", "res:EnvironmentName": "res-b"})

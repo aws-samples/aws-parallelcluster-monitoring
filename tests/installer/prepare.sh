@@ -8,8 +8,8 @@
 # run needs no package repository.
 #   base  what the EC2 images have and the installer expects: openssl, tar,
 #         gzip, awk, the user tools, find, cmp, python3 and hostname
-#   head  base plus jq and bc, which the OS bootstrap installs on head and
-#         login nodes, for the runs that skip that bootstrap
+#   head  base plus jq, which the OS bootstrap installs on head and login
+#         nodes, for the runs that skip that bootstrap
 # It writes the flavor to PREPARED, which inside.sh reads.
 set -euo pipefail
 flavor="${1:?usage: prepare.sh base|head}"
@@ -17,7 +17,7 @@ PREPARED=/usr/local/libexec/monitoring-installer-test/prepared
 # shellcheck disable=SC1091
 . /etc/os-release
 extra=""
-[[ "${flavor}" == head ]] && extra="jq bc"
+[[ "${flavor}" == head ]] && extra="jq"
 case "${ID}:${VERSION_ID}" in
     amzn:2)
         # shellcheck disable=SC2086  # extra is a list of package names
@@ -27,11 +27,13 @@ case "${ID}:${VERSION_ID}" in
         # shellcheck disable=SC2086  # extra is a list of package names
         dnf -y -q install openssl tar gzip gawk shadow-utils findutils diffutils python3 ${extra}
         dnf -y -q install hostname || true
-        # The Enterprise Linux 9 container images have curl-minimal, which
-        # conflicts with the curl package that installer/os/rhel9.sh installs.
-        # The EC2 images have curl, so swap it. Amazon Linux 2023 keeps
-        # curl-minimal: its OS script doesn't install curl.
-        if [[ "${ID}" != amzn ]] && rpm -q curl-minimal >/dev/null 2>&1; then
+        # The Enterprise Linux 9 container images have curl-minimal, where
+        # the EC2 images have curl. The harness covers both kinds of node:
+        # the Rocky Linux image gets curl, and Red Hat's keeps curl-minimal,
+        # as Amazon Linux 2023 does. The package curl conflicts with
+        # curl-minimal, so an OS script that asks for curl fails there, as
+        # installer/os/rhel9.sh did up to v3.4.4.
+        if [[ "${ID}" == rocky ]] && rpm -q curl-minimal >/dev/null 2>&1; then
             dnf -y -q install --allowerasing curl
         fi
         dnf clean all ;;

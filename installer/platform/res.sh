@@ -37,10 +37,10 @@ _load_res() {
         http://169.254.169.254/latest/meta-data/placement/region 2>/dev/null) || region=""
     export PLATFORM_REGION="${region}"
 
-    # Local user: Ubuntu-based desktops use 'ubuntu', AL2023 uses 'ec2-user'.
-    local cluster_user="ec2-user"
-    if [[ -d /home/ubuntu ]] && id ubuntu >/dev/null 2>&1; then
-        cluster_user="ubuntu"
-    fi
+    # Local user: the image's default user, ubuntu, rocky or ec2-user
+    # (default_cluster_user in installer/common.sh), as on AWS PCS. Rocky
+    # Linux desktops have no ec2-user.
+    local cluster_user
+    cluster_user="$(default_cluster_user)"
     export PLATFORM_USER="${cluster_user}"
 }

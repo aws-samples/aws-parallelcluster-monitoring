@@ -1,0 +1,30 @@
+[Unit]
+Description=Let only root reach the EC2 instance metadata service (monitoring stack, --imds-root-only)
+# post-install.sh --imds-root-only, on AWS PCS login nodes: only root can
+# reach the instance metadata service, and with it the credentials of the
+# node's role. The script adds a firewall rule, which a reboot drops: this
+# unit puts it back at every boot, before the network is up, and deletes it
+# when the unit is stopped. installer/install.sh installs and enables the
+# unit, and runs the script itself. To turn the option off:
+#   sudo systemctl disable --now aws-parallelcluster-monitoring-imds.service
+#
+# The dependencies are those of a firewall unit, without the default ones.
+# With them the unit would start after sysinit.target. On Ubuntu 22.04 and
+# 24.04 cloud-init's network stage starts before that target and after the
+# network, which Before=network-pre.target holds back for this unit: an
+# ordering cycle, which systemd breaks by dropping a job, cloud-init's
+# included.
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/monitoring-imds-root-only.sh
+ExecStop=/usr/local/bin/monitoring-imds-root-only.sh remove
+
+[Install]
+WantedBy=multi-user.target

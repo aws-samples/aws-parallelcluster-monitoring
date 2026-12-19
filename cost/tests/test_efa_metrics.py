@@ -9,6 +9,10 @@ series of a head node included.
 
 These tests run the script with bash on a temp sysfs tree, through the two
 variables that it has for that, EFA_SYSFS_PATH and EFA_OUTPUT.
+
+The timer runs it on every node, so what it costs counts: earlier releases
+started two processes for each counter of each port, some 1,500 on an
+instance with 32 EFA devices.
 """
 import os
 import re
@@ -20,6 +24,14 @@ import unittest
 from . import test_queries as q
 
 SCRIPT = os.path.join(q.REPO, "custom-metrics", "efa-metrics.sh")
+# The hw_counters of an EFA device.
+COUNTERS = ("impaired_remote_conn_events", "lifespan", "rdma_read_bytes", "rdma_read_resp_bytes", "rdma_read_wr_err",
+            "rdma_read_wrs", "rdma_write_bytes", "rdma_write_recv_bytes", "rdma_write_wr_err", "rdma_write_wrs",
+            "recv_bytes", "recv_wrs", "retrans_bytes", "retrans_pkts", "retrans_timeout_events", "rx_bytes",
+            "rx_drops", "rx_pkts", "send_bytes", "send_wrs", "tx_bytes", "tx_pkts", "unresponsive_remote_events")
+# Stands in for a command: it records its name in $EFA_TEST_CALLS, and then
+# runs the command itself, so that the script works as before.
+RECORDING = '#!/bin/bash\necho "${0##*/}" >> "${EFA_TEST_CALLS}"\nexec %s "$@"\n'
 
 
 def help_and_type(counter):
@@ -58,9 +70,10 @@ class EfaMetricsTest(unittest.TestCase):
                 with open(os.path.join(base, "ports", port, "hw_counters", counter), "w") as f:
                     f.write(text)
 
-    def collect(self):
+    def collect(self, **more):
         """Run the script, and return the lines of efa.prom."""
         env = dict(os.environ, EFA_SYSFS_PATH=self.sysfs, EFA_OUTPUT=self.output, LC_ALL="C")
+        env.update(more)
         result = subprocess.run(["bash", SCRIPT], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 universal_newlines=True, env=env)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
@@ -106,10 +119,14 @@ class EfaMetricsTest(unittest.TestCase):
     def test_only_whole_numbers_are_samples(self):
         self.device("rdmap0s6", driver="efa", ports={"1": {
             "good": "18446744073709551615\n", "zero": "0\n", "na": "N/A\n", "empty": "", "negative": "-1\n",
-            "decimal": "1.5\n", "text": "12abc\n", "two_values": "1 2\n"}})
+            "decimal": "1.5\n", "text": "12abc\n", "two_values": "1 2\n", "two_lines": "1\n2\n",
+            "blank_before": " 7\n", "blank_after": "7 \n", "only_newlines": "\n\n",
+            # The file's text counts, without the newlines that end it.
+            "no_newline": "8", "two_newlines": "9\n\n"}})
         lines = self.collect()
         self.assertEqual([line for line in lines if not line.startswith("#")], [
-            sample("good", "rdmap0s6", "1", "18446744073709551615"), sample("zero", "rdmap0s6", "1", "0")])
+            sample("good", "rdmap0s6", "1", "18446744073709551615"), sample("no_newline", "rdmap0s6", "1", "8"),
+            sample("two_newlines", "rdmap0s6", "1", "9"), sample("zero", "rdmap0s6", "1", "0")])
 
     def test_ports_and_devices_in_order_under_one_help_and_type(self):
         self.device("rdmap1s7", driver="efa", ports={"1": {"rx_bytes": "30\n", "rx_drops": "3\n"}})
@@ -139,6 +156,44 @@ class EfaMetricsTest(unittest.TestCase):
                 self.assertRegex(line, r'^%s\{device="[^"]+",port="[^"]+"\} [0-9]+$' % re.escape(str(current)))
         self.assertEqual(seen, ["node_amazonefa_retrans_pkts", "node_amazonefa_rx_bytes", "node_amazonefa_tx_bytes"])
         self.assertEqual(len([line for line in lines if not line.startswith("#")]), 6)
+
+    def many_devices(self):
+        """32 EFA devices with one port and 23 counters each, as on the
+        largest instances, and the lines of their efa.prom."""
+        devices = ["rdmap%ds%d" % (16 + 8 * n, n % 4) for n in range(32)]
+        for n, name in enumerate(devices):
+            self.device(name, driver="efa", ports={"1": {
+                counter: "%d\n" % (1000000 * n + 37 * i) for i, counter in enumerate(COUNTERS)}})
+        expected = []
+        for counter in sorted(COUNTERS):
+            expected += help_and_type(counter)
+            expected += [sample(counter, name, "1", 1000000 * devices.index(name) + 37 * COUNTERS.index(counter))
+                         for name in sorted(devices)]
+        self.assertEqual(len(expected), 23 * (2 + 32))
+        return expected
+
+    def test_32_devices_with_23_counters_each(self):
+        expected = self.many_devices()
+        self.assertEqual(self.collect(), expected)
+
+    def test_no_process_is_started_to_read_a_counter_or_to_name_it(self):
+        # cat for each value and basename for each name: with these two the
+        # script started more than 1,500 processes on such an instance.
+        expected = self.many_devices()
+        stubs = os.path.join(self.dir, "bin")
+        os.mkdir(stubs)
+        calls = os.path.join(self.dir, "calls")
+        for name in ("cat", "basename"):
+            real = shutil.which(name)
+            self.assertIsNotNone(real)
+            path = os.path.join(stubs, name)
+            with open(path, "w") as f:
+                f.write(RECORDING % real)
+            os.chmod(path, 0o755)
+        lines = self.collect(PATH=stubs + os.pathsep + os.environ["PATH"], EFA_TEST_CALLS=calls)
+        self.assertEqual(lines, expected)
+        recorded = q.read(calls).split("\n")[:-1] if os.path.exists(calls) else []
+        self.assertEqual((recorded.count("cat"), recorded.count("basename")), (0, 0))
 
     def test_the_default_paths(self):
         text = q.read(SCRIPT)

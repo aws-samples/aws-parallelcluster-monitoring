@@ -14,9 +14,11 @@
 #                test file; promtool check rules on the dashboards' queries
 #   compose      docker compose config on the rendered compose files, and
 #                the head node's listen addresses, Grafana's Unix socket,
-#                Prometheus's configuration mount, credential-group grants,
-#                how the containers that call AWS get credentials, and the
-#                image pins
+#                Prometheus's configuration mount and memory limit,
+#                credential-group grants, how the containers that call AWS
+#                get credentials and the saved proxy, the image pins, and
+#                the image and the counters file of dcgm-exporter with and
+#                without the installer's two options for GPU nodes
 #   nginx        nginx -T on nginx/conf.d, and check-nginx-proxy.py on its
 #                output: every proxy_pass target is the listen address or
 #                the Unix socket of a service in the rendered compose/head.yml
@@ -43,6 +45,11 @@ CREDS_GID=990
 # The size cap on Prometheus data, as install.sh computes it for a 50 GiB
 # disk (a quarter, in MiB).
 PROMETHEUS_RETENTION_SIZE=12800MB
+# The memory limit of the prometheus container, as install.sh computes it
+# for a node with 8 GiB (half of its MemTotal, in MiB).
+PROMETHEUS_MEMORY_LIMIT=3910m
+# A dcgm-exporter image that post-install.sh --dcgm-exporter-image names.
+DCGM_IMAGE_OPTION=registry.example.com/monitoring/dcgm-exporter:4.7.0-4.9.0
 # install.sh finds the size line by this anchor comment, which stays in the
 # rendered prometheus.yml so that the next run can set the cap again.
 RETENTION_LINE_RE='^( *size: )[^ ]+( +# __PROMETHEUS_RETENTION_SIZE__)$'
@@ -163,13 +170,16 @@ render_compose() {
     local -a compose
     read -r -a compose <<<"${COMPOSE:-docker compose}"
     sed -e "s|__MONITORING_HOME__|${MONITORING_HOME}|g" -e "s|__CREDS_GID__|${CREDS_GID}|g" \
+        -e "s|__PROMETHEUS_MEMORY_LIMIT__|${PROMETHEUS_MEMORY_LIMIT}|g" \
         "compose/$1.yml" > "${TMP}/$1.yml"
     no_placeholders "${TMP}/$1.yml"
     echo "== docker compose config: compose/$1.yml"
-    # install.sh exports DCGM_EXPORTER_IMAGE, empty unless the user sets
-    # it. head.yml's env_file exists only on the node, so environment
-    # files aren't read.
-    DCGM_EXPORTER_IMAGE="" "${compose[@]}" -f "${TMP}/$1.yml" -p ci config \
+    # install.sh exports DCGM_EXPORTER_IMAGE, empty unless the node was
+    # given an image, and DCGM_COUNTERS_FILE (dcgm_exporter_settings in
+    # installer/common.sh): here, a node without either option.
+    # head.yml's env_file exists only on the node, so environment files
+    # aren't read.
+    DCGM_EXPORTER_IMAGE="" DCGM_COUNTERS_FILE=counters.csv "${compose[@]}" -f "${TMP}/$1.yml" -p ci config \
         --no-env-resolution --format json > "${TMP}/$1.json"
 }
 
@@ -181,6 +191,14 @@ check_compose() {
     for f in head compute compute.gpu; do
         render_compose "${f}"
     done
+    # compose/compute.gpu.yml twice more: without the two variables, as the
+    # AMI build runs Compose, and for a node whose install got
+    # --dcgm-exporter-image and --no-gpu-profiling.
+    env -u DCGM_EXPORTER_IMAGE -u DCGM_COUNTERS_FILE "${compose[@]}" -f "${TMP}/compute.gpu.yml" -p ci config \
+        --no-env-resolution --format json > "${TMP}/compute.gpu-unset.json"
+    DCGM_EXPORTER_IMAGE="${DCGM_IMAGE_OPTION}" DCGM_COUNTERS_FILE=counters-no-profiling.csv \
+        "${compose[@]}" -f "${TMP}/compute.gpu.yml" -p ci config \
+        --no-env-resolution --format json > "${TMP}/compute.gpu-options.json"
     expect() { # expect FILE DESCRIPTION JQ-FILTER: the filter must print true
         if [[ "$(jq -r "$3" "${TMP}/$1.json")" == true ]]; then
             echo "ok   $1: $2"
@@ -209,6 +227,13 @@ check_compose() {
     expect head "prometheus reads the install tree's prometheus directory, read-only" \
         '[.services.prometheus.volumes[] | select(.target | startswith("/etc/prometheus")) | {source, target, read_only}]
          == [{"source":"/opt/aws-parallelcluster-monitoring/prometheus","target":"/etc/prometheus","read_only":true}]'
+    # Without a limit Prometheus can take all of the node's memory, and the
+    # kernel then chooses what to stop. Compose gives the limit in bytes.
+    # install.sh sets it on the one mem_limit line of the file, so no other
+    # service has one.
+    expect head "the prometheus service, and only it, has a memory limit: ${PROMETHEUS_MEMORY_LIMIT%m} MiB" \
+        "[.services | to_entries[] | select(.value.mem_limit != null) | {(.key): .value.mem_limit}]
+         == [{\"prometheus\": \"$((${PROMETHEUS_MEMORY_LIMIT%m} * 1048576))\"}]"
     expect head "cloudwatch-exporter is published on 127.0.0.1:9106 only, off the host network" \
         '(.services["cloudwatch-exporter"].ports | map({host_ip, target, published})) == [{"host_ip":"127.0.0.1","target":9106,"published":"9106"}] and .services["cloudwatch-exporter"].network_mode == null'
     expect head "only cloudwatch-exporter, grafana and prometheus get the credentials group" \
@@ -223,12 +248,42 @@ check_compose() {
                  and ((.volumes // []) | any(.type == "bind" and .source == "/etc/aws-parallelcluster-monitoring/aws"
                                              and .target == "/etc/aws-parallelcluster-monitoring/aws" and .read_only == true))]
               | all)'
+    # The proxy that the installer saved, for a cluster whose only way out
+    # is one (monitoring_proxy in installer/common.sh): the three services
+    # that call AWS get it, as an env_file. No other service does: each of
+    # them talks to the node itself.
+    expect head "the services that get the credentials group, and only they, get the saved proxy as an env_file" \
+        "([.services | to_entries[] | select((.value.group_add // []) | index(\"${CREDS_GID}\") != null) | .key] | sort) as \$aws
+         | (\$aws | length) == 3
+           and ([.services | to_entries[]
+                 | select((.value.env_file // []) | map(.path) | index(\"/etc/aws-parallelcluster-monitoring/proxy.env\") != null)
+                 | .key] | sort) == \$aws"
     expect head "no service reads the static credentials file or takes keys from its environment" \
         '[.services[] | (.environment // {}) | to_entries[]
           | select(.value == "/run/prometheus-ec2-creds/credentials"
                    or (.key | test("^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)$")))] == []'
     expect compute.gpu "the default dcgm-exporter image is pinned by digest" \
         '.services["dcgm-exporter"].image | test("@sha256:[0-9a-f]{64}$")'
+    # The counters file of dcgm-exporter, which the installer names in
+    # DCGM_COUNTERS_FILE: every counter, or without the profiling metrics.
+    local counters='[.services["dcgm-exporter"].volumes[] | {type, source, target, read_only}]
+         == [{"type":"bind","source":"/opt/aws-parallelcluster-monitoring/dcgm/COUNTERS","target":"/etc/dcgm-exporter/counters.csv","read_only":true}]'
+    expect compute.gpu "dcgm-exporter reads the install tree's dcgm/counters.csv, read-only" \
+        "${counters/COUNTERS/counters.csv}"
+    expect compute.gpu-options "with --no-gpu-profiling, dcgm-exporter reads dcgm/counters-no-profiling.csv" \
+        "${counters/COUNTERS/counters-no-profiling.csv}"
+    expect compute.gpu-options "with --dcgm-exporter-image, dcgm-exporter runs that image" \
+        ".services[\"dcgm-exporter\"].image == \"${DCGM_IMAGE_OPTION}\""
+    # The image and the mount are all that the options change, and without
+    # the variables Compose renders what it renders for a node without
+    # the options.
+    cmp -s "${TMP}/compute.gpu.json" "${TMP}/compute.gpu-unset.json" \
+        || fail "compute.gpu: without DCGM_EXPORTER_IMAGE and DCGM_COUNTERS_FILE, Compose renders another file than with an empty image and counters.csv"
+    echo "ok   compute.gpu: without the two variables, as in the AMI build, Compose renders the same file"
+    [[ "$(jq -S 'del(.services["dcgm-exporter"].image, .services["dcgm-exporter"].volumes)' "${TMP}/compute.gpu.json")" \
+        == "$(jq -S 'del(.services["dcgm-exporter"].image, .services["dcgm-exporter"].volumes)' "${TMP}/compute.gpu-options.json")" ]] \
+        || fail "compute.gpu: the two options change more than the image and the counters file of dcgm-exporter"
+    echo "ok   compute.gpu: the two options change the image and the counters file of dcgm-exporter, and nothing else"
     # Compose pulls an image only when the node doesn't have it. A tag that
     # moves, as nginx:1.30-alpine did, leaves a node at the image of its
     # first install through every upgrade. So nginx names its patch release

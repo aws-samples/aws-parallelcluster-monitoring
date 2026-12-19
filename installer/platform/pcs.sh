@@ -30,13 +30,14 @@
 # Reads cluster metadata (slurmctld endpoint) via the PCS API.
 #
 
-# _save_pcs_identity <cluster ID> <node group ID> <role>: write
-# PCS_NODE_ENV_FILE (root, 0644, through a temporary file and a rename),
-# with this instance's ID. Called by _load_pcs, which defines _imds.
+# _save_pcs_identity <cluster ID> <node group ID> <role> <instance ID>:
+# write PCS_NODE_ENV_FILE (root, 0644, through a temporary file and a
+# rename), with this instance's ID, which _load_pcs read from IMDS. Without
+# an ID nothing is saved: a later run could not tell that the file is this
+# instance's.
 _save_pcs_identity() {
-    local instance_id role="$3" tmp="${PCS_NODE_ENV_FILE}.new"
-    instance_id=$(_imds "instance-id" 2>/dev/null) || instance_id=""
-    if [[ ! "${instance_id}" =~ ^[A-Za-z0-9_-]{1,128}$ ]]; then
+    local instance_id="$4" role="$3" tmp="${PCS_NODE_ENV_FILE}.new"
+    if [[ -z "${instance_id}" ]]; then
         warn "Could not read this instance's ID from IMDS: not saving the PCS identity to ${PCS_NODE_ENV_FILE}"
         return 0
     fi
@@ -48,6 +49,15 @@ _save_pcs_identity() {
         "${instance_id}" "$1" "$2" "${role}" > "${tmp}"
     chmod 0644 "${tmp}"
     mv -f "${tmp}" "${PCS_NODE_ENV_FILE}"
+}
+
+# _pcs_slurmctld_field <region> <cluster ID> <field>: print one field of the
+# cluster's SLURMCTLD endpoint, as the PCS API has it. Returns the AWS CLI's
+# exit status.
+_pcs_slurmctld_field() {
+    aws pcs get-cluster --region "$1" --cluster-identifier "$2" \
+        --query "cluster.endpoints[?type==\`SLURMCTLD\`].$3 | [0]" \
+        --output text 2>/dev/null
 }
 
 _load_pcs() {
@@ -87,10 +97,14 @@ _load_pcs() {
 
     region=$(_imds "placement/region") || die "Could not read region"
 
-    # Node type: login runs the full monitoring stack, compute the exporters.
-    # post-install.sh --role sets MONITORING_ROLE; with a launch template the
-    # monitoring-role tag does (any other value, such as none, skips the
-    # install). Default: compute.
+    # Node type: login runs the full monitoring stack, compute the exporters,
+    # and none leaves the node out: installer/install.sh installs nothing
+    # there. post-install.sh --role sets MONITORING_ROLE, to login or
+    # compute; with a launch template the monitoring-role tag does. Default:
+    # compute. Any other value of the tag, or of the role that an earlier
+    # install saved from it, stops the install: in earlier releases a tag
+    # such as Login installed nothing and the install reported success, and
+    # head ran the stack without the address of the Slurm controller.
     if [[ -n "${MONITORING_ROLE:-}" ]]; then
         case "${MONITORING_ROLE}" in
             login|compute) node_type="${MONITORING_ROLE}" ;;
@@ -106,32 +120,54 @@ _load_pcs() {
         node_type="compute"
         role_source="default"
     fi
+    case "${node_type}" in
+        login|compute|none) ;;
+        *)
+            if [[ "${role_source}" == "saved identity" ]]; then
+                die "The role saved in ${PCS_NODE_ENV_FILE} is '${node_type:0:64}': it must be login, compute or none. Run post-install.sh with --role login or --role compute to replace it"
+            fi
+            die "The monitoring-role tag of this node is '${node_type:0:64}': it must be login, compute or none" ;;
+    esac
     log "PCS identity from ${id_source}: cluster ${cluster_id}, node group ${ng_id:-none}, role ${node_type} (${role_source})"
-    _save_pcs_identity "${cluster_id}" "${ng_id}" "${node_type}"
+    # This instance's ID, read once: for the saved identity, and for the
+    # login node's own scrape target, which installer/install.sh renders.
+    # Empty when IMDS gives none, or something that is no ID: it goes into
+    # a sed expression and into prometheus.yml.
+    local instance_id
+    instance_id=$(_imds "instance-id" 2>/dev/null) || instance_id=""
+    [[ "${instance_id}" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || instance_id=""
+    _save_pcs_identity "${cluster_id}" "${ng_id}" "${node_type}" "${instance_id}"
 
     # Slurmctld endpoint: needed by Prometheus to scrape native /metrics
-    # on PCS. Discovered via PCS API on the login node.
-    local slurmctld_ip=""
+    # on PCS. Discovered via PCS API on the login node: the endpoint's
+    # privateIpAddress, or, on a cluster with IPv6 networking, where that
+    # field is empty, its ipv6Address. The AWS CLI prints None for a field
+    # that isn't there, as before the cluster has its endpoints.
+    # PCS_SLURMCTLD_IP holds the host as a scrape target names it: an IPv4
+    # address as it is, an IPv6 address in brackets. Without an address the
+    # install stops here: the targets would be ':6817', which is this node.
+    local slurmctld_ip="" slurmctld_ipv4="" slurmctld_ipv6=""
     if [[ "${node_type}" == "login" ]]; then
-        # shellcheck disable=SC2016  # the backticks are a JMESPath literal
-        slurmctld_ip=$(aws pcs get-cluster --region "${region}" \
-            --cluster-identifier "${cluster_id}" \
-            --query 'cluster.endpoints[?type==`SLURMCTLD`].privateIpAddress | [0]' \
-            --output text 2>/dev/null) || die "Could not resolve slurmctld endpoint"
+        slurmctld_ipv4=$(_pcs_slurmctld_field "${region}" "${cluster_id}" privateIpAddress) \
+            || die "Could not resolve slurmctld endpoint"
+        if [[ "${slurmctld_ipv4}" =~ ^[0-9]{1,3}([.][0-9]{1,3}){3}$ ]]; then
+            slurmctld_ip="${slurmctld_ipv4}"
+        else
+            slurmctld_ipv6=$(_pcs_slurmctld_field "${region}" "${cluster_id}" ipv6Address) \
+                || die "Could not resolve slurmctld endpoint"
+            [[ "${slurmctld_ipv6}" =~ ^[0-9A-Fa-f:]{2,39}$ && "${slurmctld_ipv6}" == *:*:* ]] \
+                || die "The PCS API gave no address for the Slurm controller of cluster ${cluster_id}: privateIpAddress is '${slurmctld_ipv4:0:64}' and ipv6Address is '${slurmctld_ipv6:0:64}'. Prometheus on this login node scrapes Slurm's metrics at that address. Check that the cluster is ACTIVE and that this node's role allows pcs:GetCluster"
+            slurmctld_ip="[${slurmctld_ipv6}]"
+        fi
     fi
 
-    # Detect the platform user. Ubuntu-based AMIs use 'ubuntu', AL2023 and
-    # RHEL use 'ec2-user', Rocky Linux AMIs use 'rocky' (no ec2-user). Keep
-    # in sync with post-install.sh.
-    local platform_user="ec2-user"
-    if [[ -d /home/ubuntu ]] && id ubuntu >/dev/null 2>&1; then
-        platform_user="ubuntu"
-    elif ! id ec2-user >/dev/null 2>&1 && id rocky >/dev/null 2>&1; then
-        platform_user="rocky"
-    fi
+    # The platform user: the image's default user, ubuntu, rocky or
+    # ec2-user (default_cluster_user in installer/common.sh).
+    local platform_user
+    platform_user="$(default_cluster_user)"
 
     export PLATFORM="pcs"
-    export PLATFORM_NODE_TYPE="${node_type}"      # login | compute
+    export PLATFORM_NODE_TYPE="${node_type}"      # login | compute | none
     export PLATFORM_CLUSTER_NAME="${cluster_id}"
     export PLATFORM_REGION="${region}"
     export PLATFORM_USER="${platform_user}"
@@ -140,4 +176,5 @@ _load_pcs() {
     export PCS_CLUSTER_ID="${cluster_id}"
     export PCS_NODE_GROUP_ID="${ng_id}"
     export PCS_SLURMCTLD_IP="${slurmctld_ip}"
+    export PCS_INSTANCE_ID="${instance_id}"
 }

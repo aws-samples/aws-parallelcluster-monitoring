@@ -28,16 +28,27 @@ COMMON_SH = os.path.join(q.REPO, "installer", "common.sh")
 INSTALL_SH = os.path.join(q.REPO, "installer", "install.sh")
 
 # Logs its arguments. inspect prints the state and the restart count in
-# $STUB/status and $STUB/restarts, and the PID in $STUB/pid. Any other
-# command, docker kill included, fails.
+# $STUB/status and $STUB/restarts, and the PID in $STUB/pid. $STUB/restarts
+# can have two lines, for a container that Docker starts again while the
+# installer works: the first call for the restart count alone prints the
+# first line, and every later call, and the state, the last one.
+# $STUB/memory is the container's memory limit in bytes: without that file
+# inspect fails for it, as when Docker gives no answer. Any other command,
+# docker kill included, fails.
 DOCKER = r'''#!/bin/sh
 printf '%s\n' "$*" >> "$STUB/docker.log"
 case "$1" in
     inspect)
         case "$3" in
             *State.Pid*) cat "$STUB/pid" ;;
-            *State.Status*) printf '%s/%s\n' "$(cat "$STUB/status")" "$(cat "$STUB/restarts")" ;;
-            *RestartCount*) cat "$STUB/restarts" ;;
+            *State.Status*) printf '%s/%s\n' "$(cat "$STUB/status")" "$(tail -n 1 "$STUB/restarts")" ;;
+            *RestartCount*)
+                if [ "$(grep -c -x -F -- "$*" "$STUB/docker.log")" = 1 ]; then
+                    head -n 1 "$STUB/restarts"
+                else
+                    tail -n 1 "$STUB/restarts"
+                fi ;;
+            *HostConfig.Memory*) cat "$STUB/memory" ;;
             *) exit 1 ;;
         esac ;;
     logs) echo "stub prometheus log" ;;
@@ -96,6 +107,34 @@ def ignore_sighup(test):
 def write(path, text):
     with open(path, "w") as f:
         f.write(text)
+# What a message ends with when the prometheus container has a memory limit
+# and doesn't run, or when Docker started it again: the limit in MiB and the
+# README section. At that limit the kernel stops Prometheus, which logs
+# nothing.
+AT_THE_LIMIT = ("; the kernel may have stopped Prometheus at the memory limit of its container, %d MiB: see "
+                "'Prometheus memory use' in README.md")
+# The four messages of reload_prometheus_load_rules that can follow such a
+# stop once Prometheus has answered that it is ready, each with what leads
+# to it: a file of the stub, or a shell function that stands in for a
+# command. %(pid)d is the PID that Docker reports.
+#   no fields      Prometheus doesn't answer the question that follows
+#   no process     the process is gone before the signal
+#   no signal      the signal can't be sent
+#   no reload      the configuration isn't loaded again within 60 s
+AFTER_READY = (
+    ("no fields", {"runtimeinfo-before": ""}, "",
+     "Prometheus is ready but its /api/v1/status/runtimeinfo has no lastConfigTime or reloadConfigSuccess; "
+     "see 'docker logs prometheus'"),
+    ("no process", {"pid": "0"}, "",
+     "Could not find the process of the prometheus container (pid '0'); see 'docker ps -a'"),
+    ("no signal", {}, "kill() { return 1; }",
+     "Could not send SIGHUP to Prometheus (pid %(pid)d)"),
+    ("no reload", {}, "",
+     "Prometheus did not reload its configuration within 60 s of SIGHUP (reloadConfigSuccess: true); "
+     "see 'docker logs prometheus'"),
+)
+# In place of sleep: the shell's clock moves on, and nothing waits.
+NO_WAIT = "sleep() { SECONDS=$((SECONDS + 31)); }; "
 
 
 class ReloadPrometheusTest(unittest.TestCase):
@@ -134,11 +173,46 @@ class ReloadPrometheusTest(unittest.TestCase):
     def stub(self, name, text):
         write(os.path.join(self.dir, name), text + ("" if text.endswith("\n") or not text else "\n"))
 
-    def reload(self):
+    def reload(self, functions=""):
+        """Run it, after the shell functions that stand in for a command."""
         env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], STUB=self.dir)
         return subprocess.run(
-            ["bash", "-c", '. "$1/installer/common.sh" && reload_prometheus_load_rules', "_", q.REPO],
+            ["bash", "-c", '. "$1/installer/common.sh" && eval "$2" && reload_prometheus_load_rules', "_", q.REPO,
+             functions],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=env)
+    def forget(self, *names):
+        for name in names:
+            if os.path.exists(os.path.join(self.dir, name)):
+                os.remove(os.path.join(self.dir, name))
+    def limit(self, memory):
+        """The container's memory limit in bytes. None: Docker gives none."""
+        self.forget("memory")
+        if memory is not None:
+            self.stub("memory", str(memory))
+    def last_line(self, result):
+        self.assertEqual(result.returncode, 1, result.stderr)
+        return result.stderr.split("\n")[-2]
+    def after_ready(self, files, functions, restarts, memory):
+        """The last line of a run that fails after Prometheus answered that
+        it is ready. Prometheus keeps the configuration that it had."""
+        self.forget("docker.log", "hup")
+        self.stub("runtimeinfo-before", runtimeinfo("2026-12-16T10:00:00Z", True))
+        self.stub("runtimeinfo-after", runtimeinfo("2026-12-16T10:00:00Z", True))
+        self.stub("pid", str(self.prometheus.pid))
+        for name, content in files.items():
+            self.stub(name, content)
+        self.stub("restarts", restarts)
+        self.limit(memory)
+        line = self.last_line(self.reload(NO_WAIT + functions))
+        if "SIGHUP" in line and "kill()" not in functions:
+            # The stand-in got the signal: let it write its file before the
+            # next run removes it, or the test its directory.
+            for _ in range(200):
+                if os.path.exists(os.path.join(self.dir, "hup")):
+                    break
+                time.sleep(0.01)
+            self.assertTrue(os.path.exists(os.path.join(self.dir, "hup")), "Prometheus's process got no SIGHUP")
+        return line
 
     def docker_calls(self, verb):
         path = os.path.join(self.dir, "docker.log")
@@ -180,6 +254,57 @@ class ReloadPrometheusTest(unittest.TestCase):
         self.assertIn("[monitoring-install][ERROR] Prometheus is not up (restarting/3; RestartCount was 3)",
                       result.stderr)
 
+    def test_a_container_under_a_memory_limit_that_does_not_stay_up_names_the_limit(self):
+        # The kernel stops Prometheus at the limit of its container, for
+        # example while it replays its write-ahead log, and Prometheus logs
+        # nothing. Docker starts the container again: it is restarting, or
+        # runs with a higher restart count.
+        os.remove(os.path.join(self.dir, "ready"))
+        for status, restarts, state, was in (("restarting", "3", "restarting/3", 3),
+                                             ("running", "0\n1", "running/1", 0), ("exited", "2", "exited/2", 2)):
+            for memory, mib in ((4099932160, 3910), (67108864, 64)):
+                with self.subTest(status=status, restarts=restarts, memory=memory):
+                    self.forget("docker.log")
+                    self.stub("status", status)
+                    self.stub("restarts", restarts)
+                    self.limit(memory)
+                    result = self.reload()
+                    self.assertEqual(self.last_line(result),
+                                     "[monitoring-install][ERROR] Prometheus is not up (%s; RestartCount was %d); see "
+                                     "'docker logs prometheus'" % (state, was) + AT_THE_LIMIT % mib)
+                    self.assertFalse(os.path.exists(os.path.join(self.dir, "hup")))
+    def test_a_container_without_a_memory_limit_keeps_the_message(self):
+        # As a container that an earlier release started, for which Docker
+        # gives 0, and when Docker gives no answer.
+        os.remove(os.path.join(self.dir, "ready"))
+        self.stub("status", "restarting")
+        self.stub("restarts", "0\n2")
+        for memory in (0, None):
+            with self.subTest(memory=memory):
+                self.forget("docker.log")
+                self.limit(memory)
+                self.assertEqual(self.last_line(self.reload()),
+                                 "[monitoring-install][ERROR] Prometheus is not up (restarting/2; RestartCount was 0); "
+                                 "see 'docker logs prometheus'")
+    def test_a_prometheus_that_docker_started_again_during_the_reload_names_the_limit(self):
+        # Once Prometheus has answered that it is ready, a stop at the limit
+        # ends the run with one of four other messages. Docker's restart
+        # count has grown then, and each names the limit.
+        for label, files, functions, message in AFTER_READY:
+            with self.subTest(message=label):
+                line = self.after_ready(files, functions, "0\n1", 67108864)
+                self.assertEqual(line, "[monitoring-install][ERROR] " + message % {"pid": self.prometheus.pid}
+                                 + AT_THE_LIMIT % 64)
+                self.assertEqual(self.docker_calls("kill"), [])
+                self.assertEqual(self.docker_calls("restart"), [])
+    def test_these_messages_stay_as_they_are_without_a_restart_and_without_a_limit(self):
+        # The same container that ran on has another trouble than its
+        # memory limit, and one without a limit can't have been stopped at it.
+        for label, files, functions, message in AFTER_READY:
+            for restarts, memory in (("0", 67108864), ("4\n4", 67108864), ("0\n1", 0), ("0\n1", None)):
+                with self.subTest(message=label, restarts=restarts, memory=memory):
+                    line = self.after_ready(files, functions, restarts, memory)
+                    self.assertEqual(line, "[monitoring-install][ERROR] " + message % {"pid": self.prometheus.pid})
     def test_a_pid_of_another_process_gets_no_signal(self):
         # A PID that Docker reports but that isn't Prometheus's, for example
         # a stale one: no signal, and the install fails.

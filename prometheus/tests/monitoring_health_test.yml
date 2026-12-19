@@ -117,3 +117,221 @@ tests:
       - eval_time: 30m
         alertname: ComputeNodeNotMonitored
         exp_alerts: []
+  # MonitoringVersionSkew on ParallelCluster: compute nodes that are not on
+  # the monitoring version of the head node, for 24 hours.
+  - interval: 5m
+    input_series:
+      # The head node, on v9.1.
+      - series: 'aws_parallelcluster_monitoring_info{job="ec2_instances", instance="10.0.0.10:9100", instance_name="HeadNode", instance_id="i-0aaa", version="v9.1"}'
+        values: '1x300'
+      # A compute node on v9.0.
+      - series: 'aws_parallelcluster_monitoring_info{job="ec2_instances", instance="10.0.0.11:9100", instance_name="Compute", instance_id="i-0bbb", version="v9.0"}'
+        values: '1x300'
+      - series: 'up{job="ec2_instances", instance="10.0.0.11:9100", instance_name="Compute", instance_id="i-0bbb"}'
+        values: '1x300'
+      # A compute node whose node_exporter answers and that reports no
+      # version, as a node of a release before the version metric.
+      - series: 'up{job="ec2_instances", instance="10.0.0.12:9100", instance_name="Compute", instance_id="i-0ccc"}'
+        values: '1x300'
+      # A compute node on the head node's version: never alerts. Its port
+      # 9400 doesn't either, whatever answers there.
+      - series: 'aws_parallelcluster_monitoring_info{job="ec2_instances", instance="10.0.0.13:9100", instance_name="Compute", instance_id="i-0ddd", version="v9.1"}'
+        values: '1x300'
+      - series: 'up{job="ec2_instances", instance="10.0.0.13:9100", instance_name="Compute", instance_id="i-0ddd"}'
+        values: '1x300'
+      - series: 'aws_parallelcluster_monitoring_info{job="ec2_instances", instance="10.0.0.13:9400", instance_name="Compute", instance_id="i-0ddd", version="v0.1"}'
+        values: '1x300'
+      - series: 'up{job="ec2_instances", instance="10.0.0.13:9400", instance_name="Compute", instance_id="i-0ddd"}'
+        values: '1x300'
+      # A compute node without a version whose node_exporter is down:
+      # ComputeNodeNotMonitored covers it.
+      - series: 'up{job="ec2_instances", instance="10.0.0.14:9100", instance_name="Compute", instance_id="i-0eee"}'
+        values: '0x300'
+      # A compute node on v9.0 that installs v9.1 after 12 hours.
+      - series: 'aws_parallelcluster_monitoring_info{job="ec2_instances", instance="10.0.0.15:9100", instance_name="Compute", instance_id="i-0fff", version="v9.0"}'
+        values: '1x143 stale'
+      - series: 'aws_parallelcluster_monitoring_info{job="ec2_instances", instance="10.0.0.15:9100", instance_name="Compute", instance_id="i-0fff", version="v9.1"}'
+        values: '_x144 1x156'
+      - series: 'up{job="ec2_instances", instance="10.0.0.15:9100", instance_name="Compute", instance_id="i-0fff"}'
+        values: '1x300'
+      # RES desktops, on another version and without one: another job.
+      - series: 'aws_parallelcluster_monitoring_info{job="res_instances", instance="10.0.0.16:9100", instance_name="RES", instance_id="i-0ggg", version="v9.0"}'
+        values: '1x300'
+      - series: 'up{job="res_instances", instance="10.0.0.17:9100", instance_name="RES", instance_id="i-0hhh"}'
+        values: '1x300'
+      # A look-alike that a user pushed, if the Pushgateway job's drop rule
+      # let it through.
+      - series: 'aws_parallelcluster_monitoring_info{job="pushgateway", instance="localhost:9091", instance_name="Compute", instance_id="i-0iii", version="v0.2"}'
+        values: '1x300'
+    alert_rule_test:
+      - eval_time: 23h55m
+        alertname: MonitoringVersionSkew
+        exp_alerts: []
+      - eval_time: 24h5m
+        alertname: MonitoringVersionSkew
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: ec2_instances
+              instance: 10.0.0.11:9100
+              instance_name: Compute
+              instance_id: i-0bbb
+              version: v9.0
+            exp_annotations:
+              summary: 'Compute node i-0bbb is not on the monitoring version of the head or login node (it reports v9.0)'
+              description: 'For 24 hours, node_exporter on 10.0.0.11:9100 has reported the monitoring version v9.0, and the head or login node v9.1. A node that reports none answers without a version: it installed a release that has no version metric, or its install did not finish. Its exporters and collectors may not be what the dashboards and the rules of the head or login node expect. Check which version the node installs: the first argument of post-install.sh in the custom action of its queue, in the lifecycle action or the user data of its node group, or the custom AMI that it boots from with --offline. For a node on an older release than the head or login node, or one that reports none: replace the node, or run post-install.sh on it with the version of the head or login node. For a node on a newer release, as the nodes of a queue that installs latest are after a new release: upgrade the head or login node to that release. The Monitoring Health dashboard lists the versions.'
+          - exp_labels:
+              severity: warning
+              job: ec2_instances
+              instance: 10.0.0.12:9100
+              instance_name: Compute
+              instance_id: i-0ccc
+              version: none
+            exp_annotations:
+              summary: 'Compute node i-0ccc is not on the monitoring version of the head or login node (it reports none)'
+              description: 'For 24 hours, node_exporter on 10.0.0.12:9100 has reported the monitoring version none, and the head or login node v9.1. A node that reports none answers without a version: it installed a release that has no version metric, or its install did not finish. Its exporters and collectors may not be what the dashboards and the rules of the head or login node expect. Check which version the node installs: the first argument of post-install.sh in the custom action of its queue, in the lifecycle action or the user data of its node group, or the custom AMI that it boots from with --offline. For a node on an older release than the head or login node, or one that reports none: replace the node, or run post-install.sh on it with the version of the head or login node. For a node on a newer release, as the nodes of a queue that installs latest are after a new release: upgrade the head or login node to that release. The Monitoring Health dashboard lists the versions.'
+      # No node exports the failure metric here.
+      - eval_time: 24h5m
+        alertname: MonitoringInstallFailed
+        exp_alerts: []
+    # The three queries of the Monitoring Health dashboard
+    # (grafana/dashboards/monitoring-health.json), after one hour.
+    promql_expr_test:
+      # Version of the head or login node.
+      - expr: aws_parallelcluster_monitoring_info{job=~"ec2_instances|login_node",instance_name="HeadNode"}
+        eval_time: 1h
+        exp_samples:
+          - labels: 'aws_parallelcluster_monitoring_info{job="ec2_instances", instance="10.0.0.10:9100", instance_name="HeadNode", instance_id="i-0aaa", version="v9.1"}'
+            value: 1
+      # Versions that the nodes report: the node that is down is not
+      # counted, and neither are port 9400 and the pushed series.
+      - expr: count by (version, instance_name) (aws_parallelcluster_monitoring_info{job=~"ec2_instances|login_node|res_instances",instance=~".+:9100"} or label_replace(up{job=~"ec2_instances|login_node|res_instances",instance=~".+:9100"} == 1, "version", "none", "", "") unless on(job, instance) aws_parallelcluster_monitoring_info{job=~"ec2_instances|login_node|res_instances",instance=~".+:9100"})
+        eval_time: 1h
+        exp_samples:
+          - labels: '{instance_name="HeadNode", version="v9.1"}'
+            value: 1
+          - labels: '{instance_name="Compute", version="v9.0"}'
+            value: 2
+          - labels: '{instance_name="Compute", version="v9.1"}'
+            value: 1
+          - labels: '{instance_name="Compute", version="none"}'
+            value: 1
+          - labels: '{instance_name="RES", version="v9.0"}'
+            value: 1
+          - labels: '{instance_name="RES", version="none"}'
+            value: 1
+      # Compute nodes on another version than the head or login node: the
+      # alert's expression, which lists a node before the alert fires.
+      - expr: ( aws_parallelcluster_monitoring_info{job="ec2_instances", instance_name="Compute", instance=~".+:9100"} unless on(version) aws_parallelcluster_monitoring_info{job=~"ec2_instances|login_node",instance_name="HeadNode"} or label_replace(up{job="ec2_instances", instance_name="Compute", instance=~".+:9100"} == 1, "version", "none", "", "") unless on(instance) aws_parallelcluster_monitoring_info{job="ec2_instances", instance_name="Compute", instance=~".+:9100"} ) and on() count(count by(version) (aws_parallelcluster_monitoring_info{job=~"ec2_instances|login_node",instance_name="HeadNode"})) == 1
+        eval_time: 1h
+        exp_samples:
+          - labels: 'aws_parallelcluster_monitoring_info{job="ec2_instances", instance="10.0.0.11:9100", instance_name="Compute", instance_id="i-0bbb", version="v9.0"}'
+            value: 1
+          - labels: 'aws_parallelcluster_monitoring_info{job="ec2_instances", instance="10.0.0.15:9100", instance_name="Compute", instance_id="i-0fff", version="v9.0"}'
+            value: 1
+          - labels: 'up{job="ec2_instances", instance="10.0.0.12:9100", instance_name="Compute", instance_id="i-0ccc", version="none"}'
+            value: 1
+      # After 13 hours the node that installed the head node's version is
+      # no longer in the list.
+      - expr: ( aws_parallelcluster_monitoring_info{job="ec2_instances", instance_name="Compute", instance=~".+:9100"} unless on(version) aws_parallelcluster_monitoring_info{job=~"ec2_instances|login_node",instance_name="HeadNode"} or label_replace(up{job="ec2_instances", instance_name="Compute", instance=~".+:9100"} == 1, "version", "none", "", "") unless on(instance) aws_parallelcluster_monitoring_info{job="ec2_instances", instance_name="Compute", instance=~".+:9100"} ) and on() count(count by(version) (aws_parallelcluster_monitoring_info{job=~"ec2_instances|login_node",instance_name="HeadNode"})) == 1
+        eval_time: 13h
+        exp_samples:
+          - labels: 'aws_parallelcluster_monitoring_info{job="ec2_instances", instance="10.0.0.11:9100", instance_name="Compute", instance_id="i-0bbb", version="v9.0"}'
+            value: 1
+          - labels: 'up{job="ec2_instances", instance="10.0.0.12:9100", instance_name="Compute", instance_id="i-0ccc", version="none"}'
+            value: 1
+  # MonitoringVersionSkew on AWS PCS: the login node's own node_exporter is
+  # the target of the login_node job.
+  - interval: 5m
+    input_series:
+      - series: 'aws_parallelcluster_monitoring_info{job="login_node", instance="localhost:9100", instance_name="HeadNode", instance_id="i-0aaa", version="v9.1"}'
+        values: '1x300'
+      - series: 'aws_parallelcluster_monitoring_info{job="ec2_instances", instance="10.0.0.11:9100", instance_name="Compute", instance_id="i-0bbb", version="main"}'
+        values: '1x300'
+      - series: 'up{job="ec2_instances", instance="10.0.0.11:9100", instance_name="Compute", instance_id="i-0bbb"}'
+        values: '1x300'
+      - series: 'aws_parallelcluster_monitoring_info{job="ec2_instances", instance="10.0.0.12:9100", instance_name="Compute", instance_id="i-0ccc", version="v9.1"}'
+        values: '1x300'
+      - series: 'up{job="ec2_instances", instance="10.0.0.12:9100", instance_name="Compute", instance_id="i-0ccc"}'
+        values: '1x300'
+    alert_rule_test:
+      - eval_time: 23h55m
+        alertname: MonitoringVersionSkew
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: MonitoringVersionSkew
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: ec2_instances
+              instance: 10.0.0.11:9100
+              instance_name: Compute
+              instance_id: i-0bbb
+              version: main
+            exp_annotations:
+              summary: 'Compute node i-0bbb is not on the monitoring version of the head or login node (it reports main)'
+              description: 'For 24 hours, node_exporter on 10.0.0.11:9100 has reported the monitoring version main, and the head or login node v9.1. A node that reports none answers without a version: it installed a release that has no version metric, or its install did not finish. Its exporters and collectors may not be what the dashboards and the rules of the head or login node expect. Check which version the node installs: the first argument of post-install.sh in the custom action of its queue, in the lifecycle action or the user data of its node group, or the custom AMI that it boots from with --offline. For a node on an older release than the head or login node, or one that reports none: replace the node, or run post-install.sh on it with the version of the head or login node. For a node on a newer release, as the nodes of a queue that installs latest are after a new release: upgrade the head or login node to that release. The Monitoring Health dashboard lists the versions.'
+  # MonitoringVersionSkew for a compute node on a newer release than the head
+  # node, as the nodes of a queue that installs latest are after a release
+  # that the head node doesn't have yet. The alert compares the versions for
+  # equality, so it lists this node as it lists one on an older release, and
+  # its description says what to do for each.
+  - interval: 5m
+    input_series:
+      - series: 'aws_parallelcluster_monitoring_info{job="ec2_instances", instance="10.0.0.10:9100", instance_name="HeadNode", instance_id="i-0aaa", version="v9.1"}'
+        values: '1x300'
+      - series: 'aws_parallelcluster_monitoring_info{job="ec2_instances", instance="10.0.0.11:9100", instance_name="Compute", instance_id="i-0bbb", version="v9.2"}'
+        values: '1x300'
+      - series: 'up{job="ec2_instances", instance="10.0.0.11:9100", instance_name="Compute", instance_id="i-0bbb"}'
+        values: '1x300'
+    alert_rule_test:
+      - eval_time: 23h55m
+        alertname: MonitoringVersionSkew
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: MonitoringVersionSkew
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: ec2_instances
+              instance: 10.0.0.11:9100
+              instance_name: Compute
+              instance_id: i-0bbb
+              version: v9.2
+            exp_annotations:
+              summary: 'Compute node i-0bbb is not on the monitoring version of the head or login node (it reports v9.2)'
+              description: 'For 24 hours, node_exporter on 10.0.0.11:9100 has reported the monitoring version v9.2, and the head or login node v9.1. A node that reports none answers without a version: it installed a release that has no version metric, or its install did not finish. Its exporters and collectors may not be what the dashboards and the rules of the head or login node expect. Check which version the node installs: the first argument of post-install.sh in the custom action of its queue, in the lifecycle action or the user data of its node group, or the custom AMI that it boots from with --offline. For a node on an older release than the head or login node, or one that reports none: replace the node, or run post-install.sh on it with the version of the head or login node. For a node on a newer release, as the nodes of a queue that installs latest are after a new release: upgrade the head or login node to that release. The Monitoring Health dashboard lists the versions.'
+  # MonitoringVersionSkew is silent while the head or login node reports no
+  # version: there is nothing to compare the compute nodes with.
+  - interval: 5m
+    input_series:
+      - series: 'up{job="ec2_instances", instance="10.0.0.10:9100", instance_name="HeadNode", instance_id="i-0aaa"}'
+        values: '1x300'
+      - series: 'aws_parallelcluster_monitoring_info{job="ec2_instances", instance="10.0.0.11:9100", instance_name="Compute", instance_id="i-0bbb", version="v9.0"}'
+        values: '1x300'
+      - series: 'up{job="ec2_instances", instance="10.0.0.11:9100", instance_name="Compute", instance_id="i-0bbb"}'
+        values: '1x300'
+      - series: 'up{job="ec2_instances", instance="10.0.0.12:9100", instance_name="Compute", instance_id="i-0ccc"}'
+        values: '1x300'
+    alert_rule_test:
+      - eval_time: 25h
+        alertname: MonitoringVersionSkew
+        exp_alerts: []
+  # And while two instances named HeadNode report different versions: it is
+  # not known which one the compute nodes should match.
+  - interval: 5m
+    input_series:
+      - series: 'aws_parallelcluster_monitoring_info{job="ec2_instances", instance="10.0.0.10:9100", instance_name="HeadNode", instance_id="i-0aaa", version="v9.1"}'
+        values: '1x300'
+      - series: 'aws_parallelcluster_monitoring_info{job="ec2_instances", instance="10.0.0.18:9100", instance_name="HeadNode", instance_id="i-0jjj", version="v9.0"}'
+        values: '1x300'
+      - series: 'aws_parallelcluster_monitoring_info{job="ec2_instances", instance="10.0.0.11:9100", instance_name="Compute", instance_id="i-0bbb", version="v8.0"}'
+        values: '1x300'
+      - series: 'up{job="ec2_instances", instance="10.0.0.11:9100", instance_name="Compute", instance_id="i-0bbb"}'
+        values: '1x300'
+      - series: 'up{job="ec2_instances", instance="10.0.0.12:9100", instance_name="Compute", instance_id="i-0ccc"}'
+        values: '1x300'
+    alert_rule_test:
+      - eval_time: 25h
+        alertname: MonitoringVersionSkew
+        exp_alerts: []

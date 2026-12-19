@@ -11,7 +11,8 @@
 #            Ubuntu 24.04. The default. CI runs it on every pull request.
 #   network  The runs that install from package repositories: the OS
 #            bootstrap on every supported operating system, the AMI bake and
-#            the boots from a baked AMI, and the NVIDIA Container Toolkit.
+#            the boots from a baked AMI, the NVIDIA Container Toolkit, and
+#            Ubuntu's bootstrap while another process holds the apt locks.
 #   full     Both. CI runs it weekly, and when the installer or the harness
 #            changes.
 #   --ref    test the tree of a commit, branch or tag instead of the working
@@ -43,16 +44,21 @@ set -euo pipefail
 # <os> <role> <scenario>...
 PR_SET='
 al2023     pc-head       prebaked res-twice retention fail-late fail-early offline-head logs credentials slurm-metrics
-al2023     pc-compute    prebaked latest-redirect latest-unresolvable fail-late fail-early
+al2023     pc-head       download-retry pull-retry stay-up imds-root-only proxy memory
+al2023     pc-compute    prebaked latest-redirect latest-unresolvable fail-late fail-early download-retry pull-retry
+al2023     pc-compute    stay-up proxy
 al2023     pc-compute    offline-no-marker offline-latest offline-mismatch offline-runtime-down offline-continue
-al2023     pc-gpu        offline-gpu-no-toolkit
+al2023     pc-gpu        offline-gpu-no-toolkit gpu-options
 al2023     pcs-login     prebaked res-twice retention fail-late credentials
-al2023     pcs-compute   prebaked fail-late fail-early
+al2023     pcs-login     pcs-address role-tag stay-up imds-root-only memory
+al2023     pcs-compute   prebaked fail-late fail-early imds-root-only
+al2023     pcs-gpu       gpu-options
 al2023     pcsla-login   prebaked latest-redirect res-twice retention fail-late
+al2023     pcsla-login   pcs-address imds-root-only proxy
 al2023     pcsla-compute prebaked latest-unresolvable fail-late fail-early
-al2023     res-desktop   prebaked fail-late fail-early
-al2        pc-head       prebaked retention
-al2        pc-compute    latest-redirect fail-late opts offline-mismatch
+al2023     res-desktop   prebaked fail-late fail-early proxy
+al2        pc-head       prebaked retention memory
+al2        pc-compute    latest-redirect fail-late opts offline-mismatch download-retry
 ubuntu2404 pc-head       slurm-metrics
 ubuntu2404 pcs-login     prebaked credentials
 ubuntu2404 pc-compute    fail-late
@@ -68,12 +74,16 @@ al2023     pcsla-compute default
 al2023     res-desktop   default
 al2        pc-head       default
 ubuntu2204 pc-head       default
+ubuntu2204 pc-compute    apt-lock
 ubuntu2404 pc-head       default
 ubuntu2404 pc-gpu        default
+ubuntu2404 pc-compute    apt-lock
 ubuntu2604 pcs-login     default
+ubuntu2604 pc-compute    apt-lock
 rhel9      pc-head       default
 rhel10     pcs-login     default
 rocky9     pc-compute    default
+rocky9     res-desktop   default
 rocky10    pcs-login     default
 '
 # runs_of <set>: one "<os> <role> <scenario>" line per run.

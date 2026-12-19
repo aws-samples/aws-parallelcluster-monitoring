@@ -1,5 +1,5 @@
 #!/bin/bash
-# shellcheck disable=SC2154  # PLATFORM_USER from installer/platform/platform.sh
+: "${OS_ID:?}" "${OS_VERSION_ID:?}"  # from detect_os (installer/common.sh)
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 # RHEL 10 / Rocky 10 / Alma 10 / CentOS Stream 10.
@@ -17,7 +17,15 @@ dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce
 # Unlike rhel9.sh there is no fallback that turns gpgcheck off: that works
 # around a GPGME failure on some RHEL 9 AMIs (issue #41), and EL10's rpm
 # verifies signatures with rpm-sequoia. A failed import fails the install.
-rpm --import https://download.docker.com/linux/centos/gpg
+# The key is downloaded first, with the retries of download (common.sh),
+# into a directory that only root can write, and rpm imports the file.
+docker_key_dir="$(mktemp -d)"
+if ! download https://download.docker.com/linux/centos/gpg "${docker_key_dir}/docker.gpg"; then
+    rm -rf "${docker_key_dir}"
+    die "Could not download Docker's GPG key from https://download.docker.com/linux/centos/gpg: ${DOWNLOAD_ERROR}"
+fi
+rpm --import "${docker_key_dir}/docker.gpg"
+rm -rf "${docker_key_dir}"
 
 # Docker's iptables rules need netfilter modules (xt_conntrack, xt_addrtype,
 # nft_compat, br_netfilter, ...) that EL10 ships in kernel-modules-extra.
@@ -30,9 +38,10 @@ if ! modinfo xt_conntrack >/dev/null 2>&1; then
     dnf -y install "kernel-modules-extra-$(uname -r)"
 fi
 
+# Not curl: the node has curl or curl-minimal, and the package curl
+# conflicts with curl-minimal.
 dnf -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
-               jq bc curl tar
+               jq tar
 
 systemctl enable docker
 systemctl start docker
-usermod -a -G docker "${PLATFORM_USER}"

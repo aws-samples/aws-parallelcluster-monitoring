@@ -7,12 +7,13 @@
 # installer/install.sh, run as root in the container of an operating system,
 # as a node runs them at boot. Stubs stand in for what a container doesn't
 # have (stubs/*): curl for GitHub, IMDS and the stack's own services, and
-# aws, docker, systemctl, systemd-tmpfiles, crontab, logger, sleep, ss and
-# modinfo. A spy records the dnf, yum and apt-get calls. inside.sh runs in
-# the container and prints one "PASS|FAIL [group] <check>" line per check,
-# plus "# info:" lines. Then promtool, from the Prometheus image that the
-# tree's compose/head.yml pins, checks every prometheus.yml that the
-# installer rendered.
+# aws, docker, systemctl, systemd-tmpfiles, crontab, logger, sleep, ss,
+# iptables, ip6tables and modinfo, and in the scenario gpu-options
+# nvidia-ctk. A spy records the dnf, yum and apt-get
+# calls. inside.sh runs in the container and prints one "PASS|FAIL [group]
+# <check>" line per check, plus "# info:" lines. Then promtool, from the
+# Prometheus image that the tree's compose/head.yml pins, checks every
+# prometheus.yml that the installer rendered.
 #
 # Usage: tests/installer/run.sh [--ref <git-ref>] <os> <role> <scenario>
 #   --ref     test the tree of a commit, branch or tag instead of the working
@@ -23,15 +24,19 @@
 #             pcs-gpu | pcsla-login | pcsla-compute | res-desktop
 #   scenario  default | prebaked | res-twice | latest-redirect |
 #             latest-unresolvable | fail-late | fail-early | fail-dcgm |
-#             opts | retention | logs | credentials | slurm-metrics | bake |
-#             offline-boot | baked-default | offline-no-marker |
+#             opts | retention | logs | credentials | slurm-metrics |
+#             download-retry | pull-retry | apt-lock | pcs-address |
+#             role-tag | stay-up | imds-root-only | proxy | memory |
+#             gpu-options |
+#             bake | offline-boot | baked-default | offline-no-marker |
 #             offline-latest | offline-mismatch | offline-head |
 #             offline-runtime-down | offline-gpu-no-toolkit |
 #             offline-continue
 #   inside.sh describes the roles and the scenarios.
 #
-# The scenarios default, bake, offline-boot, baked-default and fail-dcgm
-# install from package repositories, so their container has the network.
+# The scenarios default, bake, offline-boot, baked-default, fail-dcgm and
+# apt-lock install from package repositories, so their container has the
+# network.
 # Every other run has none (--network none). No run publishes a port, mounts
 # the Docker socket or is privileged.
 #

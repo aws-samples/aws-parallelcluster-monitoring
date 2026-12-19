@@ -13,6 +13,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=installer/common.sh
 . "${SCRIPT_DIR}/common.sh"
+# A cluster whose only way out is a proxy: the one of the environment, or
+# the one that an earlier run saved (monitoring_proxy). Before the first
+# request, so that those to the instance metadata service and to the stack
+# on 127.0.0.1 stay direct.
+monitoring_proxy
 # The component that a failure names, for post-install.sh
 # --compute-failure=continue (installing_component): the checks of the
 # platform, the node and the OS, up to the container runtime.
@@ -46,6 +51,12 @@ if [[ -n "${MONITORING_NODE_TYPE_FILE:-}" ]]; then
         printf '%s\n' "${PLATFORM_NODE_TYPE}" > "${MONITORING_NODE_TYPE_FILE}"
     fi
 fi
+# An AWS PCS node whose monitoring-role tag is none is left out on purpose:
+# nothing is installed, Docker included, and the run succeeds.
+if [[ "${PLATFORM_NODE_TYPE}" == none ]]; then
+    log "The monitoring-role tag of this node is none: nothing is installed"
+    exit 0
+fi
 # post-install.sh --offline: only compute nodes can boot from what a custom
 # AMI holds. Head and login nodes download, install packages and pull images.
 if [[ "${MONITORING_OFFLINE:-0}" == 1 ]]; then
@@ -55,6 +66,13 @@ if [[ "${MONITORING_OFFLINE:-0}" == 1 ]]; then
 fi
 log "Cluster: ${PLATFORM_CLUSTER_NAME}"
 log "Monitoring home: ${MONITORING_HOME}"
+# post-install.sh --imds-root-only (MONITORING_IMDS_ROOT_ONLY=1) is for AWS
+# PCS login nodes, where the head and login branch below applies it. On
+# ParallelCluster the cluster configuration has Imds/Secured for the head
+# node, and compute nodes and desktops are left as they are.
+if [[ "${MONITORING_IMDS_ROOT_ONLY:-0}" == 1 && "${PLATFORM}:${PLATFORM_NODE_TYPE}" != pcs:login ]]; then
+    warn "--imds-root-only applies to AWS PCS login nodes only: it changes nothing on this node (platform ${PLATFORM}, node type ${PLATFORM_NODE_TYPE})"
+fi
 
 # ---------------------------------------------------------------------------
 # 1. Install docker + compose plugin for this OS.
@@ -75,9 +93,8 @@ systemctl start docker >/dev/null 2>&1 || true
 if docker_runtime_ready; then
     log "Container runtime already present (pre-baked AMI) — skipping OS bootstrap (${os_script##*/})"
     systemctl enable docker >/dev/null 2>&1 || true
-    usermod -a -G docker "${PLATFORM_USER}" 2>/dev/null || true
-    # The skipped OS bootstrap is what installs jq and bc on head/login nodes.
-    case "${PLATFORM_NODE_TYPE}" in head|login) ensure_jq_and_bc ;; esac
+    # The skipped OS bootstrap is what installs jq on head/login nodes.
+    case "${PLATFORM_NODE_TYPE}" in head|login) ensure_jq ;; esac
 elif [[ "${MONITORING_OFFLINE:-0}" == 1 ]]; then
     die "Offline mode: Docker and the Docker Compose plugin aren't usable on this node, and offline mode doesn't install them. Use an AMI built with parallelcluster-setup/build-ami.sh"
 else
@@ -85,6 +102,8 @@ else
     # shellcheck disable=SC1090
     . "${os_script}"
 fi
+# After the bootstrap or the fast path: a failure here only warns.
+add_user_to_docker_group
 
 verify_docker
 
@@ -113,11 +132,14 @@ case "${PLATFORM_NODE_TYPE}" in
         chown "${PLATFORM_USER}:${PLATFORM_USER}" -R "${MONITORING_HOME}"
         chmod +x "${MONITORING_HOME}/custom-metrics/"*
 
-        cp -rp "${MONITORING_HOME}/custom-metrics/"* /usr/local/bin/
+        # Each script of custom-metrics/ is installed in /usr/local/bin by
+        # name, as root, where it is set up (below, and install_efa_collector
+        # in common.sh). Earlier releases copied the whole directory there
+        # first, with the tree's owner: an in-place upgrade copied back a
+        # script that the new release no longer had.
 
         # The cost collector runs from a systemd timer (install_cost_collector,
-        # below). Remove the cron entry and script of older releases. This must
-        # follow the cp above, which copies back an old script left in the tree.
+        # below). Remove the cron entry and script of older releases.
         remove_legacy_cost_collector
 
         # Token replacement in dashboards/config. (Phase 3 will replace all
@@ -130,6 +152,11 @@ case "${PLATFORM_NODE_TYPE}" in
         # before prometheus.yml changes, so an invalid value stops the install
         # with the file as the last good run left it.
         prometheus_retention="$(prometheus_retention_size)"
+        # The memory limit of the prometheus container
+        # (prometheus_memory_limit), read here for the same reason, and
+        # while the Prometheus of the last install still runs: an upgrade
+        # doesn't put it under a limit that it already exceeds.
+        prometheus_memory="$(prometheus_memory_limit)"
         # Pick the right Prometheus config for the platform.
         if [[ "${PLATFORM}" == "pcs" ]]; then
             cp "${MONITORING_HOME}/prometheus/prometheus-pcs.yml" \
@@ -140,9 +167,13 @@ case "${PLATFORM_NODE_TYPE}" in
             # discovery drops; 'none' (no group) for a login node launched
             # outside PCS. pcs.sh validated the ID.
             sed -i "s|__PCS_LOGIN_NODE_GROUP_ID__|${PCS_NODE_GROUP_ID:-none}|g" "${MONITORING_HOME}/prometheus/prometheus.yml"
-            # Login node instance ID for the static scrape target.
-            login_id=$(curl -sf -H "X-aws-ec2-metadata-token: $(curl -sf -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)" \
-                http://169.254.169.254/latest/meta-data/instance-id 2>/dev/null || echo "unknown")
+            # Login node instance ID for the static scrape target:
+            # installer/platform/pcs.sh read it from IMDS, and checked it.
+            login_id="${PCS_INSTANCE_ID:-}"
+            if [[ -z "${login_id}" ]]; then
+                login_id=unknown
+                warn "Could not read this instance's ID from IMDS: the series of this login node carry instance_id=\"unknown\" until the installer runs again and reads it"
+            fi
             sed -i "s|__LOGIN_INSTANCE_ID__|${login_id}|g"         "${MONITORING_HOME}/prometheus/prometheus.yml"
         else
             sed -i "s|__PC_CLUSTER_NAME__|${PLATFORM_CLUSTER_NAME}|g" "${MONITORING_HOME}/prometheus/prometheus.yml"
@@ -178,6 +209,17 @@ case "${PLATFORM_NODE_TYPE}" in
         sed -i "s/__AWS_REGION__/${PLATFORM_REGION}/g"        "${MONITORING_HOME}/grafana/datasources/datasource.yml"
         sed -i "s|__MONITORING_HOME__|${MONITORING_HOME}|g" "${MONITORING_HOME}/compose/head.yml"
         sed -i "s|__CREDS_GID__|${creds_gid}|g" "${MONITORING_HOME}/compose/head.yml"
+        # The memory limit of the prometheus container, read above. The sed
+        # finds the line by its key, where a new tree has the placeholder
+        # __PROMETHEUS_MEMORY_LIMIT__ and an in-place re-run the limit of
+        # the last run, so every run sets it. No other service of
+        # compose/head.yml has such a line.
+        if grep -q -E '^ *mem_limit: ' "${MONITORING_HOME}/compose/head.yml"; then
+            sed -i -E "s|^( *mem_limit: ).*$|\1${prometheus_memory}|" "${MONITORING_HOME}/compose/head.yml"
+            log "Prometheus may use up to ${prometheus_memory%m} MiB of memory"
+        else
+            warn "compose/head.yml has no mem_limit line; Prometheus's memory has no limit"
+        fi
         # Size cap on Prometheus data, read above. The sed keeps the anchor
         # comment, so an in-place re-run sets the cap again.
         if grep -q -E '^ *size: [^ ]+ +# __PROMETHEUS_RETENTION_SIZE__$' "${MONITORING_HOME}/prometheus/prometheus.yml"; then
@@ -340,6 +382,36 @@ case "${PLATFORM_NODE_TYPE}" in
         systemctl enable --now prometheus-creds-refresh.timer
         log "EC2 credential refresh timer active"
 
+        # post-install.sh --imds-root-only, on an AWS PCS login node, where
+        # every cluster user has an account: only root may reach the instance
+        # metadata service, and with it the credentials of the node's role
+        # (custom-metrics/imds-root-only.sh). What the stack needs the role
+        # for runs as root, and the containers read the file that the timer
+        # above writes. The script runs here, so that its messages are in
+        # the install log and a rule that can't be put in place fails the
+        # install, and its unit runs it again at every boot: the option
+        # stays on through later runs without it, until the unit is disabled.
+        if [[ "${MONITORING_IMDS_ROOT_ONLY:-0}" == 1 && "${PLATFORM}" == pcs ]]; then
+            install -m 0755 "${MONITORING_HOME}/custom-metrics/imds-root-only.sh" /usr/local/bin/monitoring-imds-root-only.sh
+            install -m 0644 "${MONITORING_HOME}/systemd/aws-parallelcluster-monitoring-imds.service" /etc/systemd/system/
+            systemctl daemon-reload
+            /usr/local/bin/monitoring-imds-root-only.sh \
+                || die "--imds-root-only: the firewall rule that keeps other users from the instance metadata service is not in place (see the lines above): every account on this node can still use the node's role"
+            systemctl enable --now aws-parallelcluster-monitoring-imds.service \
+                || die "--imds-root-only: could not enable aws-parallelcluster-monitoring-imds.service: the firewall rule is in place now, and a reboot drops it"
+            log "Only root can reach the instance metadata service on this login node (--imds-root-only). To turn that off: sudo systemctl disable --now aws-parallelcluster-monitoring-imds.service"
+        fi
+
+        # compose/head.yml gives prometheus, grafana and cloudwatch-exporter
+        # the saved proxy (monitoring_proxy) as an env_file, and Compose
+        # refuses a file that doesn't exist: a node without a proxy gets an
+        # empty one.
+        if [[ ! -e "${MONITORING_ETC_DIR}/proxy.env" ]]; then
+            install -d -m 0755 "${MONITORING_ETC_DIR}"
+            install -m 0644 /dev/null "${MONITORING_ETC_DIR}/proxy.env" \
+                || die "Could not create ${MONITORING_ETC_DIR}/proxy.env, which compose/head.yml names"
+        fi
+
         # Start the monitoring stack. Bind-mount source paths are resolved by
         # the __MONITORING_HOME__ substitution above (node-local /opt path), so
         # no compose env file is needed.
@@ -347,6 +419,11 @@ case "${PLATFORM_NODE_TYPE}" in
         cd "${MONITORING_HOME}"
         release_web_ports_from_apache2
         release_prometheus_port_from_cockpit
+        # The images that the node doesn't have, pulled with retries before
+        # Compose starts or replaces a container (pull_missing_images). When
+        # one can't be pulled, the stack is as the last install left it.
+        pull_missing_images -f "${MONITORING_HOME}/compose/head.yml" -p monitoring-head \
+            || die "The monitoring stack's containers were not started or updated: ${PULL_FAILED_IMAGE} could not be pulled from $(image_registry "${PULL_FAILED_IMAGE}") (see 'Network requirements' in README.md)"
         # nginx first. On an upgrade from a release whose Grafana listens on
         # 127.0.0.1:3000, the new nginx proxies /grafana/ to the socket before
         # Compose stops that Grafana, so nothing forwards to port 3000 once it
@@ -358,6 +435,13 @@ case "${PLATFORM_NODE_TYPE}" in
         wait_for_nginx
         reload_nginx
         wait_for_prometheus
+        # Compose started every container. One that doesn't stay up, as
+        # node-exporter when another exporter holds port 9100, leaves the
+        # node without the series of its textfile collectors, the cost and
+        # Slurm snapshot series among them: fail, and say which container,
+        # which port and which process.
+        containers_stay_up monitoring-head 10 \
+            || die "These containers of the monitoring stack don't stay up: ${CONTAINERS_NOT_UP}. See the listeners on their ports and their last log lines above. When another process holds a container's port, stop it or take it out of the image, and run the installer again"
 
         # The Slurm snapshot (slurm-snapshot.timer, every 60 s) is the only
         # part of the stack that runs Slurm commands. It feeds the
@@ -412,28 +496,10 @@ case "${PLATFORM_NODE_TYPE}" in
                     || die "Offline mode: the NVIDIA Container Toolkit isn't installed on this GPU node. Use an AMI built with parallelcluster-setup/build-ami.sh --type gpu"
                 log "NVIDIA GPU detected — offline mode: using the NVIDIA Container Toolkit in the AMI"
             else
-                log "NVIDIA GPU detected — installing nvidia-container-toolkit"
-                # Replaces deprecated nvidia-docker2.
-                case "${OS_ID}" in
-                    amzn|rhel|rocky|almalinux|centos)
-                        curl -fsSL https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo \
-                            -o /etc/yum.repos.d/nvidia-container-toolkit.repo
-                        (dnf -y install nvidia-container-toolkit 2>/dev/null) \
-                            || yum -y install nvidia-container-toolkit
-                        ;;
-                    ubuntu|debian)
-                        curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
-                            -o /usr/share/keyrings/nvidia-container-toolkit-keyring.asc
-                        curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
-                            | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.asc] https://#g' \
-                            > /etc/apt/sources.list.d/nvidia-container-toolkit.list
-                        # Wait for the apt and dpkg locks instead of failing:
-                        # unattended-upgrades can hold them in the first minutes
-                        # after boot (apt-daily-upgrade.timer is Persistent).
-                        apt-get -o DPkg::Lock::Timeout=600 update
-                        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y nvidia-container-toolkit
-                        ;;
-                esac
+                # Installed unless the node has it, from a GPU AMI or an
+                # earlier boot: then no download and no package manager.
+                log "NVIDIA GPU detected"
+                install_nvidia_container_toolkit
             fi
             # Both modes: register the NVIDIA runtime and restart Docker to
             # load it. Both are local.
@@ -444,11 +510,16 @@ case "${PLATFORM_NODE_TYPE}" in
             # __MONITORING_HOME__ substitution (node-local /opt path).
             sed -i "s|__MONITORING_HOME__|${MONITORING_HOME}|g" \
                 "${MONITORING_HOME}/compose/compute.gpu.yml"
-            # Allow the dcgm-exporter image to be overridden. dcgm/counters.csv
-            # uses the DCGM 4.7 field names, so an override must be
-            # dcgm-exporter 4.9.0 or later. When this is unset or empty,
-            # compute.gpu.yml uses its default, 4.9.0, which covers B300. See #50.
-            export DCGM_EXPORTER_IMAGE="${DCGM_EXPORTER_IMAGE:-}"
+            # The dcgm-exporter image and its counters file, which
+            # compute.gpu.yml reads from the environment: those that this
+            # run was given (post-install.sh --dcgm-exporter-image and
+            # --no-gpu-profiling), or that an earlier run saved
+            # (dcgm_exporter_settings). An image must be dcgm-exporter 4.9.0
+            # or later, because dcgm/counters.csv uses the DCGM 4.7 field
+            # names. Without one, compute.gpu.yml uses its default, 4.9.0,
+            # which covers B300. See #50.
+            installing_component dcgm-exporter
+            dcgm_exporter_settings
             compose_up_compute "${MONITORING_HOME}/compose/compute.gpu.yml"
         else
             compose_up_compute "${MONITORING_HOME}/compose/compute.yml"
@@ -456,7 +527,9 @@ case "${PLATFORM_NODE_TYPE}" in
         ;;
 
     *)
-        warn "Unknown node type: ${PLATFORM_NODE_TYPE}, skipping"
+        # The platform modules give head, login, compute or none, and none
+        # ended the run above.
+        die "Unknown node type: ${PLATFORM_NODE_TYPE}"
         ;;
 esac
 
@@ -480,4 +553,9 @@ if [[ -e "${INSTALL_FAILURE_TEXTFILE}" ]]; then
     rm -f "${INSTALL_FAILURE_TEXTFILE}"
     log "Deleted ${INSTALL_FAILURE_TEXTFILE}: the failure that an earlier install kept is over"
 fi
+# The version that this node installed, for Prometheus: node_exporter
+# exports it from its textfile directory, the Monitoring Health dashboard
+# shows it, and the MonitoringVersionSkew alert compares the compute nodes
+# with the head or login node.
+write_version_metric
 log "Done."

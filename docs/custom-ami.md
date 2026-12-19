@@ -133,7 +133,7 @@ Build:
 >     AdditionalIamPolicies:
 >       - Policy: arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess
 > ```
-> **Newer GPUs (e.g. B300):** the default `dcgm-exporter` image (4.9.0, with DCGM 4.7.0) covers B300. To pre-bake a different build, set `DCGM_EXPORTER_IMAGE` (by digest, to bypass the Docker 29.x OCI-index pull issue) in the component's environment — the script honors it, same as the boot-time installer. The override must be dcgm-exporter 4.9.0 or later, because `dcgm/counters.csv` uses the DCGM 4.7 field names. An AMI baked with an override can't serve queues in the [offline boot mode](#offline-boot-mode), which use the default image.
+> **Newer GPUs (e.g. B300):** the default `dcgm-exporter` image (4.9.0, with DCGM 4.7.0) covers B300. To pre-bake a different build, set `DCGM_EXPORTER_IMAGE` (by digest, to bypass the Docker 29.x OCI-index pull issue) in the component's environment — the script honors it, same as the boot-time installer. The override must be dcgm-exporter 4.9.0 or later, because `dcgm/counters.csv` uses the DCGM 4.7 field names. The AMI then holds only that image, so name the same image at boot, with `--dcgm-exporter-image=IMAGE` in the queue's `Args`: without it, a node pulls the default image at boot, and a node in the [offline boot mode](#offline-boot-mode) fails.
 
 ## Step 4 — Build the image
 
@@ -183,18 +183,18 @@ Scheduling:
 Keep the existing `OnNodeConfigured` post-install action in place (see [the Quickstart in the README](../README.md#quickstart--parallelcluster)). On a custom AMI the installer detects the pre-baked runtime and short-circuits:
 
 - It **skips the entire per-OS bootstrap** — no docker install and no Compose plugin download — logging *"Container runtime already present (pre-baked AMI) — skipping OS bootstrap"*.
-- `docker compose ... up -d` starts the containers from the **pre-baked images** instead of pulling them. On GPU nodes this avoids the large `dcgm-exporter` download, and the NVIDIA Container Toolkit install is a no-op.
+- `docker compose ... up -d` starts the containers from the **pre-baked images** instead of pulling them. On GPU nodes this avoids the large `dcgm-exporter` download, and the installer skips the NVIDIA Container Toolkit that the AMI holds, logging *"nvidia-container-toolkit is already installed (…): not installing it again"*.
 
 This behavior is automatic (added in `installer/install.sh` via `docker_runtime_ready`); no extra flag or slimmed script is needed. It needs installer v2.11 or later, the version that `Args` selects. With an older release the node runs the full OS bootstrap on every boot, and the custom AMI saves only the image pulls.
 
 In the default mode, these steps still run on every compute-node boot, even on the fast path:
 
 - ParallelCluster downloads `post-install.sh` from GitHub, and `post-install.sh` downloads the monitoring tree from GitHub. With `Args: latest` it first reads the tag that `https://github.com/aws-samples/aws-parallelcluster-monitoring/releases/latest` redirects to, without the GitHub REST API, and the install fails if it can't.
-- On GPU nodes, the installer downloads the NVIDIA Container Toolkit repository definition, runs the package manager against that repository (the toolkit install itself is a no-op), runs `nvidia-ctk runtime configure` and restarts Docker to activate the NVIDIA runtime.
+- On GPU nodes, the installer runs `nvidia-ctk runtime configure` and restarts Docker to activate the NVIDIA runtime. It downloads nothing for the NVIDIA Container Toolkit and runs no package manager: the node keeps the toolkit version of its AMI. Releases before vNEXT downloaded the toolkit's repository definition and ran the package manager against it at every boot.
 
-The [offline boot mode](#offline-boot-mode) removes the GitHub downloads and the package-manager run: ParallelCluster reads `post-install.sh` from your S3 bucket, and the node uses the tree, the toolkit and the images in the AMI.
+The [offline boot mode](#offline-boot-mode) removes the GitHub downloads: ParallelCluster reads `post-install.sh` from your S3 bucket, and the node uses the tree, the toolkit and the images in the AMI.
 
-The head/login node still needs the full installer (it configures Prometheus, Grafana, TLS, SSM, etc.), so leave it on the official AMI unless you also pre-bake its images. On a head or login node, the fast path also installs `jq` and `bc` if the AMI lacks them.
+The head/login node still needs the full installer (it configures Prometheus, Grafana, TLS, SSM, etc.), so leave it on the official AMI unless you also pre-bake its images. On a head or login node, the fast path also installs `jq` if the AMI lacks it.
 
 ## Offline boot mode
 
@@ -213,7 +213,7 @@ Without `--offline`, nodes behave as Step 5 describes.
   MONITORING_REPO_SLUG=aws-samples/aws-parallelcluster-monitoring
   ```
   The component writes this file as its last step, so it exists only when the build installed everything. AMIs built by earlier releases don't have it; rebuild them.
-- For GPU queues, a GPU AMI (`build-ami.sh --type gpu`) that holds the default `dcgm-exporter` image. A CPU AMI has neither the NVIDIA Container Toolkit nor the `dcgm-exporter` image. Don't set `DCGM_EXPORTER_IMAGE` when you build an AMI for offline GPU queues: the AMI then holds only the override, an offline boot can't pass the variable, so Compose asks for the default image, and `--pull never` doesn't fetch it.
+- For GPU queues, a GPU AMI (`build-ami.sh --type gpu`) that holds the default `dcgm-exporter` image. A CPU AMI has neither the NVIDIA Container Toolkit nor the `dcgm-exporter` image. If you set `DCGM_EXPORTER_IMAGE` when you build an AMI for offline GPU queues, the AMI holds only the override: add `--dcgm-exporter-image=IMAGE`, with the same image, to the queue's `Args`, next to `--offline`. Without it Compose asks for the default image, and `--pull never` doesn't fetch it.
 - ParallelCluster compute queues. The head node stays on the default mode (see [Head and login nodes](#head-and-login-nodes)). AWS PCS isn't covered.
 
 ### Get `post-install.sh` from S3
@@ -284,7 +284,7 @@ Each case below fails the node's bootstrap with the `monitoring install FAILED w
 | A head node on an AMI that has the bake marker, such as one built with `build-ami.sh` | `[monitoring-install][ERROR] Offline mode (--offline) supports compute nodes only, and this is a head node. Remove --offline from this node's arguments` |
 | Docker or the Compose plugin doesn't work on the node | `[monitoring-install][ERROR] Offline mode: Docker and the Docker Compose plugin aren't usable on this node, and offline mode doesn't install them. Use an AMI built with parallelcluster-setup/build-ami.sh` |
 | A GPU node without the NVIDIA Container Toolkit, such as a CPU AMI in a GPU queue | `[monitoring-install][ERROR] Offline mode: the NVIDIA Container Toolkit isn't installed on this GPU node. Use an AMI built with parallelcluster-setup/build-ami.sh --type gpu` |
-| A GPU AMI built with `DCGM_EXPORTER_IMAGE` set, which lacks the default `dcgm-exporter` image | `docker compose ... up -d --pull never` fails with a `No such image` error that names the default `dcgm-exporter` image |
+| A GPU AMI built with `DCGM_EXPORTER_IMAGE` set, which lacks the default `dcgm-exporter` image, in a queue whose `Args` don't name that image with `--dcgm-exporter-image` | `docker compose ... up -d --pull never` fails with a `No such image` error that names the default `dcgm-exporter` image |
 
 The `ERROR:` lines come from `post-install.sh`, before the installer runs. The `[monitoring-install][ERROR]` lines come from the installer, and the `No such image` error from the `docker compose` command that the installer runs; the install log has both.
 

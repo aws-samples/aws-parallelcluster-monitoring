@@ -126,6 +126,3 @@ Image:
   # ubuntu2204 and rhel9 also work. alinux2 works only on ParallelCluster
   # 3.15 or earlier.
   Os: alinux2023
-Tags:
-  - Key: 'Grafana'
-    Value: 'true'

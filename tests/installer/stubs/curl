@@ -7,15 +7,39 @@
 # services of the stack on 127.0.0.1. Every call is recorded in
 # /w/state/curl-calls as
 #   curl <METHOD> <URL> rc=<exit status>
+# and every request to 127.0.0.1 and to IMDS also in
+# /w/state/curl-no-proxy as
+#   <host> <no_proxy>
+# with the list of hosts that curl takes from its environment (no_proxy,
+# then NO_PROXY), or - without one. Behind a proxy these requests must stay
+# direct, so the list must hold the host: curl would send them to the
+# proxy otherwise.
 #
 # Switches (files in /w/state):
 #   offline-network        every URL that isn't http(s)://127.0.0.1 or IMDS
 #                          exits 7, as on a host without a route out. Checked
 #                          before every answer below.
 #   latest-down            https://github.com/*/releases/latest exits 7
+#   flaky-downloads        holds a number N: the first N requests for each
+#                          download from GitHub exit 7, as when the network
+#                          drops, and the request after them gets its
+#                          answer. The downloads are the tag and branch
+#                          tarballs and the release files (the Compose
+#                          binary, the Slurm exporter), not releases/latest.
+#                          The requests are counted in curl-calls.
+#   downloads-down         every download from GitHub exits 7. When the file
+#                          holds a word, only the addresses that contain it.
+#   role-tag               holds the value of the monitoring-role tag that
+#                          IMDS gives the role pcs-login, in place of login.
+#                          The value is the file's text, without the newline
+#                          that ends it.
 #   native-metrics         slurmctld serves its own metrics on port 6820
 #   rotated-credentials    IMDS gives the role's second key
 #   imds-credentials-down  IMDS doesn't answer for the role's credentials
+#   instance-id-down       IMDS doesn't answer for the instance ID
+#   prometheus-rss         holds the resident memory, in bytes, that
+#                          Prometheus reports about itself, as it prints
+#                          it: 3.5e+09. See http://127.0.0.1:9090/metrics.
 #
 # Answers:
 #   https://api.github.com/*       exit 7: the harness never offers the
@@ -52,6 +76,9 @@
 #                                  prometheus container got
 #   http://127.0.0.1:9090/api/v1/rules
 #                                  a rules answer with the group cluster_cost
+#   http://127.0.0.1:9090/metrics  with prometheus-rss, Prometheus's own
+#                                  metrics, with that value for
+#                                  process_resident_memory_bytes; else 404
 #   http://127.0.0.1:6820/metrics/jobs
 #                                  with native-metrics, a slurm_jobs series;
 #                                  else exit 7 (nothing listens there)
@@ -120,8 +147,23 @@ no_route() {
 real_curl() { /usr/bin/curl "${orig[@]}"; exit $?; }
 
 case "${url}" in
-    http://127.0.0.1[:/]*|https://127.0.0.1[:/]*|http://169.254.169.254/*) ;;
+    http://127.0.0.1[:/]*|https://127.0.0.1[:/]*|http://169.254.169.254/*)
+        host="${url#*://}"
+        echo "${host%%[:/]*} ${no_proxy:-${NO_PROXY:--}}" >> "${S}/curl-no-proxy" ;;
     *) [[ -f "${S}/offline-network" ]] && no_route ;;
+esac
+
+# The downloads from GitHub that fail first, or always.
+case "${url}" in
+    https://github.com/*/archive/refs/*|https://github.com/*/releases/download/*)
+        if [[ -f "${S}/downloads-down" ]]; then
+            word="$(cat "${S}/downloads-down")"
+            [[ -z "${word}" || "${url}" == *"${word}"* ]] && no_route
+        fi
+        if [[ -f "${S}/flaky-downloads" ]]; then
+            earlier="$(grep -c -F -- "curl ${method} ${url} rc=" "${S}/curl-calls" 2>/dev/null)"
+            [[ "${earlier:-0}" -lt "$(cat "${S}/flaky-downloads")" ]] && no_route
+        fi ;;
 esac
 
 role="$(cat "${S}/role" 2>/dev/null || echo pc-compute)"
@@ -162,6 +204,7 @@ case "${url}" in
     "${imds}/meta-data/instance-type")
         printf 'c5.xlarge' | emit ;;
     "${imds}/meta-data/instance-id")
+        [[ -f "${S}/instance-id-down" ]] && no_route
         printf 'i-0123456789abcdef0' | emit ;;
     "${imds}/meta-data/placement/region")
         printf 'us-east-1' | emit ;;
@@ -179,7 +222,11 @@ case "${url}" in
         printf 'pcs_localtest0001' | emit ;;
     "${imds}/meta-data/tags/instance/monitoring-role")
         [[ "${role}" == pcs-login ]] || not_found
-        printf 'login' | emit ;;
+        if [[ -f "${S}/role-tag" ]]; then
+            printf '%s' "$(cat "${S}/role-tag")" | emit
+        else
+            printf 'login' | emit
+        fi ;;
     "${imds}/meta-data/tags/instance/aws:pcs:cluster-id")
         [[ "${role}" == pcs-compute || "${role}" == pcs-gpu ]] || not_found
         printf 'pcs_localtest0001' | emit ;;
@@ -201,6 +248,18 @@ case "${url}" in
         printf '# HELP slurm_jobs Total number of jobs\n# TYPE slurm_jobs gauge\nslurm_jobs 3\n' | emit ;;
     http://127.0.0.1:9090/api/v1/rules)
         printf '%s' '{"status":"success","data":{"groups":[{"name":"cluster_cost"}]}}' | emit ;;
+    http://127.0.0.1:9090/metrics)
+        [[ -f "${S}/prometheus-rss" ]] || not_found
+        printf '%s\n' \
+            '# HELP process_open_fds Number of open file descriptors.' \
+            '# TYPE process_open_fds gauge' \
+            'process_open_fds 57' \
+            '# HELP process_resident_memory_bytes Resident memory size in bytes.' \
+            '# TYPE process_resident_memory_bytes gauge' \
+            "process_resident_memory_bytes $(cat "${S}/prometheus-rss")" \
+            '# HELP process_virtual_memory_bytes Virtual memory size in bytes.' \
+            '# TYPE process_virtual_memory_bytes gauge' \
+            'process_virtual_memory_bytes 9.9e+10' | emit ;;
     http://127.0.0.1:9091/metrics/job/cost)
         [[ "${method}" == DELETE ]] || not_found
         : | emit ;;

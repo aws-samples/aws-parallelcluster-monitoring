@@ -47,14 +47,14 @@ os_image() {
 # package repositories, none for every other one.
 scenario_network() {
     case "$1" in
-        default|bake|offline-boot|baked-default|fail-dcgm) echo bridge ;;
+        default|bake|offline-boot|baked-default|fail-dcgm|apt-lock) echo bridge ;;
         *) echo none ;;
     esac
 }
 
 # image_flavor <role> <scenario>: the prepared image that a run starts from.
-# head, which has jq and bc, for the head and login roles in the scenarios
-# that skip the OS bootstrap, which installs both; base for every other run.
+# head, which has jq, for the head and login roles in the scenarios that
+# skip the OS bootstrap, which installs it; base for every other run.
 image_flavor() {
     case "$1" in
         pc-head|pcs-login|pcsla-login)

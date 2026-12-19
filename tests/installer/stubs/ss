@@ -3,6 +3,27 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 #
-# Stub ss of the installer harness: prints nothing, as on a node where
-# nothing listens on the ports that the installer asks about.
+# Stub ss of the installer harness. Records "ss <args>" in /w/state/ss-calls.
+# Without a switch it prints nothing, as on a node where nothing listens on
+# the ports that the installer asks about.
+#
+# Switch (a file in /w/state):
+#   listeners  holds lines as "ss -Hltnp" prints them. The stub prints those
+#              whose local address ends with one of the ports that the
+#              call's filter names ("sport = :<port>"), for example
+#              LISTEN 0 4096 *:9100 *:* users:(("node_exporter",pid=4242,fd=3))
+S=/w/state
+echo "ss $*" >> "${S}/ss-calls"
+[[ -f "${S}/listeners" ]] || exit 0
+ports="$(grep -o -E ':[0-9]+' <<<"$*" | tr -d ':')"
+while IFS= read -r line; do
+    # The local address is the fourth field.
+    read -r _ _ _ address _ <<<"${line}"
+    for port in ${ports}; do
+        if [[ "${address}" == *":${port}" ]]; then
+            echo "${line}"
+            break
+        fi
+    done
+done < "${S}/listeners"
 exit 0

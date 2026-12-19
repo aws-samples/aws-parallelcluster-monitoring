@@ -49,6 +49,60 @@
 #              A ref, when given, must be the version the AMI holds;
 #              repo_slug isn't used. Head and login nodes refuse it. See
 #              "Offline boot mode" in docs/custom-ami.md.
+#   --imds-root-only
+#              AWS PCS login nodes: let only root reach the instance
+#              metadata service, and with it the credentials of the node's
+#              role. The monitoring stack runs as root and keeps working.
+#              Every other account on the node loses the role, the default
+#              user included unless it uses sudo. Off by default. Once on,
+#              it stays on through later runs and reboots, until
+#              aws-parallelcluster-monitoring-imds.service is disabled. On
+#              any other node it changes nothing, with a warning.
+#   --proxy=URL
+#              Clusters whose only way out is a proxy: its address,
+#              http://<host>[:<port>] or https://<host>[:<port>], for a node
+#              whose environment doesn't name it. ParallelCluster sets
+#              HTTPS_PROXY for this script from the cluster's Proxy setting,
+#              and an AWS PCS node lifecycle action can't set a variable.
+#              The downloads of this run go through the proxy. The installer
+#              saves it in /etc/aws-parallelcluster-monitoring/proxy.env:
+#              later runs on the node use it without the option, and so do
+#              the Docker daemon, when it can't pull an image without it,
+#              and the monitoring stack's calls to AWS. Requests to
+#              localhost, 127.0.0.1 and the instance metadata service stay
+#              direct. A proxy that needs a user name or a password is not
+#              supported: such an address, or any other value, exits 2
+#              before anything is downloaded.
+#   --prometheus-memory-limit=SIZE
+#              Head and login nodes: the most memory that Prometheus may
+#              use, for example 6GB (units MB and GB, read as powers of
+#              1024). It is saved in
+#              /etc/aws-parallelcluster-monitoring/prometheus-memory.env and
+#              kept by later runs. Default: half of the node's memory. At
+#              the limit Prometheus is stopped and started again, and the
+#              rest of the node keeps its memory. Any other value, here or
+#              in PROMETHEUS_MEMORY_LIMIT, exits 2 before anything is
+#              downloaded, on every node.
+#   --dcgm-exporter-image=IMAGE
+#              GPU compute nodes: the dcgm-exporter image to run in place of
+#              the one that compose/compute.gpu.yml pins, for example a copy
+#              in a private registry. It must be dcgm-exporter 4.9.0 or
+#              later: dcgm/counters.csv uses the DCGM 4.7 field names. It
+#              is saved in
+#              /etc/aws-parallelcluster-monitoring/dcgm-exporter.env and
+#              kept by later runs on the node. A value that is no image
+#              name, here or in DCGM_EXPORTER_IMAGE, exits 2 before
+#              anything is downloaded, on every node.
+#   --no-gpu-profiling
+#              GPU compute nodes: dcgm-exporter doesn't collect its ten
+#              profiling metrics (DCGM_FI_PROF_*). While it collects them,
+#              it holds each GPU's performance counters, and NVIDIA's
+#              profilers (Nsight Compute, and the GPU metrics of Nsight
+#              Systems) fail on the node. The panels of the GPU dashboards
+#              that show these metrics stay empty for the node. It is saved
+#              in the same file and kept by later runs. Also
+#              MONITORING_GPU_PROFILING=off in the environment, and =on to
+#              collect them again.
 #
 set -euo pipefail
 
@@ -60,7 +114,14 @@ COMPUTE_FAILURE=fail
 OFFLINE=0
 role_given=0
 role=""
+proxy_arg=""
 npos=0
+# A proxy address, and the hosts that stay direct (NO_PROXY), as --proxy
+# and load_saved_proxy accept them. The same two patterns as
+# MONITORING_PROXY_RE and MONITORING_NO_PROXY_RE in installer/common.sh,
+# where monitoring_proxy says what they leave out, and why.
+proxy_re='^https?://([A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]{2,45}\])(:[0-9]{1,5})?/?$'
+no_proxy_re='^[][A-Za-z0-9.:*/_,-]+$'
 # Every argument is checked before anything is downloaded. --role takes its
 # value from the next argument, or after '=', and that value doesn't count
 # as a positional argument.
@@ -83,8 +144,25 @@ while [[ $# -gt 0 ]]; do
             export PROMETHEUS_RETENTION_SIZE="${arg#*=}" ;;
         --offline)
             OFFLINE=1 ;;
+        --imds-root-only)
+            # installer/install.sh applies it, on AWS PCS login nodes.
+            export MONITORING_IMDS_ROOT_ONLY=1 ;;
+        --proxy=?*)
+            # Checked below. installer/install.sh saves it.
+            proxy_arg="${arg#*=}" ;;
+        --prometheus-memory-limit=?*)
+            # Checked below, as the environment variable is;
+            # installer/install.sh saves it.
+            export PROMETHEUS_MEMORY_LIMIT="${arg#*=}" ;;
+        --dcgm-exporter-image=?*)
+            # Checked below, as the environment variable is;
+            # installer/install.sh saves it, on GPU compute nodes.
+            export DCGM_EXPORTER_IMAGE="${arg#*=}" ;;
+        --no-gpu-profiling)
+            # installer/install.sh saves it, on GPU compute nodes.
+            export MONITORING_GPU_PROFILING=off ;;
         -*)
-            echo "ERROR: unknown option '${arg}'. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline" >&2
+            echo "ERROR: unknown option '${arg}'. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE, --dcgm-exporter-image=IMAGE, --no-gpu-profiling" >&2
             exit 2 ;;
         *)
             npos=$((npos + 1))
@@ -102,7 +180,7 @@ if [[ "${role_given}" == 1 ]]; then
         login|compute) export MONITORING_ROLE="${role}" ;;
         *)
             echo "ERROR: --role must be login or compute, not '${role}'" >&2
-            echo "Usage: post-install.sh [ref] [repo_slug] [options]. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline" >&2
+            echo "Usage: post-install.sh [ref] [repo_slug] [options]. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE, --dcgm-exporter-image=IMAGE, --no-gpu-profiling" >&2
             exit 2
             ;;
     esac
@@ -116,6 +194,49 @@ retention_re='^[1-9][0-9]*(B|KB|MB|GB|TB|PB|EB)$'
 if [[ -n "${PROMETHEUS_RETENTION_SIZE:-}" && ! "${PROMETHEUS_RETENTION_SIZE}" =~ ${retention_re} ]]; then
     echo "ERROR: Invalid Prometheus retention size '${PROMETHEUS_RETENTION_SIZE}': use a whole number followed by B, KB, MB, GB, TB, PB or EB, for example 20GB" >&2
     exit 2
+fi
+# The memory limit of the prometheus container, from the option or the
+# environment, checked here for the same reason. Same pattern and message
+# as prometheus_memory_limit in installer/common.sh.
+memory_re='^[1-9][0-9]{0,8}(MB|GB)$'
+if [[ -n "${PROMETHEUS_MEMORY_LIMIT:-}" && ! "${PROMETHEUS_MEMORY_LIMIT}" =~ ${memory_re} ]]; then
+    echo "ERROR: Invalid Prometheus memory limit '${PROMETHEUS_MEMORY_LIMIT}': use a whole number followed by MB or GB, for example 6GB" >&2
+    exit 2
+fi
+# The dcgm-exporter image of GPU compute nodes and the switch for its
+# profiling metrics, from the options or the environment, checked here for
+# the same reason. Same pattern and messages as dcgm_exporter_settings in
+# installer/common.sh.
+dcgm_image_re='^[A-Za-z0-9][A-Za-z0-9_./:@-]{0,254}$'
+if [[ -n "${DCGM_EXPORTER_IMAGE:-}" && ! "${DCGM_EXPORTER_IMAGE}" =~ ${dcgm_image_re} ]]; then
+    echo "ERROR: Invalid dcgm-exporter image '${DCGM_EXPORTER_IMAGE}': use an image name of letters, digits and . _ / : @ -, 255 characters at most, for example nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0" >&2
+    exit 2
+fi
+case "${MONITORING_GPU_PROFILING:-}" in
+    ""|on|off) ;;
+    *)
+        echo "ERROR: MONITORING_GPU_PROFILING must be on or off, not '${MONITORING_GPU_PROFILING}'" >&2
+        exit 2 ;;
+esac
+# --proxy=URL: the proxy of this run's downloads and of the installer, in
+# the four variables that curl, the package managers and the AWS CLI read.
+# installer/install.sh completes NO_PROXY and saves the proxy
+# (monitoring_proxy in installer/common.sh), and MONITORING_PROXY_SOURCE
+# tells it that the proxy comes from the option. The address is saved where
+# local accounts can read it, so one with a user name or a password is
+# refused, and not printed.
+if [[ -n "${proxy_arg}" ]]; then
+    if [[ ! "${proxy_arg}" =~ ${proxy_re} ]]; then
+        if [[ "${proxy_arg}" == *@* ]]; then
+            echo "ERROR: --proxy takes a proxy address without a user name or a password: a proxy that needs credentials is not supported, because the address is saved where local accounts can read it" >&2
+        else
+            echo "ERROR: Invalid proxy address '${proxy_arg}': use http://<host>[:<port>] or https://<host>[:<port>], for example http://proxy.example.com:3128" >&2
+        fi
+        exit 2
+    fi
+    proxy_arg="${proxy_arg%/}"
+    export HTTPS_PROXY="${proxy_arg}" https_proxy="${proxy_arg}" HTTP_PROXY="${proxy_arg}" http_proxy="${proxy_arg}"
+    export MONITORING_PROXY_SOURCE=option
 fi
 REF="${REF:-latest}"
 REPO_SLUG="${REPO_SLUG:-aws-samples/aws-parallelcluster-monitoring}"
@@ -307,6 +428,44 @@ remember_res_environment() {
     return 0
 }
 
+# Use the proxy that an earlier install saved:
+#   load_saved_proxy <proxy.env>
+# On a cluster whose only way out is a proxy, the first boot has it in its
+# environment (ParallelCluster's Proxy setting), and installer/install.sh
+# saves it in that file (monitoring_proxy in installer/common.sh). sudo and
+# Systems Manager start a re-run or an upgrade without that environment, and
+# the downloads below would reach nothing. Called when the environment
+# names no HTTPS proxy. It exports HTTPS_PROXY, https_proxy, HTTP_PROXY and
+# http_proxy, NO_PROXY and no_proxy when the file has them, and
+# MONITORING_PROXY_SOURCE=saved, which tells the installer where the proxy
+# comes from, and prints one line. The file is read line by line for these
+# six names and never sourced. A value that is no proxy address, or no list
+# of hosts, is not used: without a valid HTTPS proxy, nothing is exported,
+# and the HTTP proxy is the HTTPS proxy unless the file has a valid one.
+load_saved_proxy() {
+    local file="$1" line proxy="" lower="" http="" http_lower="" no="" no_lower=""
+    [[ -r "${file}" ]] || return 0
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        case "${line}" in
+            HTTPS_PROXY=*) proxy="${line#*=}" ;;
+            https_proxy=*) lower="${line#*=}" ;;
+            HTTP_PROXY=*)  http="${line#*=}" ;;
+            http_proxy=*)  http_lower="${line#*=}" ;;
+            NO_PROXY=*)    no="${line#*=}" ;;
+            no_proxy=*)    no_lower="${line#*=}" ;;
+        esac
+    done < "${file}"
+    proxy="${proxy:-${lower}}" http="${http:-${http_lower}}" no="${no:-${no_lower}}"
+    [[ "${proxy}" =~ ${proxy_re} ]] || return 0
+    [[ "${http}" =~ ${proxy_re} ]] || http="${proxy}"
+    export HTTPS_PROXY="${proxy}" https_proxy="${proxy}" HTTP_PROXY="${http}" http_proxy="${http}"
+    if [[ "${no}" =~ ${no_proxy_re} ]]; then
+        export NO_PROXY="${no}" no_proxy="${no}"
+    fi
+    export MONITORING_PROXY_SOURCE=saved
+    echo "Using the proxy ${proxy}, which an earlier install saved in ${file}"
+}
+
 # Print the tag that https://github.com/<repo>/releases/latest redirects to.
 # That page isn't part of the GitHub REST API, whose unauthenticated limit
 # (60 requests an hour per IP address) one scale-out behind a NAT gateway can
@@ -339,15 +498,74 @@ resolve_latest() {
 # each install is independent.
 MONITORING_HOME="/opt/${MONITORING_DIR_NAME}"
 
-# Fetch the tarball. /archive supports both tag and branch paths.
+# Download a file, and try again when the network or the server fails:
+#   download <url> <file>
+# Up to 4 attempts, 5, 15 and 30 s apart, each with 15 s to connect and
+# 300 s in all. It tries again after a network error, a timeout and the
+# HTTP statuses 408, 429 and 5xx, and prints a WARN line before each wait.
+# It returns:
+#   0  the file is there. An attempt writes <file>.part and renames it, so
+#      a download that fails never leaves a part of a file, and never
+#      replaces the file of an earlier download.
+#   2  the server answered with another HTTP status of 400 or more: the
+#      address doesn't exist, or isn't allowed. Asked once, without a
+#      message: the caller knows what it means.
+#   1  after the fourth attempt, with an ERROR line that names the
+#      address, the attempts and the last error.
+# After 1 and 2, DOWNLOAD_ERROR holds the last error, for the caller's own
+# message. installer/common.sh and
+# parallelcluster-setup/build-custom-ami-component.sh have the same
+# function, word for word (a unit test compares the three): this script
+# and the AMI build component run before the tree exists.
+download() {
+    local url="$1" file="$2" attempt rc out code
+    local waits=(5 15 30) code_re='http_code=([0-9]{3})'
+    for attempt in 1 2 3 4; do
+        rc=0
+        # mv is part of the attempt, so that its error is reported as
+        # curl's is. -T: a directory in the file's place is an error.
+        out="$(curl -fsSL --connect-timeout 15 --max-time 300 -o "${file}.part" -w 'http_code=%{http_code}' \
+            "${url}" 2>&1 && mv -f -T "${file}.part" "${file}" 2>&1)" || rc=$?
+        if [[ "${rc}" == 0 ]]; then
+            return 0
+        fi
+        rm -f "${file}.part"
+        code=000
+        if [[ "${out}" =~ ${code_re} ]]; then code="${BASH_REMATCH[1]}"; fi
+        # The error message on one line, without the status that -w printed.
+        out="${out//http_code=[0-9][0-9][0-9]/}"
+        read -r out <<<"${out//$'\n'/ }" || true
+        DOWNLOAD_ERROR="${out:-curl exit status ${rc}}"
+        # curl -f exits 22 for an HTTP status of 400 or more.
+        if [[ "${rc}" == 22 ]]; then
+            case "${code}" in
+                408|429|5??) ;;
+                *) return 2 ;;
+            esac
+        fi
+        if [[ "${attempt}" -lt 4 ]]; then
+            echo "WARN: could not download ${url} (${DOWNLOAD_ERROR}): attempt $((attempt + 1)) of 4 in ${waits[attempt - 1]} s" >&2
+            sleep "${waits[attempt - 1]}"
+        fi
+    done
+    echo "ERROR: could not download ${url} after 4 attempts: ${DOWNLOAD_ERROR}" >&2
+    return 1
+}
+
+# Fetch the tarball. /archive supports both tag and branch paths. The branch
+# is tried only when GitHub says that there is no such tag (download
+# returns 2). When the tag's tarball can't be downloaded (1), download has
+# said why, and a branch of the same name must not be installed instead.
 fetch_tarball() {
     local tag_url="https://github.com/${REPO_SLUG}/archive/refs/tags/${REF}.tar.gz"
     local branch_url="https://github.com/${REPO_SLUG}/archive/refs/heads/${REF}.tar.gz"
-    if curl -fsSL "${tag_url}" -o "${TARBALL}" 2>/dev/null; then
+    local rc=0
+    download "${tag_url}" "${TARBALL}" || rc=$?
+    if [[ "${rc}" == 0 ]]; then
         echo "fetched tag: ${tag_url}"
         return 0
     fi
-    if curl -fsSL "${branch_url}" -o "${TARBALL}" 2>/dev/null; then
+    if [[ "${rc}" == 2 ]] && download "${branch_url}" "${TARBALL}"; then
         echo "fetched branch: ${branch_url}"
         return 0
     fi
@@ -381,10 +599,19 @@ use_baked_tree() {
 
 if [[ "${OFFLINE}" == 1 ]]; then
     use_baked_tree || exit 1
+    # The tree is the one that the AMI build baked, and the bake marker
+    # names its version: a ref that an earlier download recorded is not
+    # this tree's.
+    rm -f "${MONITORING_HOME}/.installed-ref"
     # installer/install.sh then downloads nothing, installs no package and
     # pulls no image.
     export MONITORING_OFFLINE=1
 else
+    # A re-run or an upgrade behind a proxy has no proxy in its
+    # environment: the downloads use the one that an earlier install saved.
+    if [[ -z "${HTTPS_PROXY:-}${https_proxy:-}" ]]; then
+        load_saved_proxy /etc/aws-parallelcluster-monitoring/proxy.env
+    fi
     if [[ "${REF}" == "latest" ]]; then
         RESOLVED="$(resolve_latest)" || exit 1
         echo "Resolved 'latest' → ${RESOLVED} (https://github.com/${REPO_SLUG}/releases/latest)"
@@ -398,6 +625,10 @@ else
     rm -f "${MONITORING_HOME}/.ami-bake"
     tar xzf "${TARBALL}" -C "${MONITORING_HOME}" --strip-components 1
     rm -f "${TARBALL}"
+    # The version of the tree that is there now: the tag, or the branch of
+    # an install from a branch. installer/install.sh exports it for
+    # Prometheus (write_version_metric in installer/common.sh).
+    printf '%s\n' "${REF}" > "${MONITORING_HOME}/.installed-ref"
 fi
 
 chown -R "${CLUSTER_USER}:${CLUSTER_USER}" "${MONITORING_HOME}"

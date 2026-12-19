@@ -4,10 +4,12 @@
 #
 # Checks on every push to main and on every pull request: lint, the
 # configuration files, the dashboards and the Markdown links, the unit tests,
-# and the installer, run in OS containers that have no network. They need no
-# AWS account and no secrets. Each step runs one command from the repository
-# root, so a check can be repeated locally with the same command; the checks
-# in .github/ci/check-configs.sh and the installer runs need Docker.
+# the installer, run in OS containers that have no network, and the head
+# node's containers, started in a network namespace of their own. They need
+# no AWS account and no secrets. Each step runs one command from the
+# repository root, so a check can be repeated locally with the same command;
+# the checks in .github/ci/check-configs.sh, the installer runs and the
+# smoke test of the head node's stack need Docker.
 # tests/README.md says what each check covers. The installer runs that
 # install from package repositories are in installer-full.yml.
 #
@@ -181,6 +183,33 @@ jobs:
       # tests/README.md.
       - name: The installer runs that need no network
         run: tests/installer/matrix.sh pr
+
+  smoke:
+    name: Head node stack smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Docker Compose
+        run: |
+          pinned="$(sed -n 's/^readonly COMPOSE_PLUGIN_VERSION="\(.*\)"$/\1/p' installer/common.sh)"
+          if [[ "${pinned}" != "${COMPOSE_VERSION}" ]]; then
+              echo "::error file=installer/common.sh::installer/common.sh installs Compose ${pinned:-?}, CI ${COMPOSE_VERSION}. Update COMPOSE_VERSION and COMPOSE_SHA256 in .github/workflows/ci.yml."
+              exit 1
+          fi
+          mkdir "${RUNNER_TEMP}/bin"
+          curl -fsSL -o "${RUNNER_TEMP}/bin/docker-compose" \
+              "https://github.com/docker/compose/releases/download/${COMPOSE_VERSION}/docker-compose-linux-x86_64"
+          echo "${COMPOSE_SHA256}  ${RUNNER_TEMP}/bin/docker-compose" | sha256sum -c -
+          chmod +x "${RUNNER_TEMP}/bin/docker-compose"
+      # nginx, Grafana, Prometheus, the Pushgateway and node_exporter of
+      # compose/head.yml, started from this tree in a network namespace of
+      # their own, for ParallelCluster and for AWS PCS. Nothing listens on
+      # the runner. See tests/README.md.
+      - name: The head node's containers, and the paths between them
+        run: COMPOSE="${RUNNER_TEMP}/bin/docker-compose" .github/ci/smoke-head-stack.sh
 
   unit-tests-al2:
     name: Unit tests (Amazon Linux 2, bash 4.2 and gawk 4.0)

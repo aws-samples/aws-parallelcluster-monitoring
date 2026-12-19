@@ -9,10 +9,11 @@ put the cluster in protected mode.
 These tests run the whole script with bash, as an ordinary user, from a copy
 whose absolute paths point into a temp root (shell_sandbox.py). Stubs stand
 in for curl (GitHub: the releases/latest redirect and the tag and branch
-tarballs), sleep, logger, chown and id. The tree that the stub curl serves
-holds a stand-in installer/install.sh, which prints what post-install.sh
-hands it, writes the node-type and component files when told to, and exits
-with the status it is given.
+tarballs, with requests that fail first, and the proxy that each request
+would go through), sleep, logger, chown and id. The tree that the stub curl
+serves holds a stand-in installer/install.sh, which prints what
+post-install.sh hands it, writes the node-type and component files when told
+to, and exits with the status it is given.
 """
 import io
 import os
@@ -26,9 +27,11 @@ from .shell_sandbox import Sandbox
 
 SLUG = "aws-samples/aws-parallelcluster-monitoring"
 # The absolute paths of post-install.sh that the sandbox moves.
-ROOTS = ("/etc/parallelcluster", "/var/log", "/var/lib/prometheus", "/opt", "/home/ubuntu")
+ROOTS = ("/etc/parallelcluster", "/etc/aws-parallelcluster-monitoring", "/var/log", "/var/lib/prometheus", "/opt",
+         "/home/ubuntu")
 OPTIONS = ("Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, "
-           "--offline")
+           "--offline, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE, --dcgm-exporter-image=IMAGE, "
+           "--no-gpu-profiling")
 USAGE = "Usage: post-install.sh [ref] [repo_slug] [options]. " + OPTIONS
 RULE = "============================================================="
 LOGGER = "logger -t aws-parallelcluster-monitoring -p user.warning -- "
@@ -36,29 +39,57 @@ RECORD_HEAD = ("# HELP aws_parallelcluster_monitoring_install_failed The monitor
                "component, and post-install.sh --compute-failure=continue kept the node.\n"
                "# TYPE aws_parallelcluster_monitoring_install_failed gauge\n")
 
-# GitHub. Records "<url> rc=<exit status>" in $STUB/curl.log.
+# GitHub. Records "<url> rc=<exit status>" in $STUB/curl.log, and in
+# $STUB/curl-proxy.log "<url> proxy=<address>": the proxy that curl takes
+# from its environment for an https:// address (https_proxy, then
+# HTTPS_PROXY), or none.
 #   .../releases/latest   the first N calls exit 7, N being the number in
 #                         $STUB/latest-failures. Then -w prints the redirect:
 #                         the URL in $STUB/redirect, or the release page of
 #                         the tag in $STUB/latest.
 #   .../archive/refs/tags/<ref>.tar.gz, .../archive/refs/heads/<ref>.tar.gz
-#                         $STUB/tree.tar.gz when $STUB/tags or
-#                         $STUB/branches lists the ref, else 404 (exit 22)
+#                         The first N requests for an address fail, when
+#                         $STUB/failures has the line "<address> <N> <exit
+#                         status> <HTTP status>". Then $STUB/tree.tar.gz when
+#                         $STUB/tags or $STUB/branches lists the ref, else 404
+#                         (exit 22). A request that fails prints curl's
+#                         message on stderr, as curl -S does.
 #   anything else         exit 22
+# -w prints its format after the request, with %{http_code} and
+# %{redirect_url} expanded.
 CURL = r'''#!/bin/bash
-out="" url="" wfmt=""
+out="" url="" wfmt="" redirect=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -o) out="$2"; shift 2 ;;
         -w) wfmt="$2"; shift 2 ;;
-        --max-time) shift 2 ;;
+        --max-time|--connect-timeout) shift 2 ;;
         http*) url="$1"; shift ;;
         *) shift ;;
     esac
 done
-finish() { echo "${url} rc=$1" >> "${STUB}/curl.log"; exit "$1"; }
+finish() { # finish <exit status> [<HTTP status>]
+    wfmt="${wfmt//%\{http_code\}/${2:-200}}"
+    printf '%s' "${wfmt//%\{redirect_url\}/${redirect}}"
+    echo "${url} rc=$1" >> "${STUB}/curl.log"
+    echo "${url} proxy=${https_proxy:-${HTTPS_PROXY:-none}}" >> "${STUB}/curl-proxy.log"
+    exit "$1"
+}
+fail() { # fail <exit status> <HTTP status>
+    if [[ "$1" == 22 ]]; then
+        echo "curl: (22) The requested URL returned error: $2" >&2
+    else
+        echo "curl: ($1) no answer from github.com (stub)" >&2
+    fi
+    finish "$1" "$2"
+}
 tarball() { # tarball <list file> <ref>
-    grep -qxF -- "$2" "${STUB}/$1" 2>/dev/null || finish 22
+    local n="" status code
+    read -r n status code < <(awk -v url="${url}" '$1 == url { print $2, $3, $4 }' "${STUB}/failures" 2>/dev/null)
+    if [[ -n "${n}" && "$(grep -c -F -- "${url} rc=" "${STUB}/curl.log" 2>/dev/null)" -lt "${n}" ]]; then
+        fail "${status}" "${code}"
+    fi
+    grep -qxF -- "$2" "${STUB}/$1" 2>/dev/null || fail 22 404
     cat "${STUB}/tree.tar.gz" > "${out}"
     finish 0
 }
@@ -70,8 +101,7 @@ case "${url}" in
         slug="${url#https://github.com/}"
         redirect="https://github.com/${slug%/releases/latest}/releases/tag/$(cat "${STUB}/latest")"
         if [[ -e "${STUB}/redirect" ]]; then redirect="$(cat "${STUB}/redirect")"; fi
-        printf '%s' "${wfmt//%\{redirect_url\}/${redirect}}"
-        finish 0 ;;
+        finish 0 302 ;;
     https://github.com/*/archive/refs/tags/*.tar.gz)
         ref="${url##*/refs/tags/}"
         tarball tags "${ref%.tar.gz}" ;;
@@ -81,12 +111,21 @@ case "${url}" in
     *) finish 22 ;;
 esac
 '''
+# What the stub curl prints for a request that fails.
+NO_ANSWER = "curl: (%d) no answer from github.com (stub)"
+HTTP_ERROR = "curl: (22) The requested URL returned error: %d"
 # id <user>: 0 when $STUB/users lists the user.
 ID = '#!/bin/bash\ngrep -qxF -- "${1:-}" "${STUB}/users" 2>/dev/null\n'
 # The stand-in for installer/install.sh.
 INSTALLER = r'''#!/bin/bash
 offline="${MONITORING_OFFLINE:-0}" role="${MONITORING_ROLE:-}" size="${PROMETHEUS_RETENTION_SIZE:-}"
 echo "stand-in installer: offline=${offline} role=${role} size=${size}"
+echo "imds-root-only: ${MONITORING_IMDS_ROOT_ONLY:-not set}"
+echo "memory: ${PROMETHEUS_MEMORY_LIMIT:-not set}"
+echo "dcgm: image=${DCGM_EXPORTER_IMAGE:-not set} profiling=${MONITORING_GPU_PROFILING:-not set}"
+echo "proxy: HTTPS_PROXY=${HTTPS_PROXY-} https_proxy=${https_proxy-} HTTP_PROXY=${HTTP_PROXY-} http_proxy=${http_proxy-}"
+echo "no proxy: NO_PROXY=${NO_PROXY-} no_proxy=${no_proxy-} source=${MONITORING_PROXY_SOURCE-}"
+echo "other: EXTRA=${EXTRA-} INJECTED=${INJECTED-}"
 echo "files: ${MONITORING_NODE_TYPE_FILE:-none} ${MONITORING_COMPONENT_FILE:-none}"
 for ((i = 1; i <= ${FAKE_LINES:-0}; i++)); do echo "line ${i}"; done
 if [[ -n "${FAKE_NODE_TYPE:-}" ]]; then printf '%s\n' "${FAKE_NODE_TYPE}" > "${MONITORING_NODE_TYPE_FILE}"; fi
@@ -107,6 +146,27 @@ def branch_url(ref, slug=SLUG):
 
 def latest_url(slug=SLUG):
     return "https://github.com/%s/releases/latest" % slug
+
+
+def retry_line(url, error, attempt, wait):
+    """What download prints before it waits and tries again."""
+    return "WARN: could not download %s (%s): attempt %d of 4 in %d s" % (url, error, attempt, wait)
+
+
+PROXY = "http://proxy.example.com:3128"
+OTHER_PROXY = "http://other.example.com:8080"
+THREE_HOSTS = "localhost,127.0.0.1,169.254.169.254"
+# A proxy that needs credentials. The installer never saves one, and a saved
+# file that holds one is not used.
+PROXY_PASSWORD = "secret"
+PROXY_WITH_PASSWORD = "http://user:%s@proxy.example.com:3128" % PROXY_PASSWORD
+
+
+def proxy_env(proxy=PROXY, no_proxy=THREE_HOSTS, http=None):
+    """proxy.env as installer/install.sh saves it (monitoring_proxy)."""
+    http = http or proxy
+    return ("HTTPS_PROXY=%s\nhttps_proxy=%s\nHTTP_PROXY=%s\nhttp_proxy=%s\nNO_PROXY=%s\nno_proxy=%s\n"
+            % (proxy, proxy, http, http, no_proxy, no_proxy))
 
 
 class PostInstallCase(unittest.TestCase):
@@ -131,6 +191,8 @@ class PostInstallCase(unittest.TestCase):
         self.log = self.box.path("/var/log/parallelcluster-monitoring-install.log")
         self.record = self.box.path("/var/lib/prometheus/node-exporter/monitoring_install.prom")
         self.cfnconfig = self.box.path("/etc/parallelcluster/cfnconfig")
+        # Where installer/install.sh saves the proxy of an install.
+        self.file = self.box.path("/etc/aws-parallelcluster-monitoring/proxy.env")
 
     def state(self, name, text):
         return self.box.write(os.path.join(self.box.state, name), text)
@@ -160,6 +222,27 @@ class PostInstallCase(unittest.TestCase):
     def urls(self):
         """The curl calls, as "<url> rc=<exit status>"."""
         return self.box.calls("curl")
+
+    def proxies(self):
+        """The proxy of each request, in the order of the requests."""
+        return [call.rpartition(" proxy=")[2] for call in self.box.calls("curl-proxy")]
+
+    def handed(self, result):
+        """The proxy that the installer got: HTTPS_PROXY, https_proxy,
+        HTTP_PROXY, http_proxy, NO_PROXY, no_proxy and
+        MONITORING_PROXY_SOURCE."""
+        # The installer's trace is between its two lines.
+        proxy = re.search(r"^proxy: HTTPS_PROXY=(.*) https_proxy=(.*) HTTP_PROXY=(.*) http_proxy=(.*)$",
+                          result.stdout, re.M)
+        no_proxy = re.search(r"^no proxy: NO_PROXY=(.*) no_proxy=(.*) source=(.*)$", result.stdout, re.M)
+        self.assertIsNotNone(proxy, result.stdout)
+        self.assertIsNotNone(no_proxy, result.stdout)
+        return proxy.groups() + no_proxy.groups()
+
+    def fail_first(self, url, count, status=7, code="000"):
+        """The first count requests for the address fail: with curl's exit
+        status and, for 22, the HTTP status."""
+        self.state("failures", "%s %d %d %s\n" % (url, count, status, code))
 
     def assert_refused(self, result, stderr):
         """Exit 2 with exactly this message, before anything else happens."""
@@ -247,9 +330,33 @@ class ArgumentsTest(PostInstallCase):
                 self.assert_refused(self.run_script(*args),
                                     "ERROR: --role must be login or compute, not '%s'\n%s\n" % (value, USAGE))
 
+    def test_imds_root_only_reaches_the_installer(self):
+        # installer/install.sh applies it, on AWS PCS login nodes.
+        for args in (("localtest", "--imds-root-only"), ("--imds-root-only", "localtest"),
+                     ("--role", "login", "--imds-root-only", "localtest", "example/fork"),
+                     ("localtest", "--compute-failure=continue", "--imds-root-only")):
+            with self.subTest(args=args):
+                result = self.run_script(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("imds-root-only: 1\n", result.stdout)
+                self.assertEqual(result.stderr, "")
+
+    def test_imds_root_only_is_off_by_default(self):
+        result = self.run_script("localtest")
+        self.assert_installed(result)
+        self.assertIn("imds-root-only: not set\n", result.stdout)
+
+    def test_imds_root_only_takes_no_value(self):
+        for option in ("--imds-root-only=yes", "--imds-root-only=1", "--imds-root-only="):
+            with self.subTest(option=option):
+                self.assert_refused(self.run_script("localtest", option),
+                                    "ERROR: unknown option '%s'. %s\n" % (option, OPTIONS))
+
     def test_unknown_options_are_refused(self):
         for option in ("--bogus", "--compute-failure=maybe", "--compute-failure", "--prometheus-retention-size=",
-                       "--prometheus-retention-size", "--offline=yes", "-x"):
+                       "--prometheus-retention-size", "--offline=yes", "-x", "--prometheus-memory-limit=",
+                       "--prometheus-memory-limit", "--prometheus-memory=6GB", "--dcgm-exporter-image=",
+                       "--dcgm-exporter-image", "--no-gpu-profiling=yes", "--no-gpu-profiling=", "--gpu-profiling"):
             for args in ((option, "localtest"), ("localtest", option)):
                 with self.subTest(args=args):
                     self.assert_refused(self.run_script(*args),
@@ -279,6 +386,82 @@ class ArgumentsTest(PostInstallCase):
 
     def test_an_empty_size_in_the_environment_is_no_size(self):
         self.assert_installed(self.run_script("localtest", PROMETHEUS_RETENTION_SIZE=""))
+
+    def test_a_valid_memory_limit_reaches_the_installer(self):
+        # installer/install.sh saves it, on head and login nodes.
+        for limit in ("6GB", "512MB", "1GB", "999999999MB"):
+            for label, result in (("option", self.run_script("localtest", "--prometheus-memory-limit=" + limit)),
+                                  ("environment", self.run_script("localtest", PROMETHEUS_MEMORY_LIMIT=limit))):
+                with self.subTest(limit=limit, given=label):
+                    self.assert_installed(result)
+                    self.assertIn("memory: %s\n" % limit, result.stdout)
+                    self.assertEqual(result.stderr, "")
+
+    def test_no_memory_limit_by_default(self):
+        result = self.run_script("localtest")
+        self.assert_installed(result)
+        self.assertIn("memory: not set\n", result.stdout)
+
+    def test_the_memory_option_wins_over_the_environment(self):
+        result = self.run_script("--prometheus-memory-limit=4GB", "localtest", PROMETHEUS_MEMORY_LIMIT="6GB")
+        self.assert_installed(result)
+        self.assertIn("memory: 4GB\n", result.stdout)
+
+    def test_an_invalid_memory_limit_is_refused_before_any_download(self):
+        for limit in ("6G", "0GB", "1.5GB", "6gb", "GB", "6 GB", "-1GB", "06GB", "6TB", "6KB", "6144m", "6144",
+                      "1234567890MB", "6GB;id"):
+            message = ("ERROR: Invalid Prometheus memory limit '%s': use a whole number followed by MB or GB, for "
+                       "example 6GB\n" % limit)
+            with self.subTest(option=limit):
+                self.assert_refused(self.run_script("localtest", "--prometheus-memory-limit=" + limit), message)
+            with self.subTest(environment=limit):
+                self.assert_refused(self.run_script("localtest", PROMETHEUS_MEMORY_LIMIT=limit), message)
+
+    def test_an_empty_memory_limit_in_the_environment_is_no_limit(self):
+        result = self.run_script("localtest", PROMETHEUS_MEMORY_LIMIT="")
+        self.assert_installed(result)
+        self.assertIn("memory: not set\n", result.stdout)
+
+    def test_the_gpu_options_reach_the_installer(self):
+        # installer/install.sh saves them, on GPU compute nodes.
+        image = "registry.example.com/monitoring/dcgm-exporter:4.7.0-4.9.0"
+        cases = (
+            (("localtest", "--dcgm-exporter-image=" + image), {}, "image=%s profiling=not set" % image),
+            (("--no-gpu-profiling", "localtest"), {}, "image=not set profiling=off"),
+            (("--no-gpu-profiling", "localtest", "example/fork", "--dcgm-exporter-image=" + image), {},
+             "image=%s profiling=off" % image),
+            (("localtest",), {"DCGM_EXPORTER_IMAGE": image}, "image=%s profiling=not set" % image),
+            (("localtest",), {"MONITORING_GPU_PROFILING": "off"}, "image=not set profiling=off"),
+            (("localtest",), {"MONITORING_GPU_PROFILING": "on"}, "image=not set profiling=on"),
+            (("localtest",), {"DCGM_EXPORTER_IMAGE": "", "MONITORING_GPU_PROFILING": ""},
+             "image=not set profiling=not set"),
+            (("localtest",), {}, "image=not set profiling=not set"),
+            # The options win over the environment.
+            (("localtest", "--dcgm-exporter-image=" + image, "--no-gpu-profiling"),
+             {"DCGM_EXPORTER_IMAGE": "other.example.com/dcgm-exporter:1", "MONITORING_GPU_PROFILING": "on"},
+             "image=%s profiling=off" % image),
+        )
+        for args, env, handed in cases:
+            with self.subTest(args=args, env=env):
+                result = self.run_script(*args, **env)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertIn("dcgm: %s\n" % handed, result.stdout)
+
+    def test_a_value_that_is_no_image_name_is_refused_before_any_download(self):
+        for image in ("bad image", "image;id", "$(id)", "-image", "image'quote", "A" * 256):
+            message = ("ERROR: Invalid dcgm-exporter image '%s': use an image name of letters, digits and . _ / : @ "
+                       "-, 255 characters at most, for example nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0\n"
+                       % image)
+            with self.subTest(option=image):
+                self.assert_refused(self.run_script("localtest", "--dcgm-exporter-image=" + image), message)
+            with self.subTest(environment=image):
+                self.assert_refused(self.run_script("localtest", DCGM_EXPORTER_IMAGE=image), message)
+
+    def test_a_profiling_value_that_is_neither_on_nor_off_is_refused_before_any_download(self):
+        for value in ("of", "OFF", "0", "false", "off;id"):
+            with self.subTest(value=value):
+                self.assert_refused(self.run_script("localtest", MONITORING_GPU_PROFILING=value),
+                                    "ERROR: MONITORING_GPU_PROFILING must be on or off, not '%s'\n" % value)
 
 
 class ResolveLatestTest(PostInstallCase):
@@ -345,10 +528,14 @@ class DownloadTest(PostInstallCase):
         self.assertEqual(result.stdout.split("\n")[0], "fetched tag: " + tag_url("localtest"))
 
     def test_then_the_branch(self):
+        # GitHub answers 404 for the tag: it is asked once, without a wait
+        # or a message.
         result = self.run_script("main")
         self.assert_installed(result)
         self.assertEqual(self.urls(), [tag_url("main") + " rc=22", branch_url("main") + " rc=0"])
         self.assertEqual(result.stdout.split("\n")[0], "fetched branch: " + branch_url("main"))
+        self.assertEqual(self.box.calls("sleep"), [])
+        self.assertEqual(result.stderr, "")
 
     def test_neither_a_tag_nor_a_branch(self):
         result = self.run_script("nosuchref")
@@ -362,6 +549,88 @@ class DownloadTest(PostInstallCase):
         self.assertEqual(self.box.calls("chown"), [])
         self.assertEqual(os.listdir(self.box.tmp), [])
 
+    def test_a_download_that_fails_once_is_tried_again(self):
+        url = tag_url("localtest")
+        self.fail_first(url, 1)
+        result = self.run_script("localtest")
+        self.assert_installed(result)
+        self.assertEqual(self.urls(), [url + " rc=7", url + " rc=0"])
+        self.assertEqual(self.box.calls("sleep"), ["sleep 5"])
+        self.assertEqual(result.stderr, retry_line(url, NO_ANSWER % 7, 2, 5) + "\n")
+        self.assertEqual(result.stdout.split("\n")[0], "fetched tag: " + url)
+
+    def test_what_is_tried_again(self):
+        # No answer, a timeout, and the HTTP statuses that a later request
+        # can change.
+        url = tag_url("localtest")
+        for status, code, error in ((6, "000", NO_ANSWER % 6), (28, "000", NO_ANSWER % 28),
+                                    (22, "408", HTTP_ERROR % 408), (22, "429", HTTP_ERROR % 429),
+                                    (22, "500", HTTP_ERROR % 500), (22, "503", HTTP_ERROR % 503)):
+            with self.subTest(status=status, code=code):
+                self.forget("curl.log", "sleep.log")
+                self.fail_first(url, 1, status, code)
+                result = self.run_script("localtest")
+                self.assert_installed(result)
+                self.assertEqual(self.urls(), ["%s rc=%d" % (url, status), url + " rc=0"])
+                self.assertEqual(result.stderr, retry_line(url, error, 2, 5) + "\n")
+
+    def test_the_waits_are_5_15_and_30_seconds(self):
+        url = tag_url("localtest")
+        self.fail_first(url, 3)
+        result = self.run_script("localtest")
+        self.assert_installed(result)
+        self.assertEqual(self.urls(), [url + " rc=7"] * 3 + [url + " rc=0"])
+        self.assertEqual(self.box.calls("sleep"), ["sleep 5", "sleep 15", "sleep 30"])
+        self.assertEqual(result.stderr, "".join(retry_line(url, NO_ANSWER % 7, attempt, wait) + "\n"
+                                                for attempt, wait in ((2, 5), (3, 15), (4, 30))))
+
+    def test_a_branch_is_tried_again_too(self):
+        self.fail_first(branch_url("main"), 2, 22, "502")
+        result = self.run_script("main")
+        self.assert_installed(result)
+        self.assertEqual(self.urls(), [tag_url("main") + " rc=22"] + [branch_url("main") + " rc=22"] * 2
+                         + [branch_url("main") + " rc=0"])
+        self.assertEqual(self.box.calls("sleep"), ["sleep 5", "sleep 15"])
+
+    def test_four_failures_end_the_install_without_trying_the_branch(self):
+        # main is a branch: a tag that can't be reached is not "no such tag".
+        url = tag_url("main")
+        self.fail_first(url, 4)
+        result = self.run_script("main")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.urls(), [url + " rc=7"] * 4)
+        self.assertEqual(self.box.calls("sleep"), ["sleep 5", "sleep 15", "sleep 30"])
+        self.assertEqual(result.stderr, "\n".join((
+            retry_line(url, NO_ANSWER % 7, 2, 5), retry_line(url, NO_ANSWER % 7, 3, 15),
+            retry_line(url, NO_ANSWER % 7, 4, 30),
+            "ERROR: could not download %s after 4 attempts: %s" % (url, NO_ANSWER % 7),
+            "ERROR: could not fetch main from %s" % SLUG, RULE, "monitoring install FAILED with exit 1", RULE, "")))
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(os.listdir(self.home), [])
+        self.assertFalse(os.path.exists(self.log))
+        self.assertEqual(os.listdir(self.box.tmp), [])
+
+    def test_a_server_that_keeps_failing_ends_the_install_too(self):
+        url = tag_url("localtest")
+        self.fail_first(url, 9, 22, "503")
+        result = self.run_script("localtest")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.urls(), [url + " rc=22"] * 4)
+        self.assertIn("ERROR: could not download %s after 4 attempts: %s\n" % (url, HTTP_ERROR % 503), result.stderr)
+
+    def test_a_download_that_keeps_failing_is_kept_on_a_parallelcluster_compute_node(self):
+        self.box.write(self.cfnconfig, "cfn_node_type=ComputeFleet\ncfn_cluster_user=ec2-user\n")
+        url = tag_url("localtest")
+        self.fail_first(url, 4)
+        result = self.run_script("localtest", "--compute-failure=continue")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.urls(), [url + " rc=7"] * 4)
+        self.assertIn("ERROR: could not download %s after 4 attempts: %s\n" % (url, NO_ANSWER % 7), result.stderr)
+        self.assertIn("(component: download)", result.stderr)
+        self.assertEqual(q.read(self.record), RECORD_HEAD
+                         + 'aws_parallelcluster_monitoring_install_failed{component="download"} 1\n')
+        self.assertFalse(os.path.exists(self.log))
+
     def test_the_download_replaces_the_tree_and_removes_the_bake_marker(self):
         self.box.write(os.path.join(self.home, "from"), "an earlier install\n")
         self.box.write(os.path.join(self.home, "installer", "install.sh"), "#!/bin/bash\nexit 9\n", 0o755)
@@ -370,12 +639,256 @@ class DownloadTest(PostInstallCase):
         self.assert_installed(result)
         self.assertFalse(os.path.exists(os.path.join(self.home, ".ami-bake")))
         # The tarball's one top directory is not part of the installed tree.
-        self.assertEqual(sorted(os.listdir(self.home)), ["from", "installer"])
+        self.assertEqual(sorted(os.listdir(self.home)), [".installed-ref", "from", "installer"])
 
     def test_the_tree_goes_to_the_cluster_user(self):
         result = self.run_script("localtest")
         self.assert_installed(result)
         self.assertEqual(self.box.calls("chown"), ["chown -R ec2-user:ec2-user " + self.home])
+
+
+class InstalledRefTest(PostInstallCase):
+    """.installed-ref in the tree: the version that post-install.sh
+    installed. installer/install.sh exports it for Prometheus
+    (write_version_metric in installer/common.sh)."""
+
+    def setUp(self):
+        super().setUp()
+        self.recorded = os.path.join(self.home, ".installed-ref")
+
+    def test_a_tag(self):
+        self.assert_installed(self.run_script("localtest"))
+        self.assertEqual(q.read(self.recorded), "localtest\n")
+        self.assertEqual(stat.S_IMODE(os.stat(self.recorded).st_mode), 0o644)
+
+    def test_latest_is_the_release_that_it_resolved_to(self):
+        for args in ((), ("latest",)):
+            with self.subTest(args=args):
+                self.assert_installed(self.run_script(*args))
+                self.assertEqual(q.read(self.recorded), "v9.9\n")
+
+    def test_a_branch(self):
+        self.assert_installed(self.run_script("main"))
+        self.assertEqual(q.read(self.recorded), "main\n")
+
+    def test_a_later_download_replaces_it(self):
+        self.assert_installed(self.run_script("main"))
+        self.assert_installed(self.run_script("localtest", "example/fork"))
+        self.assertEqual(q.read(self.recorded), "localtest\n")
+
+    def test_a_download_that_fails_leaves_it_with_the_tree_that_is_there(self):
+        self.assert_installed(self.run_script("localtest"))
+        result = self.run_script("nosuchref")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(q.read(self.recorded), "localtest\n")
+
+    def test_offline_writes_none_and_removes_the_one_of_an_earlier_download(self):
+        # With --offline the tree is the one that the AMI build baked,
+        # whose version its marker names.
+        marker = os.path.join(self.home, ".ami-bake")
+        self.box.write(marker, "MONITORING_REF=v9.9\nMONITORING_REPO_SLUG=%s\n" % SLUG)
+        self.box.write(os.path.join(self.home, "installer", "install.sh"), INSTALLER, 0o755)
+        for label, recorded in (("a baked tree", None), ("a tree with the ref of an earlier download", "v1.0\n")):
+            with self.subTest(tree=label):
+                if recorded is not None:
+                    self.box.write(self.recorded, recorded)
+                result = self.run_script("--offline")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(os.path.exists(self.recorded))
+                self.assertEqual(q.read(marker), "MONITORING_REF=v9.9\nMONITORING_REPO_SLUG=%s\n" % SLUG)
+                self.assertEqual(self.urls(), [])
+
+    def test_an_offline_run_that_is_refused_changes_nothing(self):
+        # No marker: the tree is the one of a download.
+        self.assert_installed(self.run_script("localtest"))
+        result = self.run_script("--offline")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(q.read(self.recorded), "localtest\n")
+
+
+class SavedProxyTest(PostInstallCase):
+    """load_saved_proxy: the proxy that an earlier install saved. sudo and
+    Systems Manager start a re-run or an upgrade without the environment of
+    the first boot, and on a cluster whose only way out is a proxy the
+    downloads would then reach nothing."""
+
+    USING = "Using the proxy %s, which an earlier install saved in %s"
+    NOTHING = ("",) * 7
+
+    def test_a_saved_proxy_is_used_for_the_downloads_and_handed_to_the_installer(self):
+        no_proxy = "10.0.0.11," + THREE_HOSTS
+        self.box.write(self.file, proxy_env(no_proxy=no_proxy))
+        result = self.run_script("latest")
+        self.assert_installed(result)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(result.stdout.split("\n")[0], self.USING % (PROXY, self.file))
+        # The lookup of latest and the tarball both go through it.
+        self.assertEqual(self.urls(), [latest_url() + " rc=0", tag_url("v9.9") + " rc=0"])
+        self.assertEqual(self.proxies(), [PROXY, PROXY])
+        self.assertEqual(self.handed(result), (PROXY, PROXY, PROXY, PROXY, no_proxy, no_proxy, "saved"))
+        self.assertEqual(q.read(self.file), proxy_env(no_proxy=no_proxy))
+
+    def test_a_proxy_in_the_environment_wins(self):
+        # The file is not read. installer/install.sh completes and saves
+        # what the environment has.
+        self.box.write(self.file, proxy_env(OTHER_PROXY))
+        for name in ("HTTPS_PROXY", "https_proxy"):
+            with self.subTest(variable=name):
+                self.forget("curl.log", "curl-proxy.log")
+                result = self.run_script("localtest", **{name: PROXY})
+                self.assert_installed(result)
+                self.assertNotIn("Using the proxy", result.stdout)
+                self.assertEqual(self.proxies(), [PROXY])
+                given = tuple(PROXY if n == name else "" for n in ("HTTPS_PROXY", "https_proxy"))
+                self.assertEqual(self.handed(result), given + ("",) * 5)
+        self.assertEqual(q.read(self.file), proxy_env(OTHER_PROXY))
+
+    def test_without_a_saved_proxy_nothing_is_set(self):
+        # A head or login node without a proxy has the file, empty.
+        for label, text in (("no file", None), ("an empty file", ""), ("a comment", "# no proxy\n")):
+            with self.subTest(saved=label):
+                self.forget("curl.log", "curl-proxy.log")
+                if text is not None:
+                    self.box.write(self.file, text)
+                result = self.run_script("localtest")
+                self.assert_installed(result)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(result.stdout.split("\n")[0], "fetched tag: " + tag_url("localtest"))
+                self.assertEqual(self.proxies(), ["none"])
+                self.assertEqual(self.handed(result), self.NOTHING)
+
+    def test_a_file_with_another_line_is_read_for_its_six_names_only(self):
+        # The file is never sourced: no other variable, and no command.
+        marker = os.path.join(self.box.dir, "marker")
+        self.box.write(self.file, "# the proxy of this cluster\n" + proxy_env() + "EXTRA=1\nexport INJECTED=1\n"
+                       "MONITORING_ROLE=login\nPROMETHEUS_RETENTION_SIZE=1B\nPATH=/nonexistent\n"
+                       "$(touch %s)\n`touch %s`\ntouch %s\n" % (marker, marker, marker))
+        result = self.run_script("localtest")
+        self.assert_installed(result)
+        self.assertEqual(self.handed(result), (PROXY, PROXY, PROXY, PROXY, THREE_HOSTS, THREE_HOSTS, "saved"))
+        self.assertIn("\nother: EXTRA= INJECTED=\n", result.stdout)
+        self.assertFalse(os.path.exists(marker))
+
+    def test_the_other_values_of_the_file(self):
+        no_proxy = "10.0.0.11,.example.com," + THREE_HOSTS
+        cases = (
+            ("another proxy for http:// addresses", proxy_env(http=OTHER_PROXY, no_proxy=no_proxy),
+             (PROXY, PROXY, OTHER_PROXY, OTHER_PROXY, no_proxy, no_proxy)),
+            # installer/install.sh completes the hosts.
+            ("the HTTPS proxy alone", "HTTPS_PROXY=%s\n" % PROXY, (PROXY,) * 4 + ("", "")),
+            ("no newline at the end", "HTTPS_PROXY=%s" % PROXY, (PROXY,) * 4 + ("", "")),
+            ("lowercase lines alone", "https_proxy=%s\nhttp_proxy=%s\nno_proxy=%s\n" % (PROXY, OTHER_PROXY, no_proxy),
+             (PROXY, PROXY, OTHER_PROXY, OTHER_PROXY, no_proxy, no_proxy)),
+            ("the uppercase line wins", "https_proxy=%s\nHTTPS_PROXY=%s\nhttps_proxy=%s\n"
+             % (OTHER_PROXY, PROXY, OTHER_PROXY), (PROXY,) * 4 + ("", "")),
+            ("an HTTP proxy with credentials, and hosts that are none",
+             "HTTPS_PROXY=%s\nHTTP_PROXY=%s\nNO_PROXY=a b;$(id)\n" % (PROXY, PROXY_WITH_PASSWORD),
+             (PROXY,) * 4 + ("", "")),
+        )
+        for label, text, want in cases:
+            with self.subTest(saved=label):
+                self.forget("curl.log", "curl-proxy.log")
+                self.box.write(self.file, text)
+                result = self.run_script("localtest")
+                self.assert_installed(result)
+                self.assertEqual(result.stdout.split("\n")[0], self.USING % (PROXY, self.file))
+                self.assertEqual(self.proxies(), [PROXY])
+                self.assertEqual(self.handed(result), want + ("saved",))
+                self.assertNotIn(PROXY_PASSWORD, result.stdout + result.stderr)
+
+    def test_a_saved_address_that_is_no_proxy_address_is_not_used(self):
+        for value in (PROXY_WITH_PASSWORD, "http://user@proxy.example.com:3128", "proxy.example.com:3128",
+                      "socks5://proxy.example.com:1080", "http://proxy.example.com:3128/path",
+                      "http://proxy.example.com:3128;id", "http://$(id):3128", "http://proxy example.com", ""):
+            with self.subTest(saved=value):
+                self.forget("curl.log", "curl-proxy.log")
+                self.box.write(self.file, proxy_env(value))
+                result = self.run_script("localtest")
+                self.assert_installed(result)
+                self.assertNotIn("Using the proxy", result.stdout)
+                self.assertEqual(self.proxies(), ["none"])
+                self.assertEqual(self.handed(result), self.NOTHING)
+                self.assertNotIn(PROXY_PASSWORD, result.stdout + result.stderr)
+
+    def test_offline_downloads_nothing_and_leaves_the_file_to_the_installer(self):
+        self.box.write(os.path.join(self.home, ".ami-bake"), "MONITORING_REF=v9.9\nMONITORING_REPO_SLUG=%s\n" % SLUG)
+        self.box.write(os.path.join(self.home, "installer", "install.sh"), INSTALLER, 0o755)
+        self.box.write(self.file, proxy_env())
+        result = self.run_script("--offline")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.urls(), [])
+        self.assertNotIn("Using the proxy", result.stdout)
+        self.assertEqual(self.handed(result), self.NOTHING)
+
+
+class ProxyOptionTest(PostInstallCase):
+    """--proxy=URL: the proxy of a node whose environment doesn't name it,
+    as on AWS PCS, where a node lifecycle action can't set a variable."""
+
+    OPTION = "--proxy=" + PROXY
+    INVALID = ("ERROR: Invalid proxy address '%s': use http://<host>[:<port>] or https://<host>[:<port>], for "
+               "example http://proxy.example.com:3128\n")
+    WITH_CREDENTIALS = ("ERROR: --proxy takes a proxy address without a user name or a password: a proxy that needs "
+                        "credentials is not supported, because the address is saved where local accounts can read "
+                        "it\n")
+
+    def test_the_proxy_is_used_for_the_downloads_and_reaches_the_installer(self):
+        for args in ((self.OPTION, "latest"), ("latest", self.OPTION),
+                     ("--role", "login", self.OPTION, "latest", "example/fork"),
+                     ("latest", "--compute-failure=continue", self.OPTION)):
+            with self.subTest(args=args):
+                self.forget("curl.log", "curl-proxy.log")
+                result = self.run_script(*args)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                # The lookup of latest and the tarball.
+                self.assertEqual(self.proxies(), [PROXY, PROXY])
+                # installer/install.sh completes NO_PROXY, and saves the six.
+                self.assertEqual(self.handed(result), (PROXY,) * 4 + ("", "", "option"))
+
+    def test_the_option_wins_over_the_environment_and_over_the_saved_proxy(self):
+        self.box.write(self.file, proxy_env(OTHER_PROXY))
+        result = self.run_script("localtest", self.OPTION, HTTPS_PROXY=OTHER_PROXY, https_proxy=OTHER_PROXY,
+                                 HTTP_PROXY=OTHER_PROXY, http_proxy=OTHER_PROXY, NO_PROXY="10.0.0.11")
+        self.assert_installed(result)
+        self.assertNotIn("Using the proxy", result.stdout)
+        self.assertEqual(self.proxies(), [PROXY])
+        self.assertEqual(self.handed(result), (PROXY,) * 4 + ("10.0.0.11", "", "option"))
+        self.assertEqual(q.read(self.file), proxy_env(OTHER_PROXY))
+
+    def test_a_slash_at_the_end_is_not_part_of_the_address(self):
+        result = self.run_script("localtest", self.OPTION + "/")
+        self.assert_installed(result)
+        self.assertEqual(self.handed(result), (PROXY,) * 4 + ("", "", "option"))
+
+    def test_what_is_accepted(self):
+        for value in ("https://proxy.example.com", "http://10.0.0.10:3128", "http://[2001:db8::10]:3128",
+                      "http://proxy:8080"):
+            with self.subTest(value=value):
+                self.forget("curl.log", "curl-proxy.log")
+                result = self.run_script("localtest", "--proxy=" + value)
+                self.assert_installed(result)
+                self.assertEqual(self.proxies(), [value])
+                self.assertEqual(self.handed(result), (value,) * 4 + ("", "", "option"))
+
+    def test_an_address_of_another_form_is_refused_before_any_download(self):
+        for value in ("proxy.example.com:3128", "3128", "socks5://proxy.example.com:1080",
+                      "http://proxy.example.com:3128/path", "http://proxy example.com:3128", "http://",
+                      "http://proxy.example.com:port", "http://proxy.example.com:3128;id", "http://$(id):3128"):
+            for args in (("localtest", "--proxy=" + value), ("--proxy=" + value, "localtest")):
+                with self.subTest(args=args):
+                    self.assert_refused(self.run_script(*args), self.INVALID % value)
+
+    def test_an_address_with_a_user_name_or_a_password_is_refused_and_not_printed(self):
+        for value in (PROXY_WITH_PASSWORD, "http://user@proxy.example.com:3128",
+                      "https://user:%s@proxy.example.com" % PROXY_PASSWORD):
+            with self.subTest(value=value):
+                self.assert_refused(self.run_script("localtest", "--proxy=" + value), self.WITH_CREDENTIALS)
+
+    def test_the_option_needs_a_value(self):
+        for args in (("localtest", "--proxy"), ("localtest", "--proxy="), ("--proxy", PROXY, "localtest")):
+            with self.subTest(args=args):
+                option = [arg for arg in args if arg.startswith("--proxy")][0]
+                self.assert_refused(self.run_script(*args), "ERROR: unknown option '%s'. %s\n" % (option, OPTIONS))
 
 
 class ClusterUserTest(PostInstallCase):
@@ -407,6 +920,26 @@ class ClusterUserTest(PostInstallCase):
     def test_cfnconfig_names_the_user(self):
         self.box.write(self.cfnconfig, "cfn_node_type=HeadNode\ncfn_cluster_user=centos\n")
         self.assertEqual(self.user(["ec2-user", "ubuntu"], home_ubuntu=True), "centos")
+
+    def test_the_installer_finds_the_same_user(self):
+        # post-install.sh runs before the tree exists, so it has its own
+        # lookup, and the installer has default_cluster_user in
+        # installer/common.sh, for AWS PCS, Amazon RES and the AMI build.
+        # When the two differed, the tree went to one user and the docker
+        # group to another, who didn't exist on a Rocky Linux desktop.
+        self.box.relocate(["installer/common.sh"], ["/home/ubuntu"])
+        cases = ((["ec2-user"], False, "ec2-user"), (["rocky"], False, "rocky"), ([], False, "ec2-user"),
+                 (["ec2-user", "rocky"], False, "ec2-user"), (["ec2-user", "ubuntu"], False, "ec2-user"),
+                 (["rocky", "ubuntu"], False, "rocky"), (["ubuntu"], False, "ec2-user"),
+                 (["ubuntu"], True, "ubuntu"), (["ec2-user", "ubuntu"], True, "ubuntu"),
+                 (["rocky", "ubuntu"], True, "ubuntu"), (["ec2-user"], True, "ec2-user"), ([], True, "ec2-user"))
+        for users, home_ubuntu, want in cases:
+            with self.subTest(users=users, home_ubuntu=home_ubuntu):
+                from_post_install = self.user(users, home_ubuntu)
+                result = self.box.run(["bash", "-c", '. "$1/installer/common.sh"\ndefault_cluster_user\n', "_",
+                                       self.box.tree])
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertEqual((from_post_install, result.stdout), (want, want + "\n"))
 
 
 class HandoffTest(PostInstallCase):

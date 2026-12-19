@@ -32,6 +32,13 @@ readonly COMPOSE_PLUGIN_PATH="/usr/libexec/docker/cli-plugins/docker-compose"
 # shellcheck disable=SC2034  # used by installer/install.sh
 readonly CREDS_GROUP="monitoring-creds"
 
+# Where the installer keeps what later runs, the containers and the units
+# read: the settings that a run saved (prometheus.env,
+# prometheus-memory.env, res.env, proxy.env, dcgm-exporter.env), the
+# containers' AWS configuration and the units' environment files. Not
+# readonly: the unit tests point it at a temporary directory.
+MONITORING_ETC_DIR=/etc/aws-parallelcluster-monitoring
+
 # Container image tags are pinned in the compose files themselves
 # (compose/{head,compute,compute.gpu}.yml). The installer does not
 # rewrite them — keeping them in compose YAML means `cat compose/*.yml`
@@ -83,13 +90,46 @@ pick_os_script() {
     case "${OS_ID}:${OS_VERSION_ID}" in
         amzn:2)            echo "${dir}/alinux2.sh" ;;
         amzn:2023)         echo "${dir}/alinux2023.sh" ;;
-        ubuntu:22.04)      echo "${dir}/ubuntu22.sh" ;;
-        ubuntu:24.04)      echo "${dir}/ubuntu24.sh" ;;
-        ubuntu:26.04)      echo "${dir}/ubuntu26.sh" ;;
+        ubuntu:22.04|ubuntu:24.04|ubuntu:26.04) echo "${dir}/ubuntu.sh" ;;
         rhel:9*|rocky:9*|almalinux:9*|centos:9*) echo "${dir}/rhel9.sh" ;;
         rhel:10*|rocky:10*|almalinux:10*|centos:10*) echo "${dir}/rhel10.sh" ;;
         *) echo "" ;;
     esac
+}
+
+# ---------------------------------------------------------------------------
+# Print the default user of a node whose platform doesn't name it: an AWS
+# PCS node, an Amazon RES desktop, or the instance of an AMI build
+# (ParallelCluster names it in cfnconfig):
+#   default_cluster_user
+# ubuntu on Ubuntu images, rocky on Rocky Linux images, which have no
+# ec2-user, and ec2-user everywhere else, also on a node that has none of
+# the three. post-install.sh has the same lookup, because it runs before
+# the tree exists, and a unit test runs both on the same nodes.
+# ---------------------------------------------------------------------------
+default_cluster_user() {
+    if [[ -d /home/ubuntu ]] && id ubuntu >/dev/null 2>&1; then
+        echo ubuntu
+    elif ! id ec2-user >/dev/null 2>&1 && id rocky >/dev/null 2>&1; then
+        echo rocky
+    else
+        echo ec2-user
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Let the node's default user (PLATFORM_USER) run docker without sudo:
+#   add_user_to_docker_group
+# installer/install.sh calls it once, after the OS bootstrap or the fast
+# path. No part of the monitoring stack needs it, so a failure is a warning:
+# when the OS scripts ran usermod themselves, a user that didn't exist ended
+# the install with exit status 6.
+# ---------------------------------------------------------------------------
+add_user_to_docker_group() {
+    local error
+    if ! error="$(usermod -a -G docker "${PLATFORM_USER}" 2>&1)"; then
+        warn "Could not add ${PLATFORM_USER} to the docker group (${error}): that user needs sudo to run docker. The monitoring stack doesn't need it"
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -131,6 +171,104 @@ install_changed() {
 }
 
 # ---------------------------------------------------------------------------
+# Download a file, and try again when the network or the server fails:
+#   download <url> <file>
+# Up to 4 attempts, 5, 15 and 30 s apart, each with 15 s to connect and
+# 300 s in all. It tries again after a network error, a timeout and the
+# HTTP statuses 408, 429 and 5xx, and prints a WARN line before each wait.
+# It returns:
+#   0  the file is there. An attempt writes <file>.part and renames it, so
+#      a download that fails never leaves a part of a file, and never
+#      replaces the file of an earlier download.
+#   2  the server answered with another HTTP status of 400 or more: the
+#      address doesn't exist, or isn't allowed. Asked once, without a
+#      message: the caller knows what it means.
+#   1  after the fourth attempt, with an ERROR line that names the
+#      address, the attempts and the last error.
+# After 1 and 2, DOWNLOAD_ERROR holds the last error, for the caller's own
+# message. post-install.sh and
+# parallelcluster-setup/build-custom-ami-component.sh have the same
+# function, word for word (a unit test compares the three): they run
+# before the tree, and this file with it, exists.
+# ---------------------------------------------------------------------------
+download() {
+    local url="$1" file="$2" attempt rc out code
+    local waits=(5 15 30) code_re='http_code=([0-9]{3})'
+    for attempt in 1 2 3 4; do
+        rc=0
+        # mv is part of the attempt, so that its error is reported as
+        # curl's is. -T: a directory in the file's place is an error.
+        out="$(curl -fsSL --connect-timeout 15 --max-time 300 -o "${file}.part" -w 'http_code=%{http_code}' \
+            "${url}" 2>&1 && mv -f -T "${file}.part" "${file}" 2>&1)" || rc=$?
+        if [[ "${rc}" == 0 ]]; then
+            return 0
+        fi
+        rm -f "${file}.part"
+        code=000
+        if [[ "${out}" =~ ${code_re} ]]; then code="${BASH_REMATCH[1]}"; fi
+        # The error message on one line, without the status that -w printed.
+        out="${out//http_code=[0-9][0-9][0-9]/}"
+        read -r out <<<"${out//$'\n'/ }" || true
+        DOWNLOAD_ERROR="${out:-curl exit status ${rc}}"
+        # curl -f exits 22 for an HTTP status of 400 or more.
+        if [[ "${rc}" == 22 ]]; then
+            case "${code}" in
+                408|429|5??) ;;
+                *) return 2 ;;
+            esac
+        fi
+        if [[ "${attempt}" -lt 4 ]]; then
+            echo "WARN: could not download ${url} (${DOWNLOAD_ERROR}): attempt $((attempt + 1)) of 4 in ${waits[attempt - 1]} s" >&2
+            sleep "${waits[attempt - 1]}"
+        fi
+    done
+    echo "ERROR: could not download ${url} after 4 attempts: ${DOWNLOAD_ERROR}" >&2
+    return 1
+}
+
+# ---------------------------------------------------------------------------
+# apt-get that waits while another apt or dpkg process holds a lock:
+#   apt_get <arguments...>
+# Every apt-get call of the installer goes through it. On a node booted from
+# an image that is more than a day old, unattended-upgrades or apt-daily can
+# run in the first minutes after boot, and plain apt-get then fails at once
+# with exit status 100 and "Could not get lock":
+#   - DPkg::Lock::Timeout=600 makes apt-get install wait for the lock of
+#     dpkg, which an upgrade holds for minutes;
+#   - apt-get update doesn't wait for the lock of the package lists
+#     (/var/lib/apt/lists/lock), whatever that timeout. So while apt-get
+#     reports that it could not get a lock, the command is run again every
+#     10 s, with a line before each wait, for up to 10 minutes.
+# Any other failure returns at once. apt-get's exit status is returned, and
+# its messages go to stderr when it ends. It runs without a prompt
+# (DEBIAN_FRONTEND=noninteractive).
+# ---------------------------------------------------------------------------
+apt_get() {
+    local err rc lock start=${SECONDS} waited=0
+    err="$(mktemp)"
+    while :; do
+        rc=0
+        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 "$@" 2> "${err}" || rc=$?
+        cat "${err}" >&2
+        lock="$(grep -m 1 'Could not get lock' "${err}")" || lock=""
+        if [[ "${rc}" == 0 || -z "${lock}" ]]; then
+            break
+        fi
+        # 10 minutes by the clock, which an apt-get install that waited for
+        # the lock of dpkg has used up, or 60 waits.
+        if (( SECONDS - start >= 600 || waited >= 600 )); then
+            warn "apt-get $1: another apt or dpkg process still holds a lock after 10 minutes"
+            break
+        fi
+        log "apt-get $1: another apt or dpkg process holds a lock (${lock#E: }); trying again in 10 s"
+        sleep 10
+        waited=$((waited + 10))
+    done
+    rm -f "${err}"
+    return "${rc}"
+}
+
+# ---------------------------------------------------------------------------
 # Install rivosinc prometheus-slurm-exporter from a prebuilt release.
 # Replaces the old "go build from vpenso fork" flow. A restart leaves
 # 127.0.0.1:9092 free for a moment, where any local user could listen, so
@@ -148,7 +286,10 @@ install_slurm_exporter() {
     url="https://github.com/${SLURM_EXPORTER_REPO}/releases/download/v${SLURM_EXPORTER_VERSION}/${asset}"
     tmpdir="$(mktemp -d)"
     log "Downloading prometheus-slurm-exporter ${SLURM_EXPORTER_VERSION} (${arch})"
-    curl -fsSL "${url}" -o "${tmpdir}/${asset}"
+    if ! download "${url}" "${tmpdir}/${asset}"; then
+        rm -rf "${tmpdir}"
+        die "Could not download the Slurm exporter from ${url}: ${DOWNLOAD_ERROR}"
+    fi
     if ! (cd "${tmpdir}" && printf '%s  %s\n' "${expected}" "${asset}" | sha256sum -c --status -); then
         rm -rf "${tmpdir}"
         die "${asset}: SHA-256 mismatch with the published checksum, refusing to install"
@@ -285,6 +426,55 @@ install_efa_collector() {
 }
 
 # ---------------------------------------------------------------------------
+# Install the NVIDIA Container Toolkit, which dcgm-exporter's container needs
+# to reach the GPUs, unless the node has it:
+#   install_nvidia_container_toolkit
+# A node that has nvidia-ctk, from a GPU AMI or an earlier boot, gets one log
+# line and nothing else: no download, no package manager, and it keeps the
+# version it has. Otherwise NVIDIA's repository files are downloaded with
+# retries (download) and the package is installed with dnf, yum or apt_get,
+# which waits for the apt and dpkg locks. It replaces the deprecated
+# nvidia-docker2. installer/install.sh calls it at boot, and
+# parallelcluster-setup/build-custom-ami-component.sh when it builds an AMI.
+# Registering the runtime with Docker is the caller's step.
+# ---------------------------------------------------------------------------
+install_nvidia_container_toolkit() {
+    local nvidia=https://nvidia.github.io/libnvidia-container
+    local keyring=/usr/share/keyrings/nvidia-container-toolkit-keyring.asc tmpdir
+    if command -v nvidia-ctk >/dev/null 2>&1; then
+        log "nvidia-container-toolkit is already installed ($(nvidia-ctk --version 2>/dev/null | head -n 1)): not installing it again"
+        return 0
+    fi
+    case "${OS_ID}" in
+        amzn|rhel|rocky|almalinux|centos)
+            log "Installing nvidia-container-toolkit"
+            download "${nvidia}/stable/rpm/nvidia-container-toolkit.repo" /etc/yum.repos.d/nvidia-container-toolkit.repo \
+                || die "Could not download ${nvidia}/stable/rpm/nvidia-container-toolkit.repo for the NVIDIA Container Toolkit: ${DOWNLOAD_ERROR}"
+            (dnf -y install nvidia-container-toolkit 2>/dev/null) \
+                || yum -y install nvidia-container-toolkit
+            ;;
+        ubuntu|debian)
+            log "Installing nvidia-container-toolkit"
+            download "${nvidia}/gpgkey" "${keyring}" \
+                || die "Could not download ${nvidia}/gpgkey for the NVIDIA Container Toolkit: ${DOWNLOAD_ERROR}"
+            # NVIDIA's list, with the key that signs it. It is downloaded
+            # into a directory that only root can write.
+            tmpdir="$(mktemp -d)"
+            if ! download "${nvidia}/stable/deb/nvidia-container-toolkit.list" "${tmpdir}/nvidia-container-toolkit.list"; then
+                rm -rf "${tmpdir}"
+                die "Could not download ${nvidia}/stable/deb/nvidia-container-toolkit.list for the NVIDIA Container Toolkit: ${DOWNLOAD_ERROR}"
+            fi
+            sed "s#deb https://#deb [signed-by=${keyring}] https://#g" "${tmpdir}/nvidia-container-toolkit.list" \
+                > /etc/apt/sources.list.d/nvidia-container-toolkit.list
+            rm -rf "${tmpdir}"
+            apt_get update
+            apt_get install -y nvidia-container-toolkit
+            ;;
+        *) warn "No NVIDIA toolkit install path for OS '${OS_ID}', skipping" ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
 # Install the Docker Compose v2 plugin binary at the pinned version,
 # idempotently. Used by the OS scripts whose repos don't ship the plugin as a
 # package (Amazon Linux 2 / 2023). If the pinned version is already installed
@@ -292,7 +482,7 @@ install_efa_collector() {
 # skipped — this is what stops the plugin being re-fetched on every boot.
 # ---------------------------------------------------------------------------
 install_compose_plugin_binary() {
-    local want="${COMPOSE_PLUGIN_VERSION#v}" have=""
+    local want="${COMPOSE_PLUGIN_VERSION#v}" have="" url
     if [[ -x "${COMPOSE_PLUGIN_PATH}" ]]; then
         have="$(docker compose version --short 2>/dev/null | sed 's/^v//')"
     fi
@@ -302,8 +492,10 @@ install_compose_plugin_binary() {
     fi
     log "Installing Docker Compose plugin ${COMPOSE_PLUGIN_VERSION}"
     install -d -m 0755 "$(dirname "${COMPOSE_PLUGIN_PATH}")"
-    curl -fsSL "https://github.com/docker/compose/releases/download/${COMPOSE_PLUGIN_VERSION}/docker-compose-linux-$(uname -m)" \
-        -o "${COMPOSE_PLUGIN_PATH}"
+    url="https://github.com/docker/compose/releases/download/${COMPOSE_PLUGIN_VERSION}/docker-compose-linux-$(uname -m)"
+    # A download that fails leaves the plugin of another version in place.
+    download "${url}" "${COMPOSE_PLUGIN_PATH}" \
+        || die "Could not download the Docker Compose plugin ${COMPOSE_PLUGIN_VERSION} from ${url}: ${DOWNLOAD_ERROR}"
     chmod +x "${COMPOSE_PLUGIN_PATH}"
 }
 
@@ -321,36 +513,27 @@ docker_runtime_ready() {
 
 # ---------------------------------------------------------------------------
 # Head/login nodes need jq (Cognito config, refresh-ec2-credentials.sh). The
-# per-OS bootstrap installs it, together with bc, which no script uses any
-# more but which stays in the package lists. When the fast path skips that
-# bootstrap, install whichever of the two is missing. No package-manager
-# call when both are present, so a pre-baked AMI still makes no repo calls.
-# Each tool is installed on its own, because dnf and apt-get fail the whole
-# command when one package is unavailable.
+# per-OS bootstrap installs it. When the fast path skips that bootstrap,
+# install jq when it is missing. No package-manager call when it is present,
+# so a pre-baked AMI still makes no repo calls.
 # ---------------------------------------------------------------------------
-ensure_jq_and_bc() {
-    local tool missing=()
-    for tool in jq bc; do
-        command -v "${tool}" >/dev/null 2>&1 || missing+=("${tool}")
-    done
-    if [[ ${#missing[@]} -eq 0 ]]; then
-        log "Fast path: jq and bc already present"
+ensure_jq() {
+    if command -v jq >/dev/null 2>&1; then
+        log "Fast path: jq already present"
         return 0
     fi
-    log "Fast path: installing missing head/login tools: ${missing[*]}"
-    # DPkg::Lock::Timeout makes apt-get install wait for the dpkg lock instead
-    # of failing: unattended-upgrades can hold it in the first minutes after
-    # boot, when a node lifecycle action runs on an AMI with Docker baked in.
+    log "Fast path: installing jq, which head and login nodes need"
+    # apt_get waits for the apt and dpkg locks instead of failing:
+    # unattended-upgrades can hold them in the first minutes after boot,
+    # when a node lifecycle action runs on an AMI with Docker baked in.
     if [[ "${OS_ID}" == "ubuntu" ]]; then
-        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 update || true
+        apt_get update || true
     fi
-    for tool in "${missing[@]}"; do
-        case "${OS_ID}:${OS_VERSION_ID}" in
-            amzn:2)   yum -y install "${tool}" ;;
-            ubuntu:*) DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y "${tool}" ;;
-            *)        dnf -y install "${tool}" ;;
-        esac || warn "could not install ${tool}"
-    done
+    case "${OS_ID}:${OS_VERSION_ID}" in
+        amzn:2)   yum -y install jq ;;
+        ubuntu:*) apt_get install -y jq ;;
+        *)        dnf -y install jq ;;
+    esac || warn "could not install jq"
     command -v jq >/dev/null 2>&1 || die "jq is required on head/login nodes and could not be installed"
 }
 
@@ -426,15 +609,59 @@ reload_nginx() {
 }
 
 # ---------------------------------------------------------------------------
+# Print what a failed install says of the memory limit of the prometheus
+# container, when it has one:
+#   prometheus_memory_hint
+# At that limit (prometheus_memory_limit) the kernel stops Prometheus inside
+# its container, Docker starts it again, and Prometheus logs nothing: the
+# container then looks as it does when another process holds port 9090. So
+# the messages for a prometheus container that doesn't run, or that Docker
+# started again, name the limit as the other possible cause
+# (wait_for_prometheus, containers_stay_up, reload_prometheus_load_rules).
+# Prints the limit in MiB and the README section that says what to do, or
+# nothing: for a container without a limit, as one that an earlier release
+# started, for which Docker gives 0, and when Docker gives no answer.
+# ---------------------------------------------------------------------------
+prometheus_memory_hint() {
+    local bytes
+    bytes="$(docker inspect -f '{{.HostConfig.Memory}}' prometheus </dev/null 2>/dev/null)" || bytes=""
+    if [[ "${bytes}" =~ ^[1-9][0-9]{0,17}$ ]]; then
+        echo "the kernel may have stopped Prometheus at the memory limit of its container, $((bytes / 1048576)) MiB: see 'Prometheus memory use' in README.md"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# The same, for the end of a message that names the limit only when Docker
+# has started the prometheus container again:
+#   prometheus_restarted_hint <restart count>
+# Prints "; " and what prometheus_memory_hint prints when the container's
+# restart count is higher than <restart count>, which the caller read
+# before, and nothing otherwise. A Prometheus that the kernel stops at the
+# limit while reload_prometheus_load_rules works with it gives no answer,
+# has no process, or doesn't load its configuration in time. Each of these
+# has other causes while the same Prometheus runs on.
+# ---------------------------------------------------------------------------
+prometheus_restarted_hint() {
+    local now hint
+    now="$(docker inspect -f '{{.RestartCount}}' prometheus </dev/null 2>/dev/null)" || now=""
+    if [[ "$1" =~ ^[0-9]{1,9}$ && "${now}" =~ ^[0-9]{1,9}$ ]] && (( 10#${now} > 10#$1 )); then
+        hint="$(prometheus_memory_hint)"
+        printf '%s' "${hint:+; ${hint}}"
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # docker compose up also succeeds when Prometheus can't bind 127.0.0.1:9090
 # and restarts in a loop, so check that it becomes ready. Fail when the
 # container isn't running or restarted during the wait: it is crash-looping,
-# for example because another process holds port 9090. Only warn when it
+# for example because another process holds port 9090, or because the
+# kernel stops Prometheus at the memory limit of its container, which the
+# message then names (prometheus_memory_hint). Only warn when it
 # runs but isn't ready yet, because on a re-run Prometheus can spend minutes
 # replaying a large write-ahead log, and that must not fail an upgrade.
 # ---------------------------------------------------------------------------
 wait_for_prometheus() {
-    local _ restarts_before restarts_after status
+    local _ restarts_before restarts_after status hint
     restarts_before="$(docker inspect -f '{{.RestartCount}}' prometheus 2>/dev/null)" || restarts_before=0
     for _ in $(seq 1 30); do
         # Match the body: another service on port 9090 may answer too.
@@ -454,7 +681,8 @@ wait_for_prometheus() {
     warn "listeners on port 9090:"
     ss -Hltnp '( sport = :9090 )' >&2 || true
     docker logs --tail 20 prometheus >&2 || true
-    die "Prometheus is not serving on 127.0.0.1:9090 (container ${status}, $((restarts_after - restarts_before)) restarts in 60 s); another process may hold port 9090"
+    hint="$(prometheus_memory_hint)"
+    die "Prometheus is not serving on 127.0.0.1:9090 (container ${status}, $((restarts_after - restarts_before)) restarts in 60 s); another process may hold port 9090${hint:+, or ${hint}}"
 }
 
 # ---------------------------------------------------------------------------
@@ -583,11 +811,9 @@ require_python3() {
     local check='import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)'
     /usr/bin/python3 -c "${check}" 2>/dev/null && return 0
     log "Installing python3 for the cost collector"
-    # DPkg::Lock::Timeout: see ensure_jq_and_bc.
     case "${OS_ID}:${OS_VERSION_ID}" in
         amzn:2)   yum -y install python3 ;;
-        ubuntu:*) { apt-get -o DPkg::Lock::Timeout=600 update || true; } \
-                      && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y python3 ;;
+        ubuntu:*) { apt_get update || true; } && apt_get install -y python3 ;;
         *)        dnf -y install python3 ;;
     esac || true
     /usr/bin/python3 -c "${check}" 2>/dev/null \
@@ -740,7 +966,6 @@ configure_logs_dashboard() {
 # Prometheus reads "MB" and the other units as powers of 1024. Delete the
 # file and re-run install.sh to go back to the default.
 # ---------------------------------------------------------------------------
-MONITORING_ETC_DIR=/etc/aws-parallelcluster-monitoring
 prometheus_retention_size() {
     local re='^[1-9][0-9]*(B|KB|MB|GB|TB|PB|EB)$'
     local env_file="${MONITORING_ETC_DIR}/prometheus.env" saved="" root="" bytes=""
@@ -772,6 +997,249 @@ prometheus_retention_size() {
 }
 
 # ---------------------------------------------------------------------------
+# Print the memory limit of the prometheus container (mem_limit in
+# compose/head.yml), as Compose takes it: <n>m, a number of MiB. Earlier
+# releases didn't bound Prometheus's memory: on a cluster with more series
+# than the node's memory holds, it took all of it, and the kernel then chose
+# what to stop, slurmctld and the users' sessions included. With a limit,
+# Prometheus sets its own Go memory limit to 90% of it and first collects
+# garbage harder. At the limit the kernel stops Prometheus inside its
+# container, Docker starts it again, and the rest of the node keeps its
+# memory. The first source that gives a value wins:
+#   1. PROMETHEUS_MEMORY_LIMIT (post-install.sh --prometheus-memory-limit):
+#      a whole number of MB or GB, read as powers of 1024, as the size cap
+#      is. It is validated and saved to
+#      ${MONITORING_ETC_DIR}/prometheus-memory.env, so later re-runs and
+#      upgrades keep it.
+#   2. The value an earlier run saved there.
+#   3. The default: half of the node's memory (MemTotal of /proc/meminfo),
+#      in whole MiB. The other half stays for the OS, slurmctld or the
+#      login users, Grafana and cloudwatch-exporter.
+# An upgrade never puts a running Prometheus under a limit that it already
+# exceeds. When the default applies, the prometheus container runs without
+# a limit (Docker's inspect gives 0, as for one that an earlier release
+# started) and Prometheus reports more resident memory than 80% of the
+# default, the limit is the node's whole memory. For Prometheus that
+# changes nothing. The value is saved, so that later runs keep it, and a
+# warning gives both numbers and the option. A container that has a limit,
+# and a Prometheus that doesn't answer, get the default.
+# Delete the file and re-run install.sh to go back to the default. Only the
+# limit goes to stdout: installer/install.sh takes it from there.
+# ---------------------------------------------------------------------------
+prometheus_memory_limit() {
+    # At most 9 digits: the number of GB is multiplied by 1024.
+    local re='^[1-9][0-9]{0,8}(MB|GB)$'
+    local env_file="${MONITORING_ETC_DIR}/prometheus-memory.env" given="" saved="" kb="" half whole current rss
+    if [[ -n "${PROMETHEUS_MEMORY_LIMIT:-}" ]]; then
+        [[ "${PROMETHEUS_MEMORY_LIMIT}" =~ ${re} ]] \
+            || die "Invalid Prometheus memory limit '${PROMETHEUS_MEMORY_LIMIT}': use a whole number followed by MB or GB, for example 6GB"
+        given="${PROMETHEUS_MEMORY_LIMIT}"
+        save_prometheus_memory_limit "${env_file}" "${given}"
+    elif [[ -r "${env_file}" ]]; then
+        saved="$(sed -n 's/^PROMETHEUS_MEMORY_LIMIT=//p' "${env_file}" | tail -n 1)" || saved=""
+        if [[ "${saved}" =~ ${re} ]]; then
+            given="${saved}"
+        else
+            warn "Ignoring ${env_file}: no valid PROMETHEUS_MEMORY_LIMIT line"
+        fi
+    fi
+    if [[ -n "${given}" ]]; then
+        case "${given}" in
+            *GB) echo "$((${given%GB} * 1024))m" ;;
+            *)   echo "${given%MB}m" ;;
+        esac
+        return 0
+    fi
+    kb="$(awk '$1 == "MemTotal:" { print $2; exit }' /proc/meminfo 2>/dev/null)" || kb=""
+    [[ "${kb}" =~ ^[1-9][0-9]*$ ]] || die "Could not read this node's memory (MemTotal) from /proc/meminfo"
+    half=$((kb / 2 / 1024)) whole=$((kb / 1024))
+    current="$(docker inspect -f '{{.HostConfig.Memory}}' prometheus 2>/dev/null)" || current=""
+    if [[ "${current}" == 0 ]]; then
+        # Prometheus's own metrics. It prints a large number as 3.5e+09.
+        # The answer goes straight into a here-string: a variable would
+        # copy its thousands of lines into the install trace.
+        rss="$(awk '$1 == "process_resident_memory_bytes" { printf "%.0f\n", $2; exit }' \
+            <<<"$(curl -fsS --max-time 5 http://127.0.0.1:9090/metrics 2>/dev/null)")" || rss=""
+        if [[ "${rss}" =~ ^[0-9]{1,15}$ ]] && (( rss * 10 > half * 1048576 * 8 )); then
+            save_prometheus_memory_limit "${env_file}" "${whole}MB"
+            warn "Prometheus has run without a memory limit and uses $((rss / 1048576)) MiB, more than 80% of the default limit of ${half} MiB (half of this node's memory). So that this run doesn't put it under a limit that stops it, its limit is this node's whole memory, ${whole} MiB, saved in ${env_file}: for Prometheus, nothing changes. To set another limit, run post-install.sh with --prometheus-memory-limit=SIZE or install.sh with PROMETHEUS_MEMORY_LIMIT=SIZE: see 'Prometheus memory use' in README.md"
+            echo "${whole}m"
+            return 0
+        fi
+    fi
+    echo "${half}m"
+}
+
+# save_prometheus_memory_limit <file> <limit>: keep a limit for later runs,
+# as PROMETHEUS_MEMORY_LIMIT=<limit>, through a temporary file. Dies when
+# the file can't be written.
+save_prometheus_memory_limit() {
+    if ! { install -d -m 0755 "${1%/*}" \
+            && printf 'PROMETHEUS_MEMORY_LIMIT=%s\n' "$2" > "$1.new" \
+            && chmod 0644 "$1.new" \
+            && mv -f "$1.new" "$1"; }; then
+        die "Could not save the Prometheus memory limit to $1"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# The proxy of a cluster whose only way out is one:
+#   monitoring_proxy
+# installer/install.sh calls it first, before its first request. The proxy
+# is the first that one of these gives:
+#   1. HTTPS_PROXY, or https_proxy, in the environment. ParallelCluster sets
+#      them for a custom action from the cluster's Proxy setting, and
+#      post-install.sh --proxy=URL sets them.
+#   2. ${MONITORING_ETC_DIR}/proxy.env, where an earlier run saved it. sudo
+#      and Systems Manager start a run without the environment of the first
+#      boot, so a re-run or an upgrade would have no way out.
+# With a proxy, it:
+#   - completes NO_PROXY with localhost, 127.0.0.1 and 169.254.169.254, so
+#     that the installer's requests to the stack and to the instance
+#     metadata service stay direct. Spaces separate entries as commas do,
+#     each entry stays once, and an entry that is no host, address or block
+#     of addresses is left out, with a warning;
+#   - exports HTTPS_PROXY, https_proxy, HTTP_PROXY, http_proxy, NO_PROXY and
+#     no_proxy, for the downloads, the package managers and the AWS CLI of
+#     this run. HTTP_PROXY is the environment's own, or the HTTPS proxy
+#     when it has none;
+#   - saves the six in proxy.env, mode 0644, through a temporary file and
+#     only when the file would change. compose/head.yml gives the file to
+#     prometheus, grafana and cloudwatch-exporter, and the units of the cost
+#     collector and of Grafana's two refresh scripts read it. After a run
+#     with a proxy the file holds these six lines and nothing else;
+#   - sets MONITORING_PROXY, MONITORING_HTTP_PROXY and MONITORING_NO_PROXY
+#     to the proxy, the proxy for http:// addresses and the list of hosts,
+#     for docker_proxy_fallback, and logs one line with the proxy and where
+#     it comes from. MONITORING_PROXY_SOURCE is post-install.sh's word for
+#     that: option for --proxy, saved for the file that it read.
+# Only http://<host>[:<port>] and https://<host>[:<port>] are accepted
+# (MONITORING_PROXY_RE; post-install.sh has the same two patterns, and a
+# unit test compares them). An address with a user name or a password is
+# neither saved nor passed on: the file, the Docker daemon's unit and the
+# containers' environment are readable by local accounts. It gets one
+# warning, MONITORING_PROXY stays empty, and the environment stays as it
+# is, so the install goes on as before. The file is read line by line,
+# never sourced. Without a proxy, nothing changes.
+# post-install.sh runs the installer under bash -x: the function runs with
+# the trace off (xtrace_suspend), so that an address with a password is in
+# no log.
+# ---------------------------------------------------------------------------
+readonly MONITORING_PROXY_RE='^https?://([A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]{2,45}\])(:[0-9]{1,5})?/?$'
+# NO_PROXY, or one of its entries: host names, domains, addresses and blocks
+# of addresses, with or without a port.
+readonly MONITORING_NO_PROXY_RE='^[][A-Za-z0-9.:*/_,-]+$'
+MONITORING_PROXY=""
+MONITORING_HTTP_PROXY=""
+MONITORING_NO_PROXY=""
+monitoring_proxy() {
+    { xtrace_suspend; } 2>/dev/null
+    _monitoring_proxy
+    { xtrace_restore; } 2>/dev/null
+}
+_monitoring_proxy() {
+    local file="${MONITORING_ETC_DIR}/proxy.env"
+    local name="" proxy="" http_name="" http="" no="" source="" line content also=""
+    local list="" rest entry left_out=0 keep_http=0 other_lines=0 blank_re='^[[:space:]]*(#.*)?$'
+    local saved_HTTPS_PROXY="" saved_https_proxy="" saved_HTTP_PROXY="" saved_http_proxy=""
+    local saved_NO_PROXY="" saved_no_proxy=""
+    MONITORING_PROXY="" MONITORING_HTTP_PROXY="" MONITORING_NO_PROXY=""
+    if [[ -n "${HTTPS_PROXY:-}" ]]; then
+        name=HTTPS_PROXY proxy="${HTTPS_PROXY}"
+    elif [[ -n "${https_proxy:-}" ]]; then
+        name=https_proxy proxy="${https_proxy}"
+    fi
+    if [[ -n "${name}" ]]; then
+        if [[ ! "${proxy}" =~ ${MONITORING_PROXY_RE} ]]; then
+            if [[ "${proxy}" == *@* ]]; then
+                warn "${name} holds a proxy address with a user name or a password. Such an address is not saved in ${file} and not given to the Docker daemon or to the monitoring stack, where local accounts could read it. The environment stays as it is, so this install uses it for its own downloads"
+            else
+                warn "${name} is not a proxy address of the form http://<host>[:<port>] or https://<host>[:<port>]. It is not saved in ${file} and not given to the Docker daemon or to the monitoring stack. The environment stays as it is, so this install uses it for its own downloads"
+            fi
+            return 0
+        fi
+        case "${MONITORING_PROXY_SOURCE:-}" in
+            option) source="from --proxy" ;;
+            saved)  source="saved by an earlier run in ${file}" ;;
+            *)      source="from ${name} in the environment" ;;
+        esac
+        if [[ -n "${HTTP_PROXY:-}" ]]; then
+            http_name=HTTP_PROXY http="${HTTP_PROXY}"
+        elif [[ -n "${http_proxy:-}" ]]; then
+            http_name=http_proxy http="${http_proxy}"
+        fi
+        no="${NO_PROXY:-${no_proxy:-}}"
+    else
+        [[ -r "${file}" ]] || return 0
+        while IFS= read -r line || [[ -n "${line}" ]]; do
+            case "${line}" in
+                HTTPS_PROXY=*|https_proxy=*|HTTP_PROXY=*|http_proxy=*|NO_PROXY=*|no_proxy=*)
+                    printf -v "saved_${line%%=*}" '%s' "${line#*=}" ;;
+            esac
+            [[ "${line}" =~ ${blank_re} ]] || other_lines=1
+        done < "${file}"
+        proxy="${saved_HTTPS_PROXY:-${saved_https_proxy}}"
+        if [[ ! "${proxy}" =~ ${MONITORING_PROXY_RE} ]]; then
+            # An empty file is what a head or login node without a proxy
+            # has. Only a file with other lines gets a warning.
+            if [[ "${other_lines}" == 1 ]]; then
+                warn "Ignoring ${file}: no valid HTTPS_PROXY line"
+            fi
+            return 0
+        fi
+        source="saved by an earlier run in ${file}"
+        http="${saved_HTTP_PROXY:-${saved_http_proxy}}"
+        [[ "${http}" =~ ${MONITORING_PROXY_RE} ]] || http=""
+        no="${saved_NO_PROXY:-${saved_no_proxy}}"
+    fi
+    proxy="${proxy%/}"
+    if [[ -n "${http}" && ! "${http}" =~ ${MONITORING_PROXY_RE} ]]; then
+        warn "${http_name} is not an address that can be saved: it holds a user name or a password, or has another form than http://<host>[:<port>]. The monitoring stack gets ${proxy} for http:// addresses too. The environment's ${http_name} stays as it is"
+        keep_http=1 http=""
+    fi
+    http="${http%/}"
+    http="${http:-${proxy}}"
+    # NO_PROXY: the entries that are there, each once, then the three hosts.
+    rest="${no//[[:space:]]/,}"
+    while [[ -n "${rest}" ]]; do
+        entry="${rest%%,*}"
+        if [[ "${rest}" == *,* ]]; then rest="${rest#*,}"; else rest=""; fi
+        [[ -n "${entry}" ]] || continue
+        if [[ ! "${entry}" =~ ${MONITORING_NO_PROXY_RE} ]]; then
+            left_out=$((left_out + 1))
+            continue
+        fi
+        [[ ",${list}," == *",${entry},"* ]] || list="${list:+${list},}${entry}"
+    done
+    for entry in localhost 127.0.0.1 169.254.169.254; do
+        [[ ",${list}," == *",${entry},"* ]] || list="${list:+${list},}${entry}"
+    done
+    if [[ "${left_out}" != 0 ]]; then
+        warn "NO_PROXY: left out ${left_out} of its entries, which hold characters other than letters, digits and . : * / _ - [ ]"
+    fi
+    export HTTPS_PROXY="${proxy}" https_proxy="${proxy}" NO_PROXY="${list}" no_proxy="${list}"
+    if [[ "${keep_http}" == 0 ]]; then
+        export HTTP_PROXY="${http}" http_proxy="${http}"
+    fi
+    MONITORING_PROXY="${proxy}" MONITORING_HTTP_PROXY="${http}" MONITORING_NO_PROXY="${list}"
+    content="$(printf 'HTTPS_PROXY=%s\nhttps_proxy=%s\nHTTP_PROXY=%s\nhttp_proxy=%s\nNO_PROXY=%s\nno_proxy=%s' \
+        "${proxy}" "${proxy}" "${http}" "${http}" "${list}" "${list}")"
+    if [[ "$(cat "${file}" 2>/dev/null)" == "${content}" && "$(stat -c %a "${file}" 2>/dev/null)" == 644 ]]; then
+        [[ "${source}" == saved* ]] || source="${source}, saved in ${file}"
+    elif install -d -m 0755 "${MONITORING_ETC_DIR}" \
+            && printf '%s\n' "${content}" > "${file}.new" \
+            && chmod 0644 "${file}.new" \
+            && mv -f "${file}.new" "${file}"; then
+        [[ "${source}" == saved* ]] || source="${source}, saved in ${file}"
+    else
+        warn "Could not save the proxy to ${file}: later runs of the installer and the monitoring stack don't have it"
+    fi
+    if [[ "${http}" != "${proxy}" ]]; then also=", and ${http} for http:// addresses"; fi
+    log "Proxy: ${proxy}${also} (${source}). No proxy for: ${list}"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
 # Print a field of Prometheus's /api/v1/status/runtimeinfo, or nothing when
 # Prometheus doesn't answer:
 #   prometheus_runtimeinfo lastConfigTime|reloadConfigSuccess
@@ -796,12 +1264,17 @@ prometheus_runtimeinfo() {
 # collector installed. Fail when Prometheus doesn't stay up, or rejects the
 # new configuration, which it then ignores and keeps running the previous
 # one. A slow write-ahead-log replay only warns: Prometheus loads its
-# configuration from disk once the replay is over. Responses go straight
-# into here-strings: a variable would copy them into the install trace, and
+# configuration from disk once the replay is over. A Prometheus that doesn't
+# stay up may be one that the kernel stops at the memory limit of its
+# container, during that replay for example. It logs nothing then, so the
+# message names the limit (prometheus_memory_hint), and so do the later
+# messages when Docker has started the container again since this function
+# began (prometheus_restarted_hint). Responses go straight into
+# here-strings: a variable would copy them into the install trace, and
 # `curl | grep -q` can fail under pipefail.
 # ---------------------------------------------------------------------------
 reload_prometheus_load_rules() {
-    local restarts state before succeeded pid now ok deadline
+    local restarts state before succeeded pid now ok deadline hint
     restarts="$(docker inspect -f '{{.RestartCount}}' prometheus 2>/dev/null)" || restarts=0
     deadline=$((SECONDS + 300))
     # Match the body: another service on port 9090 may answer too.
@@ -814,7 +1287,8 @@ reload_prometheus_load_rules() {
             warn "listeners on port 9090:"
             ss -Hltnp '( sport = :9090 )' >&2 || true
             docker logs --tail 20 prometheus >&2 || true
-            die "Prometheus is not up (${state}; RestartCount was ${restarts}); see 'docker logs prometheus'"
+            hint="$(prometheus_memory_hint)"
+            die "Prometheus is not up (${state}; RestartCount was ${restarts}); see 'docker logs prometheus'${hint:+; ${hint}}"
         fi
         if (( SECONDS >= deadline )); then
             warn "Prometheus is running but not ready after 300 s, probably still replaying its write-ahead log. It loads the configuration and the cost rules on disk once the replay is over; see 'docker logs prometheus'"
@@ -825,7 +1299,7 @@ reload_prometheus_load_rules() {
     before="$(prometheus_runtimeinfo lastConfigTime)"
     succeeded="$(prometheus_runtimeinfo reloadConfigSuccess)"
     [[ -n "${before}" && -n "${succeeded}" ]] \
-        || die "Prometheus is ready but its /api/v1/status/runtimeinfo has no lastConfigTime or reloadConfigSuccess; see 'docker logs prometheus'"
+        || die "Prometheus is ready but its /api/v1/status/runtimeinfo has no lastConfigTime or reloadConfigSuccess; see 'docker logs prometheus'$(prometheus_restarted_hint "${restarts}")"
     # lastConfigTime has a resolution of one second: a reload in the second
     # of the last load would not change it.
     sleep 1
@@ -836,8 +1310,8 @@ reload_prometheus_load_rules() {
     # entrypoint, /bin/prometheus, and .State.Pid is its PID on the host.
     pid="$(docker inspect -f '{{.State.Pid}}' prometheus 2>/dev/null)" || pid=""
     [[ "${pid}" =~ ^[1-9][0-9]*$ && "$(cat "/proc/${pid}/comm" 2>/dev/null)" == prometheus ]] \
-        || die "Could not find the process of the prometheus container (pid '${pid}'); see 'docker ps -a'"
-    kill -s HUP "${pid}" || die "Could not send SIGHUP to Prometheus (pid ${pid})"
+        || die "Could not find the process of the prometheus container (pid '${pid}'); see 'docker ps -a'$(prometheus_restarted_hint "${restarts}")"
+    kill -s HUP "${pid}" || die "Could not send SIGHUP to Prometheus (pid ${pid})$(prometheus_restarted_hint "${restarts}")"
     deadline=$((SECONDS + 60))
     while :; do
         sleep 1
@@ -853,7 +1327,7 @@ reload_prometheus_load_rules() {
         fi
         if (( SECONDS >= deadline )); then
             docker logs --tail 20 prometheus >&2 || true
-            die "Prometheus did not reload its configuration within 60 s of SIGHUP (reloadConfigSuccess: ${ok:-no answer}); see 'docker logs prometheus'"
+            die "Prometheus did not reload its configuration within 60 s of SIGHUP (reloadConfigSuccess: ${ok:-no answer}); see 'docker logs prometheus'$(prometheus_restarted_hint "${restarts}")"
         fi
     done
     deadline=$((SECONDS + 30))
@@ -936,10 +1410,10 @@ install_slurm_snapshot() {
 # Remove v3.3's job-to-node collector, which the Slurm snapshot replaces:
 # stop its timer and service, and delete the two units, its script in
 # /usr/local/bin, and the copies of all three that an in-place upgrade leaves
-# in the install tree. install.sh copies custom-metrics/ to /usr/local/bin on
-# every run, so a copy left in the tree would come back at the next run.
-# slurm_jobs.prom stays, and the snapshot overwrites it. Does nothing when
-# none of them is there.
+# in the install tree. Earlier releases copied custom-metrics/ to
+# /usr/local/bin on every run, so a copy left in the tree came back at the
+# next run. slurm_jobs.prom stays, and the snapshot overwrites it. Does
+# nothing when none of them is there.
 # ---------------------------------------------------------------------------
 remove_legacy_job_node_collector() {
     local name=slurm-job-nodes path removed=()
@@ -1014,25 +1488,481 @@ installing_component() {
 }
 
 # ---------------------------------------------------------------------------
+# Print the version of the tree that this node installed: installed_ref.
+# The first of:
+#   1. ${MONITORING_HOME}/.installed-ref, which post-install.sh writes after
+#      it extracted the tree: the release tag, or the branch of an install
+#      from a branch.
+#   2. MONITORING_REF of ${MONITORING_HOME}/.ami-bake, the marker of a tree
+#      that parallelcluster-setup/build-ami.sh baked into a custom AMI, on a
+#      node that boots with --offline. post-install.sh keeps only one of the
+#      two: a download removes the marker, and --offline the recorded ref.
+#   3. unknown, for a tree that was put there in another way.
+# The version becomes a label value in a file that node_exporter reads, so
+# only letters, digits and . _ / @ + - count, 128 at most: anything else is
+# unknown, with a warning.
+# ---------------------------------------------------------------------------
+installed_ref() {
+    local recorded="${MONITORING_HOME}/.installed-ref" marker="${MONITORING_HOME}/.ami-bake" source ref=""
+    local re='^[A-Za-z0-9._/@+-]{1,128}$'
+    if [[ -r "${recorded}" ]]; then
+        source="${recorded}"
+        IFS= read -r ref < "${recorded}" || true
+    elif [[ -r "${marker}" ]]; then
+        source="${marker}"
+        ref="$(sed -n 's/^MONITORING_REF=//p' "${marker}" | head -n 1)" || ref=""
+    else
+        echo unknown
+        return 0
+    fi
+    if [[ ! "${ref}" =~ ${re} ]]; then
+        warn "${source} names no version (letters, digits and . _ / @ + -, 128 characters at most): this node reports the version unknown"
+        ref=unknown
+    fi
+    echo "${ref}"
+}
+
+# ---------------------------------------------------------------------------
+# Export the version that this node installed, for Prometheus:
+#   write_version_metric
+# installer/install.sh calls it at the end of every install that succeeds,
+# on every node. It writes
+#   aws_parallelcluster_monitoring_info{version="<installed_ref>"} 1
+# to VERSION_TEXTFILE, in the directory that node_exporter's textfile
+# collector reads, next to the collectors' files: through a temporary file,
+# which node_exporter doesn't read, and with mode 0644, because
+# node_exporter runs as nobody. The Monitoring Health dashboard shows the
+# versions, and the MonitoringVersionSkew alert
+# (prometheus/rules/monitoring-health.yml) lists the compute nodes that are
+# not on the version of the head or login node, or that report none, as a
+# node of a release before this metric does.
+# The stack works without the file, so a failure is a warning.
+# ---------------------------------------------------------------------------
+readonly VERSION_TEXTFILE=/var/lib/prometheus/node-exporter/monitoring_version.prom
+write_version_metric() {
+    local ref tmp=""
+    ref="$(installed_ref)"
+    if mkdir -p "${VERSION_TEXTFILE%/*}" \
+        && tmp="$(mktemp "${VERSION_TEXTFILE}.XXXXXX")" \
+        && printf '%s\n' \
+            "# HELP aws_parallelcluster_monitoring_info The version of aws-parallelcluster-monitoring that this node installed: a release tag, or the branch of an install from a branch." \
+            "# TYPE aws_parallelcluster_monitoring_info gauge" \
+            "aws_parallelcluster_monitoring_info{version=\"${ref}\"} 1" > "${tmp}" \
+        && chmod 0644 "${tmp}" \
+        && mv -f "${tmp}" "${VERSION_TEXTFILE}"; then
+        log "Monitoring version of this node: ${ref} (${VERSION_TEXTFILE}, for Prometheus)"
+        return 0
+    fi
+    if [[ -n "${tmp}" ]]; then rm -f "${tmp}"; fi
+    warn "Could not write ${VERSION_TEXTFILE}: Prometheus doesn't get the monitoring version of this node, and the MonitoringVersionSkew alert lists a compute node without one"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Print the registry that Docker pulls an image from:
+#   image_registry <image>
+# The part before the first "/" when it is a host name (it has a "." or a
+# ":", or is localhost), as in quay.io/prometheus/node-exporter:v1.13.1.
+# Any other image, such as prom/prometheus:v3.16.0 or nginx:1.30.9-alpine,
+# comes from Docker Hub.
+# ---------------------------------------------------------------------------
+image_registry() {
+    local first="${1%%/*}"
+    if [[ "$1" == */* && ( "${first}" == *.* || "${first}" == *:* || "${first}" == localhost ) ]]; then
+        echo "${first}"
+    else
+        echo "Docker Hub (registry-1.docker.io)"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Give the Docker daemon the proxy, when it can't pull an image without it:
+#   docker_proxy_fallback
+# pull_missing_images calls it after a pull that failed. On a cluster whose
+# only way out is a proxy, the installer's downloads go through the proxy
+# of its environment, but the Docker daemon has its own, and none unless
+# its image or the operator gave it one: the first pull fails.
+# When the installer knows a proxy (monitoring_proxy) and `docker info`
+# names none for HTTPS, this writes the drop-in
+#   /etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf
+# with HTTP_PROXY, HTTPS_PROXY and NO_PROXY for the daemon, restarts Docker,
+# waits until `docker info` answers, for 60 s at most, logs one line and
+# returns 0: the pull is worth another try. Docker starts its containers
+# again when it restarts.
+# After a pull that failed, and not before the first one: a node that has a
+# proxy in its environment and also a direct route pulls its images
+# directly, and the proxy may not allow the registries.
+# Returns 1, and changes nothing, in every other case: no proxy is known,
+# the daemon has one, `docker info` doesn't answer, or the drop-in can't be
+# written. It also returns 1, after a warning, when systemd can't restart
+# Docker: the daemon then has no proxy, and no line says that it has. The
+# drop-in stays, for Docker's next start. After a 1 the pulls go on as
+# without a proxy. It asks Docker once per run: a later call returns 1 at
+# once.
+# Local accounts can read the drop-in. monitoring_proxy takes no address
+# with a user name or a password, so it holds none.
+# ---------------------------------------------------------------------------
+DOCKER_PROXY_FALLBACK_TRIED=0
+docker_proxy_fallback() {
+    local dir=/etc/systemd/system/docker.service.d
+    local dropin="${dir}/aws-parallelcluster-monitoring-proxy.conf" current answers=0 _
+    if [[ -z "${MONITORING_PROXY}" || "${DOCKER_PROXY_FALLBACK_TRIED}" == 1 ]]; then
+        return 1
+    fi
+    DOCKER_PROXY_FALLBACK_TRIED=1
+    current="$(docker info --format '{{.HTTPSProxy}}' </dev/null 2>/dev/null)" || return 1
+    [[ -z "${current}" ]] || return 1
+    if ! { install -d -m 0755 "${dir}" \
+            && printf '%s\n' \
+                "# Written by the aws-parallelcluster-monitoring installer: the proxy of the" \
+                "# Docker daemon, after an image pull that failed without one." \
+                "[Service]" \
+                "Environment=\"HTTP_PROXY=${MONITORING_HTTP_PROXY}\"" \
+                "Environment=\"HTTPS_PROXY=${MONITORING_PROXY}\"" \
+                "Environment=\"NO_PROXY=${MONITORING_NO_PROXY}\"" > "${dropin}.new" \
+            && chmod 0644 "${dropin}.new" \
+            && mv -f "${dropin}.new" "${dropin}"; }; then
+        warn "Could not write ${dropin}: the Docker daemon has no proxy"
+        return 1
+    fi
+    if ! { systemctl daemon-reload && systemctl restart docker; }; then
+        warn "Could not restart Docker with the proxy of ${dropin}"
+        return 1
+    fi
+    for _ in $(seq 1 60); do
+        if docker info </dev/null >/dev/null 2>&1; then
+            answers=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "${answers}" == 0 ]]; then
+        warn "Docker does not answer 60 s after its restart with the proxy of ${dropin}"
+    fi
+    log "The Docker daemon had no proxy: it now has ${MONITORING_PROXY} (${dropin}), and was restarted"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Pull the images of a Compose file that the node doesn't have, before
+# Compose starts the containers:
+#   pull_missing_images <compose arguments...>
+# with the arguments that name the file and the project, as in
+#   pull_missing_images -f compose/head.yml -p monitoring-head
+# Compose pulls a missing image when it starts a container, once: a registry
+# that doesn't answer, or that refuses an anonymous pull for a while, fails
+# the install. Here each missing image is pulled up to 3 times, 15 and 45 s
+# apart, with a line before each wait, and Compose then starts the containers
+# without a pull. An image that the node has, from a custom AMI or an earlier
+# install, is not pulled.
+# After a pull that failed, on a cluster whose only way out is a proxy, the
+# Docker daemon gets the proxy that the installer knows
+# (docker_proxy_fallback, once per run), and the three attempts start again
+# at once.
+# Returns 1 at the first image that can't be pulled, after one WARN line
+# with the image, its registry, the attempts and Docker's last error, and
+# with the image in PULL_FAILED_IMAGE. Returns 0 in every other case, also
+# when this Compose can't list the images of the file, as a plugin older
+# than `config --images` on a custom AMI: Compose then pulls as before.
+# ---------------------------------------------------------------------------
+pull_missing_images() {
+    local images image attempt error waits=(15 45)
+    if ! images="$(docker compose "$@" config --images 2>/dev/null)"; then
+        log "This Docker Compose can't list the images of the Compose file: it pulls the missing ones itself when it starts the containers"
+        return 0
+    fi
+    # The loop reads the list: Docker gets no stdin, so it can't take lines
+    # of it.
+    while read -r image; do
+        if [[ -z "${image}" ]] || docker image inspect "${image}" </dev/null >/dev/null 2>&1; then
+            continue
+        fi
+        log "Pulling ${image}"
+        attempt=1
+        while :; do
+            # Docker's message on one line: stdout is the image's name.
+            if error="$(docker pull -q "${image}" 2>&1 >/dev/null </dev/null)"; then
+                continue 2
+            fi
+            read -r error <<<"${error//$'\n'/ }" || true
+            if docker_proxy_fallback; then
+                log "Could not pull ${image} (${error}): trying again, through the proxy"
+                attempt=1
+                continue
+            fi
+            if [[ "${attempt}" == 3 ]]; then
+                break
+            fi
+            log "Could not pull ${image} (${error}): attempt $((attempt + 1)) of 3 in ${waits[attempt - 1]} s"
+            sleep "${waits[attempt - 1]}"
+            attempt=$((attempt + 1))
+        done
+        # shellcheck disable=SC2034  # used by installer/install.sh
+        PULL_FAILED_IMAGE="${image}"
+        warn "Could not pull ${image} from $(image_registry "${image}") after 3 attempts: ${error}. This node needs HTTPS access to that registry: see 'Network requirements' in README.md"
+        return 1
+    done <<<"${images}"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Print the ports that a container of the stack listens on, for the
+# listeners that containers_stay_up shows: container_ports <container>.
+# One port, or two with a space between them. Nothing for Grafana, which
+# listens on a Unix socket, and for a container that isn't the stack's.
+# ---------------------------------------------------------------------------
+container_ports() {
+    case "$1" in
+        node-exporter)       echo 9100 ;;
+        pushgateway)         echo 9091 ;;
+        cloudwatch-exporter) echo 9106 ;;
+        nvidia-dcgm)         echo 9400 ;;
+        prometheus)          echo 9090 ;;
+        nginx)               echo "80 443" ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
+# Check that the containers of a Compose project stay up:
+#   containers_stay_up <compose project> <seconds>
+# docker compose up succeeds once it has started the containers. When a
+# container's process then ends, for example because another process holds
+# its port, Docker starts it again, in a loop, and in earlier releases the
+# install ended with Done. This reads the status and the restart count of each
+# container of the project, waits <seconds>, and reads them again.
+# A container that isn't running at the second read, or that Docker started
+# again in between, is reported on stderr: a line with its name, its status
+# and the restarts, the listeners on its port (ss), and its last 20 log
+# lines. The ports are those of container_ports.
+# Returns 1 when it reported a container, with one entry per container in
+# CONTAINERS_NOT_UP for the caller's own message, as in
+#   node-exporter (status restarting, 2 restarts in 10 s; port 9100 is held by node_exporter[1234])
+# The entry of the prometheus container ends with its memory limit, when it
+# has one, as the other possible cause (prometheus_memory_hint).
+# Returns 0 otherwise, with CONTAINERS_NOT_UP empty, and at once when Docker
+# lists no container for the project.
+# ---------------------------------------------------------------------------
+containers_stay_up() {
+    local project="$1" seconds="$2" names name before="" state now restarts not_up=""
+    local status ports filter listeners holders what verb entry hint
+    local state_re='^([a-z]+)/([0-9]+)$'
+    CONTAINERS_NOT_UP=""
+    names="$(docker ps -a --filter "label=com.docker.compose.project=${project}" --format '{{.Names}}' 2>/dev/null)" \
+        || names=""
+    # The loops read their lists: Docker gets no stdin, so it can't take
+    # lines of them.
+    while read -r name; do
+        [[ -n "${name}" ]] || continue
+        state="$(docker inspect -f '{{.State.Status}}/{{.RestartCount}}' "${name}" </dev/null 2>/dev/null)" \
+            || state=""
+        [[ "${state}" =~ ${state_re} ]] || state="missing/0"
+        before="${before}${name} ${state}"$'\n'
+    done <<<"${names}"
+    if [[ -z "${before}" ]]; then
+        return 0
+    fi
+    sleep "${seconds}"
+    while read -r name state; do
+        [[ -n "${name}" ]] || continue
+        now="$(docker inspect -f '{{.State.Status}}/{{.RestartCount}}' "${name}" </dev/null 2>/dev/null)" || now=""
+        [[ "${now}" =~ ${state_re} ]] || now="missing/${state##*/}"
+        restarts=$(( 10#${now##*/} - 10#${state##*/} ))
+        # A container that was made again counts from zero.
+        if [[ "${restarts}" -lt 0 ]]; then restarts=$(( 10#${now##*/} )); fi
+        if [[ "${now%%/*}" != running || "${restarts}" != 0 ]]; then
+            not_up="${not_up}${name} ${now%%/*} ${restarts}"$'\n'
+        fi
+    done <<<"${before}"
+    # The report comes after every read, so that it ends the output, and is
+    # in the lines of the install log that post-install.sh shows on a failure.
+    while read -r name status restarts; do
+        [[ -n "${name}" ]] || continue
+        entry="status ${status}, ${restarts} restarts in ${seconds} s"
+        if [[ "${restarts}" == 1 ]]; then entry="status ${status}, 1 restart in ${seconds} s"; fi
+        log "The container ${name} does not stay up: ${entry}" >&2
+        ports="$(container_ports "${name}")"
+        if [[ -n "${ports}" ]]; then
+            what="port ${ports}" verb=is filter="sport = :${ports}"
+            if [[ "${ports}" == *" "* ]]; then
+                what="ports ${ports// / and }" verb=are filter="sport = :${ports// / or sport = :}"
+            fi
+            listeners="$(ss -Hltnp "( ${filter} )" </dev/null 2>/dev/null)" || listeners=""
+            if [[ -z "${listeners}" ]]; then
+                log "Nothing listens on ${what}, which ${name} needs" >&2
+                entry="${entry}; nothing listens on ${what}"
+            else
+                log "Listeners on ${what}, which ${name} needs:" >&2
+                printf '%s\n' "${listeners}" >&2
+                # The processes that listen, as name[pid], each once.
+                holders="$(grep -o -E '"[^"]+",pid=[0-9]+' <<<"${listeners}" | awk -F '"' '
+                    { sub(/^,pid=/, "", $3); process = $2 "[" $3 "]" }
+                    !seen[process]++ { list = list (list == "" ? "" : ", ") process }
+                    END { print list }')" || holders=""
+                if [[ -n "${holders}" ]]; then
+                    entry="${entry}; ${what} ${verb} held by ${holders}"
+                else
+                    entry="${entry}; ${what} ${verb} in use"
+                fi
+            fi
+        fi
+        # Prometheus has a memory limit, and logs nothing when the kernel
+        # stops it there: the entry names the limit too.
+        if [[ "${name}" == prometheus ]]; then
+            hint="$(prometheus_memory_hint)"
+            entry="${entry}${hint:+; ${hint}}"
+        fi
+        log "The last 20 log lines of ${name}:" >&2
+        docker logs --tail 20 "${name}" </dev/null >&2 || true
+        CONTAINERS_NOT_UP="${CONTAINERS_NOT_UP:+${CONTAINERS_NOT_UP}, }${name} (${entry})"
+    done <<<"${not_up}"
+    [[ -z "${CONTAINERS_NOT_UP}" ]]
+}
+
+# ---------------------------------------------------------------------------
+# The settings of dcgm-exporter on a GPU node:
+#   dcgm_exporter_settings
+# installer/install.sh calls it before it starts the containers of a GPU
+# compute node. Each of the two settings comes from the environment of
+# this run, or else from ${MONITORING_ETC_DIR}/dcgm-exporter.env, where the
+# run that was given it saved it: a node lifecycle action of AWS PCS can't
+# set a variable, sudo and Systems Manager drop them, and a later run
+# without the setting would otherwise undo it.
+#   DCGM_EXPORTER_IMAGE (post-install.sh --dcgm-exporter-image=IMAGE)
+#       The image to run in place of the one that compose/compute.gpu.yml
+#       pins, for example a copy in a private registry. It must be
+#       dcgm-exporter 4.9.0 or later: dcgm/counters.csv uses the DCGM 4.7
+#       field names. Empty or unset: not given.
+#   MONITORING_GPU_PROFILING=off (post-install.sh --no-gpu-profiling)
+#       dcgm-exporter doesn't collect its profiling metrics, the counters
+#       DCGM_FI_PROF_*. While it collects them, it holds each GPU's
+#       performance counters, and NVIDIA's profilers (Nsight Compute, and
+#       the GPU metrics of Nsight Systems) fail on the node. The panels
+#       that show these metrics then stay empty for the node. on collects
+#       them again.
+# It exports DCGM_EXPORTER_IMAGE and DCGM_COUNTERS_FILE for Compose, which
+# reads both in compose/compute.gpu.yml. The counters file is
+# counters.csv, or with profiling off counters-no-profiling.csv, both in
+# the tree's dcgm directory. This function writes the second from the
+# first, without the lines that start with DCGM_FI_PROF_, at every run, so
+# that it follows the file of the release, and only when it would change.
+# A change of either setting changes the container's definition, so Compose
+# makes the container again.
+# A given value that is no image name, or neither on nor off, dies. The
+# file is read line by line for its two names, never sourced, and a saved
+# line that is no setting gets a warning and is not used. Delete the file
+# and run the installer again to go back to the pinned image and to every
+# counter.
+# ---------------------------------------------------------------------------
+dcgm_exporter_settings() {
+    local env_file="${MONITORING_ETC_DIR}/dcgm-exporter.env" dir="${MONITORING_HOME}/dcgm"
+    local image_re='^[A-Za-z0-9][A-Za-z0-9_./:@-]{0,254}$'
+    local image="${DCGM_EXPORTER_IMAGE:-}" profiling="${MONITORING_GPU_PROFILING:-}"
+    local saved_image="" saved_profiling="" line content=""
+    local given="given to this run, saved in ${env_file}" saved="saved by an earlier run in ${env_file}"
+    local image_source="${given}" profiling_source="${given}"
+    [[ -z "${image}" || "${image}" =~ ${image_re} ]] \
+        || die "Invalid dcgm-exporter image '${image}': use an image name of letters, digits and . _ / : @ -, 255 characters at most, for example nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0"
+    case "${profiling}" in
+        ""|on|off) ;;
+        *) die "MONITORING_GPU_PROFILING must be on or off, not '${profiling}'" ;;
+    esac
+    if [[ -r "${env_file}" ]]; then
+        while IFS= read -r line || [[ -n "${line}" ]]; do
+            case "${line}" in
+                DCGM_EXPORTER_IMAGE=*)      saved_image="${line#*=}" ;;
+                MONITORING_GPU_PROFILING=*) saved_profiling="${line#*=}" ;;
+            esac
+        done < "${env_file}"
+        if [[ -n "${saved_image}" && ! "${saved_image}" =~ ${image_re} ]]; then
+            warn "Ignoring the DCGM_EXPORTER_IMAGE line of ${env_file}: it names no image"
+            saved_image=""
+        fi
+        case "${saved_profiling}" in
+            ""|on|off) ;;
+            *)
+                warn "Ignoring the MONITORING_GPU_PROFILING line of ${env_file}: it is neither on nor off"
+                saved_profiling="" ;;
+        esac
+    fi
+    if [[ -n "${image}" || -n "${profiling}" ]]; then
+        # What this run was given, with what an earlier run saved of the
+        # other setting.
+        if [[ -z "${image}" ]]; then image="${saved_image}" image_source="${saved}"; fi
+        if [[ -z "${profiling}" ]]; then profiling="${saved_profiling}" profiling_source="${saved}"; fi
+        if [[ -n "${image}" ]]; then content="DCGM_EXPORTER_IMAGE=${image}"$'\n'; fi
+        if [[ -n "${profiling}" ]]; then content="${content}MONITORING_GPU_PROFILING=${profiling}"$'\n'; fi
+        if ! { install -d -m 0755 "${MONITORING_ETC_DIR}" \
+                && printf '%s' "${content}" > "${env_file}.new" \
+                && chmod 0644 "${env_file}.new" \
+                && mv -f "${env_file}.new" "${env_file}"; }; then
+            die "Could not save the dcgm-exporter settings to ${env_file}"
+        fi
+    else
+        image="${saved_image}" profiling="${saved_profiling}" image_source="${saved}" profiling_source="${saved}"
+    fi
+    export DCGM_EXPORTER_IMAGE="${image}"
+    if [[ -n "${image}" ]]; then
+        log "dcgm-exporter image: ${image} (${image_source})"
+    fi
+    if [[ "${profiling}" == off ]]; then
+        if ! { sed '/^DCGM_FI_PROF_/d' "${dir}/counters.csv" > "${dir}/counters-no-profiling.csv.new" \
+                && chmod 0644 "${dir}/counters-no-profiling.csv.new"; }; then
+            rm -f "${dir}/counters-no-profiling.csv.new"
+            die "Could not write ${dir}/counters-no-profiling.csv from ${dir}/counters.csv"
+        fi
+        # The container reads the file through a bind mount: the same
+        # file stays in place.
+        if cmp -s "${dir}/counters-no-profiling.csv.new" "${dir}/counters-no-profiling.csv" \
+            && [[ "$(stat -c %a "${dir}/counters-no-profiling.csv")" == 644 ]]; then
+            rm -f "${dir}/counters-no-profiling.csv.new"
+        else
+            mv -f "${dir}/counters-no-profiling.csv.new" "${dir}/counters-no-profiling.csv" \
+                || die "Could not write ${dir}/counters-no-profiling.csv from ${dir}/counters.csv"
+        fi
+        export DCGM_COUNTERS_FILE=counters-no-profiling.csv
+        log "dcgm-exporter doesn't collect the profiling metrics (DCGM_FI_PROF_*), so that NVIDIA's profilers can use the GPUs' performance counters (${profiling_source})"
+    else
+        export DCGM_COUNTERS_FILE=counters.csv
+        if [[ "${profiling}" == on && "${profiling_source}" == "${given}" ]]; then
+            log "dcgm-exporter collects the profiling metrics (DCGM_FI_PROF_*) again (${profiling_source})"
+        fi
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # Start the compute-node containers: compose_up_compute <compose file>.
 # With post-install.sh --offline (MONITORING_OFFLINE=1), Compose never pulls:
 # the images come from the custom AMI, and a pull would contact a registry.
-# The default branch is the command of earlier releases, unchanged, so
-# Compose still pulls only the images that are missing.
-# When Compose fails, the exporters whose containers don't run are the failed
-# components: on a GPU node, dcgm-exporter can fail at start, when the NVIDIA
-# runtime's hook runs, while node_exporter runs. "exporters" stays when both
-# run.
+# In the default branch the installer first pulls the images that the node
+# doesn't have, with retries (pull_missing_images), and Compose then runs
+# the command of earlier releases, unchanged. When an image can't be pulled,
+# Compose is not run.
+# When the pull or Compose fails, the exporters whose containers don't run
+# are the failed components: on a GPU node, dcgm-exporter can fail at start,
+# when the NVIDIA runtime's hook runs, while node_exporter runs. "exporters"
+# stays when both run.
+# When Compose succeeds, a container that then doesn't stay up
+# (containers_stay_up, 3 s between its two reads) is a warning, in the
+# output and in syslog, and not a failure: a node whose image runs its own
+# node_exporter on port 9100 has worked that way, with that exporter's
+# metrics, and failing would keep such nodes from joining the cluster.
 # ---------------------------------------------------------------------------
 compose_up_compute() {
-    local rc=0 name down=""
+    local rc=0 name down="" msg
     installing_component exporters
     if [[ "${MONITORING_OFFLINE:-0}" == 1 ]]; then
         docker compose -f "$1" -p monitoring-compute up -d --pull never || rc=$?
-    else
+    elif pull_missing_images -f "$1" -p monitoring-compute; then
         docker compose -f "$1" -p monitoring-compute up -d || rc=$?
+    else
+        rc=1
     fi
     if [[ "${rc}" == 0 ]]; then
+        if ! containers_stay_up monitoring-compute 3; then
+            msg="These containers of the monitoring stack don't stay up: ${CONTAINERS_NOT_UP}. The install goes on. Until they run, this node's metrics are missing, or come from the process that holds the port"
+            warn "${msg}"
+            logger -t aws-parallelcluster-monitoring -p user.warning -- "${msg}" 2>/dev/null || true
+        fi
         return 0
     fi
     while read -r name; do

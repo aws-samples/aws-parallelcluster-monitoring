@@ -80,11 +80,57 @@ if [[ "${REF}" == "latest" ]]; then
     REF="${RESOLVED}"
 fi
 
-# Fetch the monitoring tree (tag first, then branch).
+# Download a file, and try again when the network or the server fails:
+#   download <url> <file>
+# Up to 4 attempts, 5, 15 and 30 s apart. It returns 0 when the file is
+# there, 2 at once when the server answers that the address doesn't exist
+# or isn't allowed, and 1 after the fourth attempt, with an ERROR line. The
+# same function, word for word, as in installer/common.sh, which describes
+# it in full, and in post-install.sh (a unit test compares the three): this
+# component runs before the tree exists.
+download() {
+    local url="$1" file="$2" attempt rc out code
+    local waits=(5 15 30) code_re='http_code=([0-9]{3})'
+    for attempt in 1 2 3 4; do
+        rc=0
+        # mv is part of the attempt, so that its error is reported as
+        # curl's is. -T: a directory in the file's place is an error.
+        out="$(curl -fsSL --connect-timeout 15 --max-time 300 -o "${file}.part" -w 'http_code=%{http_code}' \
+            "${url}" 2>&1 && mv -f -T "${file}.part" "${file}" 2>&1)" || rc=$?
+        if [[ "${rc}" == 0 ]]; then
+            return 0
+        fi
+        rm -f "${file}.part"
+        code=000
+        if [[ "${out}" =~ ${code_re} ]]; then code="${BASH_REMATCH[1]}"; fi
+        # The error message on one line, without the status that -w printed.
+        out="${out//http_code=[0-9][0-9][0-9]/}"
+        read -r out <<<"${out//$'\n'/ }" || true
+        DOWNLOAD_ERROR="${out:-curl exit status ${rc}}"
+        # curl -f exits 22 for an HTTP status of 400 or more.
+        if [[ "${rc}" == 22 ]]; then
+            case "${code}" in
+                408|429|5??) ;;
+                *) return 2 ;;
+            esac
+        fi
+        if [[ "${attempt}" -lt 4 ]]; then
+            echo "WARN: could not download ${url} (${DOWNLOAD_ERROR}): attempt $((attempt + 1)) of 4 in ${waits[attempt - 1]} s" >&2
+            sleep "${waits[attempt - 1]}"
+        fi
+    done
+    echo "ERROR: could not download ${url} after 4 attempts: ${DOWNLOAD_ERROR}" >&2
+    return 1
+}
+
+# Fetch the monitoring tree (tag first). The branch is tried only when
+# GitHub says that there is no such tag (download returns 2).
 mkdir -p "${MONITORING_HOME}"
-if curl -fsSL "https://github.com/${REPO_SLUG}/archive/refs/tags/${REF}.tar.gz" -o "${TARBALL}" 2>/dev/null; then
+tag_rc=0
+download "https://github.com/${REPO_SLUG}/archive/refs/tags/${REF}.tar.gz" "${TARBALL}" || tag_rc=$?
+if [[ "${tag_rc}" == 0 ]]; then
     echo "[build-ami] fetched tag ${REF}"
-elif curl -fsSL "https://github.com/${REPO_SLUG}/archive/refs/heads/${REF}.tar.gz" -o "${TARBALL}" 2>/dev/null; then
+elif [[ "${tag_rc}" == 2 ]] && download "https://github.com/${REPO_SLUG}/archive/refs/heads/${REF}.tar.gz" "${TARBALL}"; then
     echo "[build-ami] fetched branch ${REF}"
 else
     echo "[build-ami] ERROR: could not fetch ${REF} from ${REPO_SLUG}" >&2
@@ -95,18 +141,18 @@ rm -rf "${TARBALL_DIR}"
 
 INSTALLER_DIR="${MONITORING_HOME}/installer"
 
-# The OS install scripts add the build user to the docker group; pick a sane
-# default present on ParallelCluster base AMIs.
-if [[ -z "${PLATFORM_USER:-}" ]]; then
-    for u in ec2-user ubuntu; do
-        if id "${u}" >/dev/null 2>&1; then PLATFORM_USER="${u}"; break; fi
-    done
-fi
-export PLATFORM_USER="${PLATFORM_USER:-root}"
-
 # Reuse the repo's shared helpers (log/die/detect_os/pick_os_script/...).
 # shellcheck source=/dev/null
 . "${INSTALLER_DIR}/common.sh"
+
+# The user that is added to the docker group: PLATFORM_USER when it is set,
+# else the image's default user, as the installer finds it at boot
+# (default_cluster_user), else root on an image that has none.
+if [[ -z "${PLATFORM_USER:-}" ]]; then
+    PLATFORM_USER="$(default_cluster_user)"
+    id "${PLATFORM_USER}" >/dev/null 2>&1 || PLATFORM_USER=root
+fi
+export PLATFORM_USER
 
 # 1. Install Docker + the Compose v2 plugin using the repo's per-OS script.
 detect_os
@@ -116,31 +162,17 @@ os_script="$(pick_os_script "${INSTALLER_DIR}/os")"
 log "Installing docker + compose plugin via ${os_script}"
 # shellcheck source=/dev/null
 . "${os_script}"
+add_user_to_docker_group
 verify_docker
 
 # 2. Pre-pull the compute-node image(s). `docker compose pull` reads the pinned
 #    tags straight from the compose files, so this stays in sync automatically.
 if has_nvidia_gpu; then
-    log "NVIDIA GPU detected - installing NVIDIA Container Toolkit"
-    # Mirrors installer/install.sh's compute branch (replaces nvidia-docker2).
-    case "${OS_ID}" in
-        amzn|rhel|rocky|almalinux|centos)
-            curl -fsSL https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo \
-                -o /etc/yum.repos.d/nvidia-container-toolkit.repo
-            (dnf -y install nvidia-container-toolkit 2>/dev/null) \
-                || yum -y install nvidia-container-toolkit
-            ;;
-        ubuntu|debian)
-            curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
-                -o /usr/share/keyrings/nvidia-container-toolkit-keyring.asc
-            curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
-                | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.asc] https://#g' \
-                > /etc/apt/sources.list.d/nvidia-container-toolkit.list
-            apt-get update
-            DEBIAN_FRONTEND=noninteractive apt-get install -y nvidia-container-toolkit
-            ;;
-        *) warn "No NVIDIA toolkit install path for OS '${OS_ID}', skipping" ;;
-    esac
+    log "NVIDIA GPU detected"
+    # The function that installer/install.sh calls at boot: it installs the
+    # toolkit unless the image has it, with retries for its downloads, and
+    # on Ubuntu it waits for the apt and dpkg locks.
+    install_nvidia_container_toolkit
     # NOTE: we deliberately do NOT run `nvidia-ctk runtime configure` or restart
     # Docker here. Configuring the nvidia runtime and restarting the daemon on
     # the build instance — where the GPU driver may not be active yet — can

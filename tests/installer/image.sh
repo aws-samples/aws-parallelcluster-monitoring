@@ -10,7 +10,7 @@
 #   os    a name in the file images, for example al2
 #   base  the operating system's image with the tools that its EC2 images
 #         have (prepare.sh)
-#   head  base plus jq and bc
+#   head  base plus jq
 #
 # CI runs the unit tests in "image.sh al2 head", which has bash 4.2,
 # gawk 4.0, Python 3.7 and jq.

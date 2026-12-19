@@ -40,6 +40,10 @@ With another local port for SSM port forwarding, for example 9443, use
       --user-pool-id <pool-id> \
       --domain <some-unique-prefix>
   ```
+- HTTPS access from the head or login node to that domain: Grafana
+  exchanges the code of every sign-in there. On a cluster behind a proxy,
+  the proxy must allow the domain: see
+  [Network requirements](../README.md#network-requirements).
 
 ## Setup steps
 
@@ -140,8 +144,9 @@ Others can read the parameter too, and the client secret with it:
   compute nodes the policy of
   [iam/README.md](../iam/README.md#compute-nodes) instead, which denies
   this parameter.
-- **On AWS PCS, every account on a login node.** It can use the login
-  node's role, and so read and also replace the parameter; see
+- **On AWS PCS, every account on a login node,** unless the node was
+  installed with `--imds-root-only`. It can use the login node's role, and
+  so read and also replace the parameter; see
   [IAM instance profile permissions](../README.md#3-iam-instance-profile-permissions)
   in the README.
 
@@ -245,7 +250,8 @@ ParallelCluster and `/pcs/<cluster-id>` on AWS PCS.
   denies it.
 - On an AWS PCS login node, every local account can use the node's role,
   and with it read and replace the parameter: the instance metadata
-  service answers every local process there.
+  service answers every local process there, unless the node was installed
+  with `--imds-root-only`.
 - At runtime, the installer, and `grafana-cognito-refresh.service` at
   every boot, write it to a file on tmpfs,
   `/run/grafana-secrets/cognito-client-secret`, with mode 0640 and owner
