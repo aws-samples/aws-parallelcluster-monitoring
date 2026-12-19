@@ -907,13 +907,28 @@ or, with `--offline`, the version that the AMI holds.
 Compute nodes that keep installing an older release than the head or login
 node runs, from a pinned version in a queue's `Args` or from a custom AMI
 with `--offline`, may lack the exporters and collectors that the dashboards
-and rules of the head or login node expect. Prometheus raises the
-`MonitoringVersionSkew` alert for a compute node that has reported another
-version than the head or login node for 24 hours, or none: a node of a
-release before vNEXT reports none. So after an upgrade of the head or login
-node to vNEXT, the alert lists the compute nodes that still install an
-earlier release, a day later. It clears when they install the version of
-the head or login node, or `latest`. The alert shows where the two alerts of
+and rules of the head or login node expect. Compute nodes can also get
+ahead: a head or login node keeps the release that it installed, and the
+nodes of a queue that installs `latest` run each new release from their
+next boot. Prometheus raises the `MonitoringVersionSkew` alert for a compute
+node that has reported another version than the head or login node for 24
+hours, older or newer, or none: a node of a release before vNEXT reports
+none.
+
+- **Compute nodes on an older release, or without a version.** After an
+  upgrade of the head or login node to vNEXT, the alert lists the compute
+  nodes that still install an earlier release, a day later. It clears when
+  they install the version of the head or login node, or `latest` while
+  that is the release of the head or login node.
+- **Compute nodes on a newer release.** After a new release, the alert
+  lists the compute nodes that installed it with `latest`, a day after
+  they boot. It clears when the head or login node is upgraded to that
+  release, with the Upgrade command of the release's section of
+  [CHANGELOG.md](CHANGELOG.md). Installing the version of the head or
+  login node on these compute nodes clears it too, and takes them back a
+  release.
+
+The alert shows where the two alerts of
 [Failed installs on compute nodes](#failed-installs-on-compute-nodes) show,
 and the **Monitoring Health** dashboard lists the versions, and such
 compute nodes without the 24 hours' wait.

@@ -590,7 +590,10 @@ ended with `Done.` before.
 - **A new alert, `MonitoringVersionSkew`.** A day after the upgrade of the
   head or login node, it lists the compute nodes that still install an
   earlier release: they report no version. It clears when they install
-  this release. No Alertmanager is configured, so no notification is
+  this release. From then on it also lists compute nodes on a newer
+  release than the head or login node: after the next release, the nodes
+  of queues that install `latest`, until the head or login node is
+  upgraded. No Alertmanager is configured, so no notification is
   sent.
 - **A new dashboard, Monitoring Health, and new files:**
   `/var/lib/prometheus/node-exporter/monitoring_version.prom` on every
