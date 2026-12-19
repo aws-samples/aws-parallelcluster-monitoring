@@ -58,6 +58,21 @@
 #              it stays on through later runs and reboots, until
 #              aws-parallelcluster-monitoring-imds.service is disabled. On
 #              any other node it changes nothing, with a warning.
+#   --proxy=URL
+#              Clusters whose only way out is a proxy: its address,
+#              http://<host>[:<port>] or https://<host>[:<port>], for a node
+#              whose environment doesn't name it. ParallelCluster sets
+#              HTTPS_PROXY for this script from the cluster's Proxy setting,
+#              and an AWS PCS node lifecycle action can't set a variable.
+#              The downloads of this run go through the proxy. The installer
+#              saves it in /etc/aws-parallelcluster-monitoring/proxy.env:
+#              later runs on the node use it without the option, and so do
+#              the Docker daemon, when it can't pull an image without it,
+#              and the monitoring stack's calls to AWS. Requests to
+#              localhost, 127.0.0.1 and the instance metadata service stay
+#              direct. A proxy that needs a user name or a password is not
+#              supported: such an address, or any other value, exits 2
+#              before anything is downloaded.
 #
 set -euo pipefail
 
@@ -69,9 +84,10 @@ COMPUTE_FAILURE=fail
 OFFLINE=0
 role_given=0
 role=""
+proxy_arg=""
 npos=0
-# A proxy address, and the hosts that stay direct (NO_PROXY), as
-# load_saved_proxy accepts them. The same two patterns as
+# A proxy address, and the hosts that stay direct (NO_PROXY), as --proxy
+# and load_saved_proxy accept them. The same two patterns as
 # MONITORING_PROXY_RE and MONITORING_NO_PROXY_RE in installer/common.sh,
 # where monitoring_proxy says what they leave out, and why.
 proxy_re='^https?://([A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]{2,45}\])(:[0-9]{1,5})?/?$'
@@ -101,8 +117,11 @@ while [[ $# -gt 0 ]]; do
         --imds-root-only)
             # installer/install.sh applies it, on AWS PCS login nodes.
             export MONITORING_IMDS_ROOT_ONLY=1 ;;
+        --proxy=?*)
+            # Checked below. installer/install.sh saves it.
+            proxy_arg="${arg#*=}" ;;
         -*)
-            echo "ERROR: unknown option '${arg}'. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only" >&2
+            echo "ERROR: unknown option '${arg}'. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only, --proxy=URL" >&2
             exit 2 ;;
         *)
             npos=$((npos + 1))
@@ -120,7 +139,7 @@ if [[ "${role_given}" == 1 ]]; then
         login|compute) export MONITORING_ROLE="${role}" ;;
         *)
             echo "ERROR: --role must be login or compute, not '${role}'" >&2
-            echo "Usage: post-install.sh [ref] [repo_slug] [options]. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only" >&2
+            echo "Usage: post-install.sh [ref] [repo_slug] [options]. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only, --proxy=URL" >&2
             exit 2
             ;;
     esac
@@ -134,6 +153,26 @@ retention_re='^[1-9][0-9]*(B|KB|MB|GB|TB|PB|EB)$'
 if [[ -n "${PROMETHEUS_RETENTION_SIZE:-}" && ! "${PROMETHEUS_RETENTION_SIZE}" =~ ${retention_re} ]]; then
     echo "ERROR: Invalid Prometheus retention size '${PROMETHEUS_RETENTION_SIZE}': use a whole number followed by B, KB, MB, GB, TB, PB or EB, for example 20GB" >&2
     exit 2
+fi
+# --proxy=URL: the proxy of this run's downloads and of the installer, in
+# the four variables that curl, the package managers and the AWS CLI read.
+# installer/install.sh completes NO_PROXY and saves the proxy
+# (monitoring_proxy in installer/common.sh), and MONITORING_PROXY_SOURCE
+# tells it that the proxy comes from the option. The address is saved where
+# local accounts can read it, so one with a user name or a password is
+# refused, and not printed.
+if [[ -n "${proxy_arg}" ]]; then
+    if [[ ! "${proxy_arg}" =~ ${proxy_re} ]]; then
+        if [[ "${proxy_arg}" == *@* ]]; then
+            echo "ERROR: --proxy takes a proxy address without a user name or a password: a proxy that needs credentials is not supported, because the address is saved where local accounts can read it" >&2
+        else
+            echo "ERROR: Invalid proxy address '${proxy_arg}': use http://<host>[:<port>] or https://<host>[:<port>], for example http://proxy.example.com:3128" >&2
+        fi
+        exit 2
+    fi
+    proxy_arg="${proxy_arg%/}"
+    export HTTPS_PROXY="${proxy_arg}" https_proxy="${proxy_arg}" HTTP_PROXY="${proxy_arg}" http_proxy="${proxy_arg}"
+    export MONITORING_PROXY_SOURCE=option
 fi
 REF="${REF:-latest}"
 REPO_SLUG="${REPO_SLUG:-aws-samples/aws-parallelcluster-monitoring}"

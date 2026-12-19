@@ -30,7 +30,7 @@ SLUG = "aws-samples/aws-parallelcluster-monitoring"
 ROOTS = ("/etc/parallelcluster", "/etc/aws-parallelcluster-monitoring", "/var/log", "/var/lib/prometheus", "/opt",
          "/home/ubuntu")
 OPTIONS = ("Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, "
-           "--offline, --imds-root-only")
+           "--offline, --imds-root-only, --proxy=URL")
 USAGE = "Usage: post-install.sh [ref] [repo_slug] [options]. " + OPTIONS
 RULE = "============================================================="
 LOGGER = "logger -t aws-parallelcluster-monitoring -p user.warning -- "
@@ -188,6 +188,8 @@ class PostInstallCase(unittest.TestCase):
         self.log = self.box.path("/var/log/parallelcluster-monitoring-install.log")
         self.record = self.box.path("/var/lib/prometheus/node-exporter/monitoring_install.prom")
         self.cfnconfig = self.box.path("/etc/parallelcluster/cfnconfig")
+        # Where installer/install.sh saves the proxy of an install.
+        self.file = self.box.path("/etc/aws-parallelcluster-monitoring/proxy.env")
 
     def state(self, name, text):
         return self.box.write(os.path.join(self.box.state, name), text)
@@ -217,6 +219,22 @@ class PostInstallCase(unittest.TestCase):
     def urls(self):
         """The curl calls, as "<url> rc=<exit status>"."""
         return self.box.calls("curl")
+
+    def proxies(self):
+        """The proxy of each request, in the order of the requests."""
+        return [call.rpartition(" proxy=")[2] for call in self.box.calls("curl-proxy")]
+
+    def handed(self, result):
+        """The proxy that the installer got: HTTPS_PROXY, https_proxy,
+        HTTP_PROXY, http_proxy, NO_PROXY, no_proxy and
+        MONITORING_PROXY_SOURCE."""
+        # The installer's trace is between its two lines.
+        proxy = re.search(r"^proxy: HTTPS_PROXY=(.*) https_proxy=(.*) HTTP_PROXY=(.*) http_proxy=(.*)$",
+                          result.stdout, re.M)
+        no_proxy = re.search(r"^no proxy: NO_PROXY=(.*) no_proxy=(.*) source=(.*)$", result.stdout, re.M)
+        self.assertIsNotNone(proxy, result.stdout)
+        self.assertIsNotNone(no_proxy, result.stdout)
+        return proxy.groups() + no_proxy.groups()
 
     def fail_first(self, url, count, status=7, code="000"):
         """The first count requests for the address fail: with curl's exit
@@ -557,25 +575,6 @@ class SavedProxyTest(PostInstallCase):
     USING = "Using the proxy %s, which an earlier install saved in %s"
     NOTHING = ("",) * 7
 
-    def setUp(self):
-        super().setUp()
-        self.file = self.box.path("/etc/aws-parallelcluster-monitoring/proxy.env")
-
-    def handed(self, result):
-        """What the installer got: HTTPS_PROXY, https_proxy, HTTP_PROXY,
-        http_proxy, NO_PROXY, no_proxy and MONITORING_PROXY_SOURCE."""
-        # The installer's trace is between its two lines.
-        proxy = re.search(r"^proxy: HTTPS_PROXY=(.*) https_proxy=(.*) HTTP_PROXY=(.*) http_proxy=(.*)$",
-                          result.stdout, re.M)
-        no_proxy = re.search(r"^no proxy: NO_PROXY=(.*) no_proxy=(.*) source=(.*)$", result.stdout, re.M)
-        self.assertIsNotNone(proxy, result.stdout)
-        self.assertIsNotNone(no_proxy, result.stdout)
-        return proxy.groups() + no_proxy.groups()
-
-    def proxies(self):
-        """The proxy of each request, in the order of the requests."""
-        return [call.rpartition(" proxy=")[2] for call in self.box.calls("curl-proxy")]
-
     def test_a_saved_proxy_is_used_for_the_downloads_and_handed_to_the_installer(self):
         no_proxy = "10.0.0.11," + THREE_HOSTS
         self.box.write(self.file, proxy_env(no_proxy=no_proxy))
@@ -680,6 +679,76 @@ class SavedProxyTest(PostInstallCase):
         self.assertEqual(self.urls(), [])
         self.assertNotIn("Using the proxy", result.stdout)
         self.assertEqual(self.handed(result), self.NOTHING)
+
+
+class ProxyOptionTest(PostInstallCase):
+    """--proxy=URL: the proxy of a node whose environment doesn't name it,
+    as on AWS PCS, where a node lifecycle action can't set a variable."""
+
+    OPTION = "--proxy=" + PROXY
+    INVALID = ("ERROR: Invalid proxy address '%s': use http://<host>[:<port>] or https://<host>[:<port>], for "
+               "example http://proxy.example.com:3128\n")
+    WITH_CREDENTIALS = ("ERROR: --proxy takes a proxy address without a user name or a password: a proxy that needs "
+                        "credentials is not supported, because the address is saved where local accounts can read "
+                        "it\n")
+
+    def test_the_proxy_is_used_for_the_downloads_and_reaches_the_installer(self):
+        for args in ((self.OPTION, "latest"), ("latest", self.OPTION),
+                     ("--role", "login", self.OPTION, "latest", "example/fork"),
+                     ("latest", "--compute-failure=continue", self.OPTION)):
+            with self.subTest(args=args):
+                self.forget("curl.log", "curl-proxy.log")
+                result = self.run_script(*args)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                # The lookup of latest and the tarball.
+                self.assertEqual(self.proxies(), [PROXY, PROXY])
+                # installer/install.sh completes NO_PROXY, and saves the six.
+                self.assertEqual(self.handed(result), (PROXY,) * 4 + ("", "", "option"))
+
+    def test_the_option_wins_over_the_environment_and_over_the_saved_proxy(self):
+        self.box.write(self.file, proxy_env(OTHER_PROXY))
+        result = self.run_script("localtest", self.OPTION, HTTPS_PROXY=OTHER_PROXY, https_proxy=OTHER_PROXY,
+                                 HTTP_PROXY=OTHER_PROXY, http_proxy=OTHER_PROXY, NO_PROXY="10.0.0.11")
+        self.assert_installed(result)
+        self.assertNotIn("Using the proxy", result.stdout)
+        self.assertEqual(self.proxies(), [PROXY])
+        self.assertEqual(self.handed(result), (PROXY,) * 4 + ("10.0.0.11", "", "option"))
+        self.assertEqual(q.read(self.file), proxy_env(OTHER_PROXY))
+
+    def test_a_slash_at_the_end_is_not_part_of_the_address(self):
+        result = self.run_script("localtest", self.OPTION + "/")
+        self.assert_installed(result)
+        self.assertEqual(self.handed(result), (PROXY,) * 4 + ("", "", "option"))
+
+    def test_what_is_accepted(self):
+        for value in ("https://proxy.example.com", "http://10.0.0.10:3128", "http://[2001:db8::10]:3128",
+                      "http://proxy:8080"):
+            with self.subTest(value=value):
+                self.forget("curl.log", "curl-proxy.log")
+                result = self.run_script("localtest", "--proxy=" + value)
+                self.assert_installed(result)
+                self.assertEqual(self.proxies(), [value])
+                self.assertEqual(self.handed(result), (value,) * 4 + ("", "", "option"))
+
+    def test_an_address_of_another_form_is_refused_before_any_download(self):
+        for value in ("proxy.example.com:3128", "3128", "socks5://proxy.example.com:1080",
+                      "http://proxy.example.com:3128/path", "http://proxy example.com:3128", "http://",
+                      "http://proxy.example.com:port", "http://proxy.example.com:3128;id", "http://$(id):3128"):
+            for args in (("localtest", "--proxy=" + value), ("--proxy=" + value, "localtest")):
+                with self.subTest(args=args):
+                    self.assert_refused(self.run_script(*args), self.INVALID % value)
+
+    def test_an_address_with_a_user_name_or_a_password_is_refused_and_not_printed(self):
+        for value in (PROXY_WITH_PASSWORD, "http://user@proxy.example.com:3128",
+                      "https://user:%s@proxy.example.com" % PROXY_PASSWORD):
+            with self.subTest(value=value):
+                self.assert_refused(self.run_script("localtest", "--proxy=" + value), self.WITH_CREDENTIALS)
+
+    def test_the_option_needs_a_value(self):
+        for args in (("localtest", "--proxy"), ("localtest", "--proxy="), ("--proxy", PROXY, "localtest")):
+            with self.subTest(args=args):
+                option = [arg for arg in args if arg.startswith("--proxy")][0]
+                self.assert_refused(self.run_script(*args), "ERROR: unknown option '%s'. %s\n" % (option, OPTIONS))
 
 
 class ClusterUserTest(PostInstallCase):

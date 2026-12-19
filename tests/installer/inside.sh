@@ -121,7 +121,8 @@
 #                        Pre-baked runtime. Argument parsing: no arguments, an
 #                        empty ref, a third positional (WARN), options before
 #                        the ref, --role in every position, and unknown
-#                        options and sizes (exit 2, nothing fetched).
+#                        options, sizes and proxy addresses (exit 2, nothing
+#                        fetched).
 #   retention            pc-head, pcs-login, pcsla-login. Pre-baked runtime.
 #                        The size cap on Prometheus data: the first boot
 #                        renders the default (a quarter of /var/lib/docker's
@@ -1078,7 +1079,7 @@ scenario_fail_early() {
 }
 
 # The options that the unknown-option message lists.
-OPTIONS_LIST="Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only"
+OPTIONS_LIST="Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only, --proxy=URL"
 fetched_localtest() { has_line "curl GET https://github.com/${SLUG}/archive/refs/tags/localtest.tar.gz rc=0" "${S}/curl-calls"; }
 # role_refused <label> <value>: --role with a bad value exits 2 before any
 # download, with its message and the usage line.
@@ -1123,7 +1124,7 @@ scenario_opts() {
     local err
     : > "${S}/curl-calls"
     : > "${S}/logger-calls"
-    for opt in --bogus --compute-failure=maybe --compute-failure --prometheus-retention-size= --prometheus-retention-size --offline=yes --imds-root-only=yes; do
+    for opt in --bogus --compute-failure=maybe --compute-failure --prometheus-retention-size= --prometheus-retention-size --offline=yes --imds-root-only=yes --proxy --proxy=; do
         post_install unknown localtest "${opt}"
         err=/w/unknown.err
         check_eq "[opts] '${opt}': rc" "${rc}" 2
@@ -1140,6 +1141,11 @@ scenario_opts() {
     check_eq "[opts] PROMETHEUS_RETENTION_SIZE=0GB: rc" "${rc}" 2
     check "[opts] PROMETHEUS_RETENTION_SIZE=0GB: stderr names '0GB'" \
         has_line "ERROR: Invalid Prometheus retention size '0GB': use a whole number followed by B, KB, MB, GB, TB, PB or EB, for example 20GB" /w/badsize-env.err
+    # So does a proxy address that isn't one.
+    post_install badproxy localtest --proxy=proxy.example.com:3128
+    check_eq "[opts] '--proxy=proxy.example.com:3128': rc" "${rc}" 2
+    check "[opts] '--proxy=proxy.example.com:3128': stderr has \"ERROR: Invalid proxy address 'proxy.example.com:3128': …\"" \
+        has_line "ERROR: Invalid proxy address 'proxy.example.com:3128': use http://<host>[:<port>] or https://<host>[:<port>], for example http://proxy.example.com:3128" /w/badproxy.err
     check "[opts] unknown options: no curl call" test ! -s "${S}/curl-calls"
     check "[opts] unknown options: ${TREE} doesn't exist" test ! -e "${TREE}"
     check "[opts] unknown options: no install log" test ! -e "${LOG}"
