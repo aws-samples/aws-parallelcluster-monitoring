@@ -1119,10 +1119,10 @@ install_slurm_snapshot() {
 # Remove v3.3's job-to-node collector, which the Slurm snapshot replaces:
 # stop its timer and service, and delete the two units, its script in
 # /usr/local/bin, and the copies of all three that an in-place upgrade leaves
-# in the install tree. install.sh copies custom-metrics/ to /usr/local/bin on
-# every run, so a copy left in the tree would come back at the next run.
-# slurm_jobs.prom stays, and the snapshot overwrites it. Does nothing when
-# none of them is there.
+# in the install tree. Up to v3.4.4 install.sh copied custom-metrics/ to
+# /usr/local/bin on every run, so a copy left in the tree came back at the
+# next run. slurm_jobs.prom stays, and the snapshot overwrites it. Does
+# nothing when none of them is there.
 # ---------------------------------------------------------------------------
 remove_legacy_job_node_collector() {
     local name=slurm-job-nodes path removed=()

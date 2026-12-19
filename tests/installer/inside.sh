@@ -64,7 +64,12 @@
 #                        fast path: the role's checks after each, and no
 #                        package-manager call. On the re-run of pcsla-compute
 #                        the role comes from the identity that the first run
-#                        saved.
+#                        saved. On the head and login roles, the re-run
+#                        finds a script in the tree's custom-metrics/ that
+#                        the release doesn't have, as an in-place upgrade
+#                        leaves one: it is not copied to /usr/local/bin,
+#                        which holds the six files that the installer
+#                        installs by name, each owned by root.
 #   res-twice            pc-head, pcs-login, pcsla-login. Pre-baked runtime.
 #                        A first boot without RES, then install.sh re-runs
 #                        with RES_ENVIRONMENT_NAME=res-a, =res-b and without
@@ -1949,10 +1954,24 @@ HOLDER
 }
 # A node whose AMI has the container runtime: a first boot and a re-run,
 # both through the fast path, with no package-manager call.
+# What the installer installs in /usr/local/bin on a head or login node,
+# each file by name: "<file> <owner>:<group> <mode>" lines.
+STACK_BIN="cluster-cost-collector root:root 755
+efa-metrics.sh root:root 755
+refresh-ec2-credentials.sh root:root 755
+refresh-grafana-cognito.sh root:root 755
+refresh-grafana-password.sh root:root 755
+slurm-snapshot root:root 755"
 scenario_prebaked() {
     local phase
     for phase in boot rerun; do
         : > "${S}/pkg-calls"
+        if [[ "${phase}" == rerun && "${monitoring_node}" == 1 ]]; then
+            # A script of an earlier release that this one no longer has:
+            # the download adds and replaces files in the tree, and removes
+            # none.
+            printf '#!/bin/bash\necho left behind\n' > "${TREE}/custom-metrics/left-behind.sh"
+        fi
         post_install "${phase}" localtest
         check_rc "[${phase}] post-install" "${rc}" "/w/${phase}.out" "/w/${phase}.err"
         check "[${phase}] install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
@@ -1963,6 +1982,16 @@ scenario_prebaked() {
         check_not "[${phase}] log has no '[WARN] Could not add … to the docker group'" \
             has_text '[monitoring-install][WARN] Could not add' "${LOG}"
         role_checks
+        if [[ "${monitoring_node}" == 1 ]]; then
+            check_eq "[${phase}] /usr/local/bin: files, owners and modes" \
+                "$(find /usr/local/bin -mindepth 1 -maxdepth 1 -printf '%f %u:%g %m\n' | LC_ALL=C sort | tr '\n' ';')" \
+                "$(tr '\n' ';' <<<"${STACK_BIN}")"
+            if [[ "${phase}" == rerun ]]; then
+                check "[rerun] the tree still has custom-metrics/left-behind.sh" test -e "${TREE}/custom-metrics/left-behind.sh"
+                check "[rerun] /usr/local/bin/left-behind.sh doesn't exist: the installer copies no script that it doesn't name" \
+                    test ! -e /usr/local/bin/left-behind.sh
+            fi
+        fi
         [[ "${monitoring_node}" == 1 ]] && save_config "prebaked-${phase}"
         # A re-run without --role finds the role that the first run saved.
         [[ "${ROLE}" == pcsla-compute ]] && LA_ROLE_SOURCE="saved identity"

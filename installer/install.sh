@@ -114,11 +114,14 @@ case "${PLATFORM_NODE_TYPE}" in
         chown "${PLATFORM_USER}:${PLATFORM_USER}" -R "${MONITORING_HOME}"
         chmod +x "${MONITORING_HOME}/custom-metrics/"*
 
-        cp -rp "${MONITORING_HOME}/custom-metrics/"* /usr/local/bin/
+        # Each script of custom-metrics/ is installed in /usr/local/bin by
+        # name, as root, where it is set up (below, and install_efa_collector
+        # in common.sh). Up to v3.4.4 the whole directory was copied there
+        # first, with the tree's owner: an in-place upgrade copied back a
+        # script that the new release no longer had.
 
         # The cost collector runs from a systemd timer (install_cost_collector,
-        # below). Remove the cron entry and script of older releases. This must
-        # follow the cp above, which copies back an old script left in the tree.
+        # below). Remove the cron entry and script of older releases.
         remove_legacy_cost_collector
 
         # Token replacement in dashboards/config. (Phase 3 will replace all
