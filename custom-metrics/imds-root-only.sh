@@ -79,9 +79,13 @@ remove() {
     fi
 }
 
-# IMDS answers at its IPv6 address: any HTTP answer to one request.
+# IMDS answers at its IPv6 address: any HTTP answer to one request. Never
+# through a proxy: on a cluster whose only way out is one, the installer
+# runs this script with http_proxy in its environment, and the proxy's own
+# answer would count as the service's.
 ipv6_answers() {
-    curl -s -g -o /dev/null --connect-timeout 2 --max-time 5 "http://[${IMDS_IPV6}]/latest/meta-data/" 2>/dev/null
+    curl -s -g --noproxy '*' -o /dev/null --connect-timeout 2 --max-time 5 \
+        "http://[${IMDS_IPV6}]/latest/meta-data/" 2>/dev/null
 }
 
 if [[ $# -gt 1 ]]; then
