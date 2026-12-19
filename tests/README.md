@@ -7,6 +7,7 @@ the command that CI uses. None needs an AWS account or a secret.
 |---|---|---|
 | [Unit tests](#unit-tests) | `python3 -B -m unittest discover -s cost/tests -t cost` | Python 3.7 or later and bash; jq for some tests |
 | [Installer harness](#installer-harness) | `tests/installer/matrix.sh pr` | An x86_64 Linux host with Docker |
+| [Head node stack smoke test](#head-node-stack-smoke-test) | `.github/ci/smoke-head-stack.sh` | An x86_64 Linux host with Docker and the Compose plugin, jq, openssl and ss |
 | [Configuration files](#configuration-files-dashboards-and-links) | `.github/ci/check-configs.sh prometheus compose nginx cloudwatch` | Docker with the Compose plugin |
 | [Dashboards and links](#configuration-files-dashboards-and-links) | `python3 .github/ci/check-dashboards.py`, `python3 .github/ci/check-markdown-links.py` | Python 3 |
 | [Dashboard panels](#configuration-files-dashboards-and-links) | `python3 .github/ci/check-dashboard-panels.py` | Python 3 |
@@ -35,18 +36,26 @@ What they cover:
   `cost/slurm_snapshot.py`), with stubs of the AWS CLI and of Slurm's
   commands.
 - **`post-install.sh`** (`test_post_install.py`): the arguments, the lookup of
-  the latest release, the download, `--offline`, the handoff to the
-  installer, and what `--compute-failure` does with a failed install.
+  the latest release, the download and its retries, `--offline`, the proxy
+  from the option and from the saved file, the installed version, the
+  handoff to the installer, and what `--compute-failure` does with a failed
+  install.
 - **Platform and role detection** (`test_installer_platform.py`):
-  `installer/platform/`, for AWS ParallelCluster, AWS PCS and Amazon RES.
+  `installer/platform/`, for AWS ParallelCluster, AWS PCS and Amazon RES:
+  the role and its tag, the default user, and the address of the Slurm
+  controller, also with IPv6 and when the PCS API gives none.
 - **Functions of `installer/common.sh`** (`test_installer_common.py`,
   `test_installer_restarts.py`, `test_logs_dashboard.py`): the choice of the
-  OS script, the size cap on Prometheus data, the Slurm metrics source, the
-  component that a kept failure names, the edit of root's crontab, the
-  services that the installer disables, the checksum of the Slurm exporter,
-  the Prometheus reload and the Cluster Logs dashboard.
+  OS script, downloads and image pulls that fail and are tried again, the
+  wait for apt's locks, the proxy and what gets it, the size cap on
+  Prometheus data and the memory limit of its container, the check that the
+  containers stay up, the version metric, the settings of dcgm-exporter, the
+  Slurm metrics source, the component that a kept failure names, the edit of
+  root's crontab, the services that the installer disables, the checksum of
+  the Slurm exporter, the Prometheus reload and the Cluster Logs dashboard.
 - **The scripts in `custom-metrics/`** (`test_credentials.py`,
-  `test_grafana_secrets.py`, `test_efa_metrics.py`).
+  `test_grafana_secrets.py`, `test_efa_metrics.py`,
+  `test_imds_root_only.py`).
 - **Files that must agree with each other**: the Prometheus configs, rules
   and dashboard queries, the systemd units, the nginx configuration, the IAM
   policy templates and what they allow, the pinned versions, and the
@@ -79,17 +88,17 @@ tests/installer/matrix.sh full
 
 | Set | Runs | What |
 |---|---|---|
-| `pr` | 52 | Every scenario that starts from a node with a container runtime, on Amazon Linux 2023, Amazon Linux 2 and Ubuntu 24.04. The containers run with `--network none` |
-| `network` | 24 | The scenarios that install Docker, the Compose plugin and the NVIDIA Container Toolkit from package repositories: a first boot on each of the nine OS images, the AMI bake and the boots from a baked AMI |
-| `full` | 76 | Both |
+| `pr` | 74 | Every scenario that starts from a node with a container runtime, on Amazon Linux 2023, Amazon Linux 2 and Ubuntu 24.04. The containers run with `--network none` |
+| `network` | 28 | The scenarios that install Docker, the Compose plugin and the NVIDIA Container Toolkit from package repositories: a first boot on each of the nine OS images, the AMI bake, the boots from a baked AMI, and Ubuntu's bootstrap while another process holds apt's locks |
+| `full` | 102 | Both |
 
 `matrix.sh` runs as many at a time as the host has CPUs; `--jobs 4` sets
-another number. With 4 at a time, `pr` takes about one minute and `full`
-about six. The first run takes a few minutes more, for the images.
+another number. With 4 at a time, `pr` takes about two minutes and `full`
+about seven. The first run takes a few minutes more, for the images.
 `matrix.sh --list full` prints the runs, and `--ref v3.4.4` tests the tree of
 a commit, branch or tag instead of the working tree.
 
-The last line of the output is `# 52/52 runs passed`, and the exit status is
+The last line of the output is `# 74/74 runs passed`, and the exit status is
 0, when every run passes. For each failed run, `matrix.sh` prints its failed
 checks and the end of its install log. Everything else is in the results
 directory, which the output names (set `HARNESS_RESULTS` to choose it):
@@ -141,6 +150,15 @@ in full):
 | `slurm-metrics` | The Slurm exporter, native Slurm metrics, and the change between them |
 | `bake`, `offline-boot`, `baked-default` | The AMI build component, and boots from the AMI it bakes, with and without `--offline` |
 | `offline-no-marker`, `offline-latest`, `offline-mismatch`, `offline-head`, `offline-runtime-down`, `offline-gpu-no-toolkit`, `offline-continue` | What `--offline` refuses |
+| `download-retry`, `pull-retry` | Downloads from GitHub and image pulls that fail once, several times and for good: the waits, the messages, and what a failure leaves on the node |
+| `apt-lock` | Ubuntu's bootstrap while another process holds the lock of the package lists and the lock of dpkg |
+| `pcs-address` | The address of the Slurm controller on an AWS PCS login node: IPv4, IPv6, and an API that gives none |
+| `role-tag` | The `monitoring-role` tag: a value that is none of `login`, `compute` and `none`, and `none` itself |
+| `stay-up` | A container that doesn't stay up after Compose started it: the install fails on a head or login node and warns on a compute node |
+| `imds-root-only` | `--imds-root-only` on an AWS PCS login node, and on the nodes where it changes nothing |
+| `proxy` | A cluster whose only way out is a proxy: the saved file, `--proxy`, what gets the proxy, the Docker daemon after a pull that fails, and an address with a password |
+| `memory` | The memory limit of the prometheus container: the default, a given and a saved limit, an invalid one, and the upgrade of a node whose Prometheus runs without one |
+| `gpu-options` | `--dcgm-exporter-image` and `--no-gpu-profiling` on a GPU compute node |
 
 **What stands in for what.** The container has no AWS, no Docker daemon and
 no systemd. Stub commands in `tests/installer/stubs/` answer in their place
@@ -151,18 +169,37 @@ and record every call:
   127.0.0.1. Requests to package repositories go to the real `curl`.
 - `aws` answers for SSM Parameter Store, STS and the PCS API.
 - `docker` records the calls. In the set `pr` it also answers as an
-  installed Docker and Compose plugin do. A stand-in process takes the place
-  of Prometheus, so that the installer can signal it.
-- `systemctl`, `systemd-tmpfiles`, `crontab`, `logger`, `sleep`, `ss` and
-  `modinfo` record their calls and do the least that the installer needs.
+  installed Docker and Compose plugin do: it lists the images of a Compose
+  file, pulls them, and lists the containers that Compose started. A
+  stand-in process takes the place of Prometheus, so that the installer can
+  signal it.
+- `systemctl`, `systemd-tmpfiles`, `crontab`, `logger`, `sleep`, `ss`,
+  `modinfo`, `iptables` and `ip6tables` record their calls and do the least
+  that the installer needs. The two firewall stubs keep the rules of their
+  chain in a file.
 - `dnf`, `yum` and `apt-get` are the real ones, behind a spy that records
   each call.
+- `nvidia-ctk-stub` stands for the NVIDIA Container Toolkit of a GPU AMI,
+  in the one scenario that links it as `nvidia-ctk`.
+
+A scenario changes what a stub answers with a switch, a file in the
+container's `/w/state` that the stub reads: `flaky-downloads` makes the
+first requests of each download fail, `pull-down` every image pull,
+`crash-loop` makes a container restart in a loop, `listeners` gives `ss`
+its output, `slurmctld-address` chooses what the PCS API returns, and
+`prometheus-memory` and `prometheus-rss` what Docker and Prometheus report
+for a running Prometheus. The header of each stub lists its switches.
+Without a switch a stub answers as on a node where nothing is wrong, so a
+new switch changes no other run.
 
 **What the harness can't show.** No container of the stack starts, no systemd
 unit runs, and nothing calls AWS. So it doesn't show that Grafana provisions
-its dashboards, that nginx reaches Grafana, that Prometheus scrapes its
-targets, or that the instance role's permissions are enough. Those need a
-cluster: [test-clusters/](../test-clusters/) creates one.
+its dashboards, that nginx reaches Grafana or that Prometheus scrapes the
+targets on its node: the
+[head node stack smoke test](#head-node-stack-smoke-test) does. It doesn't
+show either that the units run, that Prometheus finds the compute nodes, or
+that the instance role's permissions are enough. Those need a cluster:
+[test-clusters/](../test-clusters/) creates one.
 
 To remove what the harness leaves on the host, the prepared images and the
 two downloads:
@@ -171,6 +208,55 @@ two downloads:
 docker image rm $(docker image ls --filter label=monitoring-installer-test=1 --format '{{.Repository}}:{{.Tag}}')
 rm -r "${XDG_CACHE_HOME:-$HOME/.cache}/aws-parallelcluster-monitoring-tests"
 ```
+
+## Head node stack smoke test
+
+```bash
+.github/ci/smoke-head-stack.sh
+```
+
+It starts the containers of `compose/head.yml` that need no AWS, from the
+working tree: nginx, Grafana, Prometheus, the Pushgateway and
+node_exporter. The tree is rendered as the installer renders it, once for
+ParallelCluster and once for AWS PCS (`smoke-head-stack.sh pcs` runs one of
+them). Then it checks the stack as a local client does, through nginx, and
+prints one `ok` or `FAIL` line per check:
+
+1. nginx serves the landing page;
+2. `/grafana/api/health` answers: nginx reaches Grafana's Unix socket;
+3. the admin signs in with the password file, and Grafana lists exactly
+   the dashboards of the layout, one per JSON file;
+4. Grafana's log has no provisioning error, and both data sources exist;
+5. a query through Grafana's Prometheus data source returns series;
+6. Prometheus is ready, every rule of `prometheus/rules/` is loaded and
+   evaluates without an error, and the configuration loaded;
+7. the targets on the node itself are up;
+8. `/pushgateway/-/ready` answers;
+9. Prometheus runs under the memory limit of `compose/head.yml`: its Go
+   memory limit is 90% of it;
+10. no container restarted or exited;
+11. every `location` of the nginx configuration reaches a service;
+12. no container is on the host network or publishes a port, and the host
+    got no listening socket with the stack.
+
+**Nothing listens on the host.** `compose/head.yml` puts the containers on
+the host network. The test adds a Compose override that puts them in one
+network namespace of their own, which has only a loopback interface, and
+the checks run from a container that joins it. The override also replaces
+the host paths under `/run`, `/etc` and `/var` with directories of a
+temporary one, so the test reads and changes nothing of a node that runs
+the stack. It removes its containers, volumes and files when it ends.
+
+It needs Docker with the Compose plugin (`COMPOSE=<path>` names another
+Compose binary), jq, openssl and ss. With the images on the host it takes
+about a minute and a half. The first run pulls them, about 1.9 GB.
+`SMOKE_PROJECT=<name>` names the Compose project, which is
+`monitoring-smoke-<pid>` otherwise.
+
+**What it doesn't cover:** cloudwatch-exporter and everything that calls
+AWS, so EC2 service discovery, the CloudWatch data source and the Cluster
+Logs dashboard; the systemd units; the installer's own rendering, which the
+harness covers; compute nodes and GPUs.
 
 ## Configuration files, dashboards and links
 
@@ -262,7 +348,7 @@ why `check-pins.py` exists.
 
 | Workflow | When | What |
 |---|---|---|
-| [ci.yml](../.github/workflows/ci.yml) | Every push to `main`, every pull request, and every Monday | Lint; the configuration files; the dashboards and links; the unit tests on Python 3.7, 3.14 and 3.15 and in an Amazon Linux 2 image, which has bash 4.2 and gawk 4.0; the installer harness, set `pr` |
+| [ci.yml](../.github/workflows/ci.yml) | Every push to `main` and every pull request | Lint; the configuration files; the dashboards and links; the unit tests on Python 3.7, on Python 3.14 and in an Amazon Linux 2 image, which has bash 4.2 and gawk 4.0; the installer harness, set `pr`; the head node stack smoke test |
 | [installer-full.yml](../.github/workflows/installer-full.yml) | Every Monday, on demand, and on pushes to `main` and pull requests that change the installer, the AMI build component or the harness | The installer harness, set `full`; the lookup and the download of the latest release from GitHub, with `post-install.sh`'s own functions |
 | [pins.yml](../.github/workflows/pins.yml) | Every Monday, on demand, and on pull requests that change a compose file, `installer/common.sh`, a workflow or the check | `check-pins.py images`; on Mondays and on demand also `check-pins.py upstream` |
 
@@ -273,10 +359,12 @@ no longer serves as pinned, or a pinned version that has a newer release.
 
 ## What no test covers
 
-- The running stack, as said above, and anything that needs AWS:
-  `cognito/setup-grafana-client.sh`, `parallelcluster-setup/build-ami.sh` and
-  the scripts in `test-clusters/`. Of `test-clusters/screenshots.js`, CI
-  checks only that it parses.
+- The parts of the running stack that the smoke test leaves out, as said
+  above, and anything that needs AWS: `cognito/setup-grafana-client.sh`,
+  `parallelcluster-setup/build-ami.sh` and the scripts in `test-clusters/`.
+- A real proxy, a real firewall rule for the instance metadata service and
+  a real GPU: the harness checks the commands that the installer runs and
+  the files that it writes for them.
 - arm64. The harness and its downloads are x86_64 only.
 - The package fallbacks of the installer on a node that has Docker but lacks
   jq or python3.

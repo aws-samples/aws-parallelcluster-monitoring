@@ -791,3 +791,50 @@ restores the job.
 The Slurm snapshot runs each of its commands once a minute. In a unit test
 with 1,000 nodes, 2,000 running and 5,000 pending jobs, one run took about
 1 s on a development host, and `snapshot.json` was 13 MB.
+
+### Clusters with many jobs
+
+The snapshot reads every job that slurmctld holds: `squeue --json` prints
+them all, and the snapshot keeps that document in memory and parses it
+whole, once a minute. So its run time and its memory grow with the number
+of jobs, which Slurm's `MaxJobCount` bounds: 10,000 by default. Measured on
+a development host, with stub commands that print documents built from
+Slurm 26.05 output:
+
+| Jobs, and the share that is pending | Nodes | Size of `squeue --json` | Run time | Peak memory of the snapshot |
+|---|---|---|---|---|
+| 2,000 (50%) | 500 | 18 MB | 0.3 s | 80 MiB |
+| 20,000 (80%) | 1,000 | 172 MB | 2.9 s | 608 MiB |
+| 100,000 (90%) | 2,000 | 849 MB | 13.3 s | 2,912 MiB |
+
+At the default `MaxJobCount`, 10,000 jobs, that is about 1.5 s and
+300 MiB, every minute: about 30 MiB per 1,000 jobs. The figures leave out
+what `squeue` itself and slurmctld need to build the document, which was
+not measured. On AWS PCS the snapshot runs on the login node, where users
+work.
+
+Two time limits bound a run:
+
+- A command that takes more than 30 s is killed (`CALL_TIMEOUT` in
+  `cost/slurm_snapshot.py`) and fails with the code `Timeout`
+  ([Troubleshooting](#troubleshooting)). Only its own data fails. Without
+  `squeue`, the run writes no job series, so the pending reasons and the
+  memory per user and per account have no data, and `slurm_jobs.prom`
+  keeps the job-to-node mapping of the last run that had one.
+- systemd stops a whole run after 150 s (`TimeoutStartSec` of
+  `slurm-snapshot.service`). That run writes nothing, and the timer starts
+  the next one.
+
+The rules count the snapshot as available while `slurm_snapshot.prom` was
+written in the last 150 s. When runs keep failing or keep being stopped,
+it no longer is: the panels that only the snapshot feeds read no data, the
+node states fall back to Slurm's per-partition counts
+([Node states](#node-states)), and the cost collector's `slurm` stage fails
+with `SlurmSnapshotUnavailable`
+([cost-estimates.md](cost-estimates.md#troubleshooting)).
+
+So a cluster that raises `MaxJobCount` far above the default needs a head
+or login node with the memory for the snapshot, next to
+[Prometheus's](../README.md#prometheus-memory-use). Nothing shortens the
+query: the snapshot needs every job, for the pending reasons and for the
+memory per user and per account.

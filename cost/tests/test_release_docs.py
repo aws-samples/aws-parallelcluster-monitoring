@@ -21,10 +21,17 @@
   - The release notes of the release that made these changes print the
     same commands, and what they say the commands print follows from the
     configuration.
-  - The newest section of the CHANGELOG, the release that the snippets
-    name, prints the commands that the README prints, byte for byte, and
-    what it says of its Verify and Check commands follows from the
-    configuration and the scripts.
+  - Every option that post-install.sh lists has a row in the README's
+    table, and every README section that a message of the installer names
+    exists.
+  - The README's paragraph on several AWS PCS login nodes names the two
+    roles that post-install.sh accepts, and docs/slurm-metrics.md gives the
+    two time limits of the Slurm snapshot as the code has them.
+  - The README's proxy section names the file and the Docker drop-in that
+    the installer writes.
+  - The commands that check and change the memory limit, the proxy, the
+    metadata rule, the GPU exporter and the versions are the same blocks
+    wherever the docs print them.
 """
 import glob
 import json
@@ -35,8 +42,7 @@ import subprocess
 import unittest
 
 from . import test_queries as q
-from .test_manual_reload import docs_in_scope, fenced_blocks, read
-from .test_nginx import images
+from .test_manual_reload import OPEN_FENCE, docs_in_scope, fenced_blocks, read
 from .test_units import shell_function
 
 README = os.path.join(q.REPO, "README.md")
@@ -48,6 +54,9 @@ PASSWORD_REFRESH = os.path.join(q.REPO, "custom-metrics", "refresh-grafana-passw
 EXAMPLE_CONFIG = os.path.join(q.REPO, "parallelcluster-setup", "pcluster.yaml")
 COMMON_SH = os.path.join(q.REPO, "installer", "common.sh")
 COMPUTE_POLICY_FILE = os.path.join(q.REPO, "iam", "monitoring-compute-node-policy.json")
+SLURM_METRICS_DOC = os.path.join(q.REPO, "docs", "slurm-metrics.md")
+SNAPSHOT = os.path.join(q.REPO, "cost", "slurm_snapshot.py")
+SNAPSHOT_UNIT = os.path.join(q.REPO, "systemd", "slurm-snapshot.service")
 MANAGED_POLICY = "AmazonSSMManagedInstanceCore"
 COMPUTE_POLICY_ARN = "arn:aws:iam::<account-id>:policy/pcluster-monitoring-compute-nodes"
 
@@ -95,6 +104,40 @@ ROTATE = """aws ssm put-parameter --region <region> --type SecureString --overwr
     --value "$(openssl rand -hex 16)" --query Version --output text"""
 APPLY_PASSWORD = """sudo systemctl start grafana-password-refresh.service
 sudo journalctl -u grafana-password-refresh.service -n 3 --no-pager"""
+# The commands of the sections on the memory limit, the proxy, the metadata
+# rule of AWS PCS login nodes, the GPU exporter and the installed versions.
+MEMORY_SET = "sudo PROMETHEUS_MEMORY_LIMIT=6GB bash /opt/aws-parallelcluster-monitoring/installer/install.sh"
+MEMORY_CHECK = "sudo docker inspect -f '{{.State.OOMKilled}} {{.RestartCount}}' prometheus"
+PROXY_CHECK = """cat /etc/aws-parallelcluster-monitoring/proxy.env
+sudo docker info --format '{{.HTTPSProxy}}'
+curl -s http://127.0.0.1:9090/api/v1/targets | grep -o '"health":"[a-z]*"' | sort | uniq -c"""
+PROXY_SET = "sudo HTTPS_PROXY=http://<proxy>:<port> bash /opt/aws-parallelcluster-monitoring/installer/install.sh"
+PROXY_OFF = """sudo rm -f /etc/aws-parallelcluster-monitoring/proxy.env
+sudo bash /opt/aws-parallelcluster-monitoring/installer/install.sh"""
+IMDS_CHECK = r"""curl -s -o /dev/null -w '%{http_code}\n' --max-time 5 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token
+sudo curl -s -o /dev/null -w '%{http_code}\n' --max-time 5 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token"""
+IMDS_OFF = "sudo systemctl disable --now aws-parallelcluster-monitoring-imds.service"
+GPU_CHECK = """sudo docker inspect -f '{{.Config.Image}}' nvidia-dcgm
+curl -s http://127.0.0.1:9400/metrics | grep -c '^DCGM_FI_PROF_'"""
+VERSIONS = ("curl -s 'http://127.0.0.1:9090/api/v1/query?query="
+            "count%20by%20(version,instance_name)(aws_parallelcluster_monitoring_info)'")
+# The verify commands of the release notes that brought these sections.
+VERIFY_INSTALLER = """sudo docker inspect -f '{{.HostConfig.Memory}}' prometheus
+curl -s http://127.0.0.1:9090/metrics | grep '^go_gc_gomemlimit_bytes'
+curl -s http://127.0.0.1:9090/api/v1/status/config | grep -o 'refresh_interval: [0-9a-z]*' | sort | uniq -c
+grep -v '^#' /var/lib/prometheus/node-exporter/monitoring_version.prom"""
+# A block of the docs that holds one of these words is one of these blocks.
+NAMED_BLOCKS = (
+    ("PROMETHEUS_MEMORY_LIMIT=", (MEMORY_SET,)),
+    (".State.OOMKilled", (MEMORY_CHECK,)),
+    ("proxy.env", (PROXY_CHECK, PROXY_OFF)),
+    ("sudo HTTPS_PROXY=", (PROXY_SET,)),
+    ("169.254.169.254/latest/api/token", (IMDS_CHECK,)),
+    ("aws-parallelcluster-monitoring-imds.service", (IMDS_OFF,)),
+    ("DCGM_FI_PROF_", (GPU_CHECK,)),
+    ("aws_parallelcluster_monitoring_info", (VERSIONS,)),
+    ("monitoring_version.prom", (VERIFY_INSTALLER,)),
+)
 
 
 def queue_lines(text):
@@ -141,6 +184,51 @@ def newest_section():
 def blocks_with(marker):
     """(doc, block) for every fenced block of the docs that holds marker."""
     return [(name, block) for name, text in docs_in_scope() for block in fenced_blocks(text) if marker in block]
+
+
+def headings(text):
+    """(line number, level, title) of every heading of a Markdown text. A
+    line that starts with # inside a fenced block is a comment of the
+    block's code, not a heading."""
+    found = []
+    fence = None
+    for i, line in enumerate(text.split("\n")):
+        m = OPEN_FENCE.match(line)
+        if m and fence is None:
+            fence = m.group(2)[0]
+        elif m and m.group(2)[0] == fence:
+            fence = None
+        elif fence is None:
+            h = re.match(r"(#{1,6}) +(.*?) *$", line)
+            if h:
+                found.append((i, len(h.group(1)), h.group(2)))
+    return found
+
+
+def section(text, title):
+    """The section of a Markdown text with that title: from its heading to
+    the next heading of the same level or of a higher one."""
+    found = headings(text)
+    starts = [n for n, (_, _, name) in enumerate(found) if name == title]
+    if len(starts) != 1:
+        raise AssertionError("%d sections named %r" % (len(starts), title))
+    line, level, _ = found[starts[0]]
+    ends = [i for i, other, _ in found[starts[0] + 1:] if other <= level]
+    lines = text.split("\n")
+    return "\n".join(lines[line:ends[0] if ends else len(lines)])
+
+
+def list_item(text, lead):
+    """The item of a Markdown list that starts with '- **<lead>**', up to
+    the next item of that list."""
+    lines = text.split("\n")
+    starts = [i for i, line in enumerate(lines) if line.startswith("- **%s**" % lead)]
+    if len(starts) != 1:
+        raise AssertionError("%d list items start with %r" % (len(starts), lead))
+    end = starts[0] + 1
+    while end < len(lines) and (lines[end].startswith(" ") or not lines[end]):
+        end += 1
+    return "\n".join(lines[starts[0]:end])
 
 
 class QueuePolicyTest(unittest.TestCase):
@@ -897,6 +985,117 @@ class ReleaseNotesTest(unittest.TestCase):
                 with self.subTest(platform=platform, parameter=parameter):
                     self.assertIn("arn:aws:ssm:<region>:<account-id>:parameter/%s/%s/grafana/%s"
                                   % (platform, cluster, parameter), block)
+
+
+class InstallerOptionsDocsTest(unittest.TestCase):
+
+    def test_every_option_has_a_row_in_the_readme(self):
+        # The options as post-install.sh lists them for an unknown one.
+        messages = re.findall(r"Options: (--role login\|compute, [^\"]*)\"", read(POST_INSTALL))
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(messages[0], messages[1])
+        options = messages[0].split(", ")
+        self.assertEqual(options[:4], ["--role login|compute", "--compute-failure=continue",
+                                       "--prometheus-retention-size=SIZE", "--offline"])
+        self.assertEqual(len(options), 9)
+        # The first cell of each row of the table, in the order of the message.
+        rows = [line for line in section(read(README), "Installer options").split("\n")
+                if re.match(r"\| `--", line)]
+        cells = [re.match(r"\| `([^`]+)` \|", row).group(1).replace("\\|", "|") for row in rows]
+        self.assertEqual(cells, options)
+        for row in rows:
+            # Option, nodes, effect and default: none is empty.
+            columns = [cell.strip() for cell in re.split(r"(?<!\\)\|", row)[1:-1]]
+            with self.subTest(row=columns[0]):
+                self.assertEqual(len(columns), 4)
+                self.assertNotIn("", columns)
+
+    def test_the_messages_name_sections_of_the_readme(self):
+        # "see 'Network requirements' in README.md", in a message of the
+        # installer: the README has a section with that title.
+        titles = [title for _, _, title in headings(read(README))]
+        named = set()
+        for path in (POST_INSTALL, INSTALL_SH, COMMON_SH):
+            named.update(re.findall(r"see '([^']+)' in README\.md", read(path)))
+        self.assertEqual(sorted(named), ["Network requirements", "Prometheus memory use"])
+        for title in sorted(named):
+            with self.subTest(section=title):
+                self.assertEqual(titles.count(title), 1)
+
+
+class LimitsOfScaleDocsTest(unittest.TestCase):
+
+    def test_several_login_nodes_names_both_roles(self):
+        # The two roles that post-install.sh takes.
+        self.assertIn("        login|compute) export MONITORING_ROLE=\"${role}\" ;;", read(POST_INSTALL))
+        item = " ".join(list_item(read(README), "Several login nodes.").split())
+        for role in ("login", "compute"):
+            with self.subTest(role=role):
+                self.assertIn("`--role %s`" % role, item)
+        # One node runs the stack, in a node group of its own.
+        self.assertIn("one login node", item)
+        self.assertIn("node group", item)
+
+    def test_the_snapshot_time_limits_are_the_codes(self):
+        call = re.search(r"^CALL_TIMEOUT = (\d+)\.0$", read(SNAPSHOT), re.M)
+        unit = re.search(r"^TimeoutStartSec=(\d+)$", read(SNAPSHOT_UNIT), re.M)
+        self.assertIsNotNone(call)
+        self.assertIsNotNone(unit)
+        text = " ".join(section(read(SLURM_METRICS_DOC), "Clusters with many jobs").split())
+        self.assertIn("`MaxJobCount`", text)
+        self.assertIn("more than %s s" % call.group(1), text)
+        self.assertIn("after %s s" % unit.group(1), text)
+
+
+class ProxyDocsTest(unittest.TestCase):
+
+    def test_the_proxy_section_names_the_saved_file_and_the_drop_in(self):
+        common = read(COMMON_SH)
+        etc_dir = re.search(r"^MONITORING_ETC_DIR=(\S+)$", common, re.M).group(1)
+        self.assertIn('local file="${MONITORING_ETC_DIR}/proxy.env"', shell_function(common, "_monitoring_proxy"))
+        fallback = shell_function(common, "docker_proxy_fallback")
+        directory = re.search(r"^    local dir=(/etc/systemd/system/docker\.service\.d)$", fallback, re.M)
+        name = re.search(r'^    local dropin="\$\{dir\}/([a-z.-]+\.conf)"', fallback, re.M)
+        self.assertIsNotNone(directory)
+        self.assertIsNotNone(name)
+        text = section(read(README), "Clusters behind a proxy")
+        self.assertIn("`%s/proxy.env`" % etc_dir, text)
+        self.assertIn("`%s/%s`" % (directory.group(1), name.group(1)), text)
+        # The check reads the file, and the way back deletes it.
+        self.assertTrue(PROXY_CHECK.startswith("cat %s/proxy.env\n" % etc_dir))
+        self.assertTrue(PROXY_OFF.startswith("sudo rm -f %s/proxy.env\n" % etc_dir))
+        # The option that sets it, and the hosts that a proxy must allow.
+        self.assertIn("`--proxy=URL`", text)
+        self.assertIn("(#network-requirements)", text)
+
+
+class CommandBlocksTest(unittest.TestCase):
+    """The commands of the sections on the memory limit, the proxy, the
+    metadata rule, the GPU exporter and the versions."""
+
+    def test_the_readme_prints_each_block_once(self):
+        blocks = fenced_blocks(read(README))
+        for block in (MEMORY_SET, MEMORY_CHECK, PROXY_CHECK, PROXY_SET, PROXY_OFF, IMDS_CHECK, IMDS_OFF, GPU_CHECK,
+                      VERSIONS):
+            with self.subTest(block=block.split("\n")[0]):
+                self.assertEqual(blocks.count(block), 1)
+
+    def test_a_block_with_one_of_their_words_is_one_of_them(self):
+        for marker, expected in NAMED_BLOCKS:
+            for name, block in blocks_with(marker):
+                with self.subTest(doc=name, marker=marker):
+                    self.assertIn(block, expected)
+
+    def test_the_blocks_name_what_the_installer_writes(self):
+        common = read(COMMON_SH)
+        self.assertIn('local env_file="${MONITORING_ETC_DIR}/prometheus-memory.env"',
+                      shell_function(common, "prometheus_memory_limit"))
+        self.assertIn('[[ -n "${PROMETHEUS_MEMORY_LIMIT:-}" ]]', shell_function(common, "prometheus_memory_limit"))
+        self.assertIn("readonly VERSION_TEXTFILE=/var/lib/prometheus/node-exporter/monitoring_version.prom", common)
+        self.assertIn(" /var/lib/prometheus/node-exporter/monitoring_version.prom", VERIFY_INSTALLER)
+        self.assertIn("systemctl enable --now aws-parallelcluster-monitoring-imds.service", read(INSTALL_SH))
+        self.assertTrue(os.path.isfile(os.path.join(q.REPO, "systemd", "aws-parallelcluster-monitoring-imds.service")))
+        self.assertIn("container_name: nvidia-dcgm", read(os.path.join(q.REPO, "compose", "compute.gpu.yml")))
 
 
 if __name__ == "__main__":

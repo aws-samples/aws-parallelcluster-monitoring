@@ -444,7 +444,14 @@ The node needs a route to the regional EC2 endpoint, to the PCS endpoint on
 PCS, and to the Pricing endpoint in us-east-1. A cluster in another region
 without a NAT gateway or a proxy lacks the last one.
 
-Behind a proxy, add a drop-in:
+Behind a proxy, the installer gives the collector the proxy that it
+saved: `cluster-cost.service` reads
+`/etc/aws-parallelcluster-monitoring/proxy.env`, which holds the proxy of
+the install's environment or of `--proxy=URL`, with the instance metadata
+service, `localhost` and `127.0.0.1` in `NO_PROXY`. See
+[Clusters behind a proxy](../README.md#clusters-behind-a-proxy) for where
+the proxy comes from, how to check it and how to change it. Releases before
+vNEXT saved no proxy, and the collector needed a drop-in:
 
 ```ini
 # /etc/systemd/system/cluster-cost.service.d/proxy.conf
@@ -453,9 +460,11 @@ Environment=HTTPS_PROXY=http://<proxy>:<port>
 Environment=NO_PROXY=169.254.169.254,localhost,127.0.0.1
 ```
 
-then run `sudo systemctl daemon-reload`. `NO_PROXY` keeps the instance
-metadata requests direct. The installer never writes into
-`cluster-cost.service.d`, so the drop-in survives re-runs. A proxy set in
+followed by `sudo systemctl daemon-reload`. Such a drop-in still works, and
+the installer never writes into `cluster-cost.service.d`, so it survives
+re-runs. Where the saved file names a proxy too, the file's wins: for
+systemd, the settings of an environment file override those of
+`Environment`. A proxy set in
 `/etc/environment` or in a login shell's profile doesn't reach a systemd
 service, although it reached the old cron job on some operating systems.
 
@@ -722,7 +731,9 @@ Upgrading from an earlier release, in place or with a new cluster:
 - Add the new IAM permissions ([IAM](#iam)) before you upgrade, or Spot
   nodes, volumes and PCS node group names read as unpriced or failed until
   you do.
-- A node that reaches AWS through a proxy needs the
+- A node that reaches AWS through a proxy gets it from the installer since
+  vNEXT ([Clusters behind a proxy](../README.md#clusters-behind-a-proxy)).
+  With an earlier release it needs the
   [proxy drop-in](#endpointunreachable-or-timeout).
 - Head and login nodes need `python3` 3.7 or later. The installer installs it
   from the OS repositories when it's missing.
