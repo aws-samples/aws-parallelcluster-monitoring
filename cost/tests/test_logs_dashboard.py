@@ -9,6 +9,10 @@ Earlier installers took NONE for a log group, and each of the dashboard's 7
 Logs panels then failed. These tests run the two functions with bash on temp
 copies of dna.json and logs.json, with a stub aws first on PATH, and check
 that install.sh calls them only on ParallelCluster.
+
+Each load of a Logs panel runs a Logs Insights query, which CloudWatch bills
+for the bytes that it scans. So the dashboard has no automatic refresh and
+opens on the last hour (DashboardDefaultsTest).
 """
 import json
 import os
@@ -175,6 +179,30 @@ class ConfigureLogsDashboardTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, REMOVED)
                 self.assertFalse(os.path.exists(self.dash))
+
+
+class DashboardDefaultsTest(unittest.TestCase):
+    """grafana/dashboards/pcluster/logs.json as the repository has it."""
+
+    def setUp(self):
+        self.dashboard = json.loads(read(LOGS_JSON))
+
+    def test_no_automatic_refresh_and_the_last_hour(self):
+        self.assertEqual(self.dashboard["refresh"], "")
+        self.assertEqual(self.dashboard["time"], {"from": "now-1h", "to": "now"})
+
+    def test_seven_logs_panels_that_say_what_a_load_costs(self):
+        panels = [p for p in q.walk_panels(self.dashboard["panels"]) if p["type"] == "logs"]
+        self.assertEqual(len(panels), 7)
+        self.assertEqual(len(logs_targets(self.dashboard)), 7)
+        for panel in panels:
+            with self.subTest(panel=panel["title"]):
+                self.assertIn("Logs Insights query", panel["description"])
+                self.assertIn("bills", panel["description"])
+
+    def test_a_text_filter_and_no_log_group_selector(self):
+        self.assertEqual([v["name"] for v in self.dashboard["templating"]["list"]], ["search"])
+        self.assertNotIn("selected group", read(LOGS_JSON))
 
 
 class StaticTest(unittest.TestCase):

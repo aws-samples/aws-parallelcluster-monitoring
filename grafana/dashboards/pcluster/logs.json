@@ -4,9 +4,9 @@
   "schemaVersion": 39,
   "editable": true,
   "graphTooltip": 0,
-  "refresh": "30s",
+  "refresh": "",
   "time": {
-    "from": "now-12h",
+    "from": "now-1h",
     "to": "now"
   },
   "tags": ["parallelcluster"],
@@ -86,6 +86,7 @@
     {
       "type": "logs",
       "title": "slurmctld (HeadNode scheduler)",
+      "description": "Each load or refresh of this panel runs one CloudWatch Logs Insights query. The query scans the cluster's whole log group over the dashboard's time range, also when the panel shows only some of its log streams, and CloudWatch bills each GB scanned. So the dashboard doesn't refresh on its own, and it opens on the last hour.",
       "datasource": "cloudwatch",
       "gridPos": { "h": 12, "w": 12, "x": 0, "y": 1 },
       "options": {
@@ -108,6 +109,7 @@
     {
       "type": "logs",
       "title": "slurmd (compute node daemon)",
+      "description": "Each load or refresh of this panel runs one CloudWatch Logs Insights query. The query scans the cluster's whole log group over the dashboard's time range, also when the panel shows only some of its log streams, and CloudWatch bills each GB scanned. So the dashboard doesn't refresh on its own, and it opens on the last hour.",
       "datasource": "cloudwatch",
       "gridPos": { "h": 12, "w": 12, "x": 12, "y": 1 },
       "options": {
@@ -137,6 +139,7 @@
     {
       "type": "logs",
       "title": "clustermgtd (cluster manager)",
+      "description": "Each load or refresh of this panel runs one CloudWatch Logs Insights query. The query scans the cluster's whole log group over the dashboard's time range, also when the panel shows only some of its log streams, and CloudWatch bills each GB scanned. So the dashboard doesn't refresh on its own, and it opens on the last hour.",
       "datasource": "cloudwatch",
       "gridPos": { "h": 12, "w": 12, "x": 0, "y": 14 },
       "options": {
@@ -159,6 +162,7 @@
     {
       "type": "logs",
       "title": "computemgtd (compute health)",
+      "description": "Each load or refresh of this panel runs one CloudWatch Logs Insights query. The query scans the cluster's whole log group over the dashboard's time range, also when the panel shows only some of its log streams, and CloudWatch bills each GB scanned. So the dashboard doesn't refresh on its own, and it opens on the last hour.",
       "datasource": "cloudwatch",
       "gridPos": { "h": 12, "w": 12, "x": 12, "y": 14 },
       "options": {
@@ -188,6 +192,7 @@
     {
       "type": "logs",
       "title": "cfn-init (cluster bootstrap actions)",
+      "description": "Each load or refresh of this panel runs one CloudWatch Logs Insights query. The query scans the cluster's whole log group over the dashboard's time range, also when the panel shows only some of its log streams, and CloudWatch bills each GB scanned. So the dashboard doesn't refresh on its own, and it opens on the last hour.",
       "datasource": "cloudwatch",
       "gridPos": { "h": 12, "w": 12, "x": 0, "y": 27 },
       "options": {
@@ -210,6 +215,7 @@
     {
       "type": "logs",
       "title": "cloud-init (OS / user-data)",
+      "description": "Each load or refresh of this panel runs one CloudWatch Logs Insights query. The query scans the cluster's whole log group over the dashboard's time range, also when the panel shows only some of its log streams, and CloudWatch bills each GB scanned. So the dashboard doesn't refresh on its own, and it opens on the last hour.",
       "datasource": "cloudwatch",
       "gridPos": { "h": 12, "w": 12, "x": 12, "y": 27 },
       "options": {
@@ -238,7 +244,8 @@
     },
     {
       "type": "logs",
-      "title": "Cluster Logs (all streams in selected group)",
+      "title": "All streams of the cluster's log group",
+      "description": "Each load or refresh of this panel runs one CloudWatch Logs Insights query. The query scans the cluster's whole log group over the dashboard's time range, also when the panel shows only some of its log streams, and CloudWatch bills each GB scanned. So the dashboard doesn't refresh on its own, and it opens on the last hour.",
       "datasource": "cloudwatch",
       "gridPos": { "h": 14, "w": 24, "x": 0, "y": 40 },
       "options": {

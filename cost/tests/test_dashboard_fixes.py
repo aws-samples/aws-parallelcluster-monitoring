@@ -5,9 +5,14 @@ promtool runs the R14 and F10 expressions (promtool/dashboard_fixes_test.yml).
 Also Compute Node List: one row for each node with the number of its jobs
 and of their users, the jobs in a table of their own, and no job from a job
 list that is too old. promtool runs those queries
-(promtool/dashboard_queries_test.yml)."""
+(promtool/dashboard_queries_test.yml).
+
+And Storage: the panels read the gauges of the CloudWatch exporter, each a
+Sum or an Average over one period. promtool runs their queries
+(promtool/storage_queries_test.yml)."""
 import json
 import os
+import re
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -44,6 +49,29 @@ PER_NODE = ('(count by (instance_id) (max by (instance_id, %s) (' + JOB_NODES + 
 JOB_ROWS = "max by (instance_id, nodename, jobid, jobname, user) (" + JOB_NODES + ") and on() " + JOBS_FRESH
 NO_JOBS = "No running jobs, or the job list is more than 150 s old"
 
+EXPORTER_CONFIG = os.path.normpath(os.path.join(DASHBOARDS, os.pardir, os.pardir, "cloudwatch-exporter", "config.yml"))
+STORAGE_QUERIES = os.path.join(HERE, "promtool", "storage_queries_test.yml")
+# Storage: bytes and operations per second are the Sum over one period,
+# divided by the period's 60 seconds. EFS has a Sum only for the minutes with
+# traffic, so its panel reads 0 in the others, for the file systems that
+# report their permitted throughput.
+PER_SECOND = "sum by (file_system_id) (%s) / 60"
+EFS_PER_SECOND = "(" + PER_SECOND + ") or (sum by (file_system_id) (aws_efs_permitted_throughput_average) * 0)"
+STORAGE_PER_SECOND = {
+    "FSx Throughput (bytes/sec)": (PER_SECOND, "Bps", ("aws_fsx_data_read_bytes_sum", "aws_fsx_data_write_bytes_sum")),
+    "FSx IOPS": (PER_SECOND, "iops", ("aws_fsx_data_read_operations_sum", "aws_fsx_data_write_operations_sum",
+                                      "aws_fsx_metadata_operations_sum")),
+    "EFS Throughput (bytes/sec)": (EFS_PER_SECOND, "Bps", (
+        "aws_efs_data_read_iobytes_sum", "aws_efs_data_write_iobytes_sum", "aws_efs_metadata_iobytes_sum")),
+}
+# CloudWatch has these for each file server or storage target, in percent.
+STORAGE_HIGHEST = {
+    "CPU Utilization": "aws_fsx_cpuutilization_average",
+    "FSx CPU Utilization %": "aws_fsx_cpuutilization_average",
+    "Disk IOPS Util %": "aws_fsx_disk_iops_utilization_average",
+    "FSx Disk Throughput Utilization %": "aws_fsx_file_server_disk_throughput_utilization_average",
+}
+
 
 def read(*parts):
     with open(os.path.join(DASHBOARDS, *parts)) as f:
@@ -73,6 +101,23 @@ def panel(dashboard, title):
     found = [p for p in panels(dashboard) if p.get("title") == title]
     assert len(found) == 1, title
     return found[0]
+
+
+def exporter_metrics():
+    """{series name: (period_seconds, range_seconds)} for the metrics of
+    cloudwatch-exporter/config.yml. The exporter names a series
+    aws_<namespace>_<metric>_<statistic>, in snake case. Its range is 600 s
+    where the file sets none."""
+    with open(EXPORTER_CONFIG) as f:
+        blocks = re.split(r"^  - aws_namespace: AWS/", f.read(), flags=re.M)[1:]
+    metrics = {}
+    for block in blocks:
+        fields = dict(re.findall(r"^    ([a-z_]+): (.*)$", block, re.M))
+        metric = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", fields["aws_metric_name"]).lower()
+        for statistic in fields["aws_statistics"].strip("[]").split(","):
+            name = "aws_%s_%s_%s" % (block.split("\n")[0].lower(), metric, statistic.strip().lower())
+            metrics[name] = (int(fields["period_seconds"]), int(fields.get("range_seconds", 600)))
+    return metrics
 
 
 class HeadNodeDetailsTest(unittest.TestCase):
@@ -204,13 +249,94 @@ class ClusterSummaryTest(unittest.TestCase):
 
 
 class StorageTest(unittest.TestCase):
-    """EFS "IA" (AC 50): series C asks for the storage class CloudWatch reports."""
+    """The Storage dashboard's queries, against cloudwatch-exporter/config.yml."""
+
+    def setUp(self):
+        self.dashboard = load("storage.json")
+        self.queries = [t["expr"] for p in panels(self.dashboard) for t in p.get("targets") or []]
+        self.metrics = exporter_metrics()
 
     def test_infrequent_access_line(self):
+        # EFS "IA" (AC 50): series C asks for the storage class CloudWatch reports.
         self.assertNotIn("InfrequentAccess", read("storage.json"))
         targets = {t["refId"]: t for t in panel(load("storage.json"), "EFS Storage Bytes")["targets"]}
         self.assertEqual(targets["C"]["expr"], 'aws_efs_storage_bytes_average{storage_class="IA"}')
         self.assertEqual(targets["C"]["legendFormat"], "IA {{file_system_id}}")
+
+    def test_no_rate_of_a_gauge(self):
+        # The exporter's series are gauges. rate() of equal Sums is 0, and a
+        # Sum that falls a little reads as a counter reset.
+        self.assertTrue(self.queries)
+        for expr in self.queries:
+            with self.subTest(expr=expr):
+                self.assertIsNone(re.search(r"\b(rate|irate|increase|delta|deriv)\s*\(", expr))
+
+    def test_sums_divided_by_their_period(self):
+        for title, (form, unit, names) in sorted(STORAGE_PER_SECOND.items()):
+            with self.subTest(panel=title):
+                p = panel(self.dashboard, title)
+                self.assertEqual([t["expr"] for t in p["targets"]], [form % name for name in names])
+                self.assertEqual(p["fieldConfig"]["defaults"]["unit"], unit)
+                for name in names:
+                    self.assertEqual(self.metrics[name][0], 60, name)
+        # No other query divides.
+        divided = [form % name for form, _, names in STORAGE_PER_SECOND.values() for name in names]
+        self.assertEqual([expr for expr in self.queries if "/" in expr and expr not in divided], [])
+
+    def test_one_minute_requested_for_the_one_minute_metrics(self):
+        # With the exporter's default range of 600 s, a minute without a
+        # datapoint repeats the last one: one minute of writing to EFS would
+        # read as ten.
+        for name, (period, seconds) in sorted(self.metrics.items()):
+            with self.subTest(metric=name):
+                self.assertEqual(seconds, 60 if period == 60 else 600)
+        self.assertEqual(sorted(name for name, (period, _) in self.metrics.items() if period != 60),
+                         ["aws_efs_storage_bytes_average"])
+
+    def test_one_list_request_for_each_metric_every_ten_minutes(self):
+        self.assertEqual(len(self.metrics), 17)
+        self.assertNotIn("aws_efs_total_iobytes_sum", self.metrics)
+        with open(EXPORTER_CONFIG) as f:
+            self.assertEqual(re.findall(r"^list_metrics_cache_ttl: (.*)$", f.read(), re.M), ["600"])
+
+    def test_utilization_is_the_highest_of_a_file_system_in_percent(self):
+        for title, name in sorted(STORAGE_HIGHEST.items()):
+            with self.subTest(panel=title):
+                p = panel(self.dashboard, title)
+                self.assertEqual([t["expr"] for t in p["targets"]], ["max by (file_system_id) (%s)" % name])
+                self.assertEqual(p["fieldConfig"]["defaults"]["unit"], "percent")
+        self.assertEqual([expr for expr in self.queries if "* 100" in expr], [])
+
+    def test_stats_name_each_file_system_and_show_no_zero_without_data(self):
+        stats = [p for p in panels(self.dashboard) if p["type"] == "stat"]
+        self.assertEqual(len(stats), 8)
+        for p in stats:
+            with self.subTest(panel=p["title"], y=p["gridPos"]["y"]):
+                self.assertEqual([t["legendFormat"] for t in p["targets"]], ["{{file_system_id}}"])
+                self.assertEqual(p["options"]["textMode"], "value_and_name")
+        self.assertNotIn("noValue", read("storage.json"))
+
+    def test_each_panel_says_where_its_figure_comes_from(self):
+        for p in panels(self.dashboard):
+            if p["type"] in ("row", "text"):
+                continue
+            with self.subTest(panel=p["title"], y=p["gridPos"]["y"]):
+                self.assertIn("Source: ", p["description"])
+                self.assertRegex(p["description"], r"reach the dashboard .* late\.$")
+        about = panels(self.dashboard)[0]
+        self.assertEqual(about["type"], "text")
+        self.assertIn("other clusters", about["options"]["content"])
+
+    def test_the_promtool_cases_run_the_panels_queries(self):
+        with open(STORAGE_QUERIES) as f:
+            tested = set(re.findall(r"^      - expr: (.*)$", f.read(), re.M))
+        for expr in sorted(tested):
+            with self.subTest(expr=expr):
+                self.assertIn(expr, self.queries)
+        for expr in self.queries:
+            if "sum by" in expr or "max by" in expr:
+                with self.subTest(expr=expr):
+                    self.assertIn(expr, tested)
 
 
 if __name__ == "__main__":
