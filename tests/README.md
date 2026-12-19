@@ -148,7 +148,7 @@ in full):
 | `logs` | The Cluster Logs dashboard with CloudWatch logs on and off, and in another partition |
 | `credentials` | The containers' AWS credentials at boot, after the key rotates, and with IMDS down |
 | `slurm-metrics` | The Slurm exporter, native Slurm metrics, and the change between them |
-| `bake`, `offline-boot`, `baked-default` | The AMI build component, and boots from the AMI it bakes, with and without `--offline` |
+| `bake`, `offline-boot`, `baked-default` | The AMI build component, and boots from the AMI it bakes, with and without `--offline`. On a GPU node, also an offline boot that names the dcgm-exporter image |
 | `offline-no-marker`, `offline-latest`, `offline-mismatch`, `offline-head`, `offline-runtime-down`, `offline-gpu-no-toolkit`, `offline-continue` | What `--offline` refuses |
 | `download-retry`, `pull-retry` | Downloads from GitHub and image pulls that fail once, several times and for good: the waits, the messages, and what a failure leaves on the node |
 | `apt-lock` | Ubuntu's bootstrap while another process holds the lock of the package lists and the lock of dpkg |
