@@ -28,9 +28,11 @@ SLUG = "aws-samples/aws-parallelcluster-monitoring"
 # The absolute paths of post-install.sh that the sandbox moves.
 ROOTS = ("/etc/parallelcluster", "/var/log", "/var/lib/prometheus", "/opt", "/home/ubuntu")
 OPTIONS = ("Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, "
-           "--offline")
+           "--offline, --pushgateway=on|off")
 USAGE = "Usage: post-install.sh [ref] [repo_slug] [options]. " + OPTIONS
 RULE = "============================================================="
+# The line above the tail that a failed install prints.
+TAIL = "last 80 lines of the installer's output (the full trace is in %s):"
 LOGGER = "logger -t aws-parallelcluster-monitoring -p user.warning -- "
 RECORD_HEAD = ("# HELP aws_parallelcluster_monitoring_install_failed The monitoring install failed in this "
                "component, and post-install.sh --compute-failure=continue kept the node.\n"
@@ -86,7 +88,7 @@ ID = '#!/bin/bash\ngrep -qxF -- "${1:-}" "${STUB}/users" 2>/dev/null\n'
 # The stand-in for installer/install.sh.
 INSTALLER = r'''#!/bin/bash
 offline="${MONITORING_OFFLINE:-0}" role="${MONITORING_ROLE:-}" size="${PROMETHEUS_RETENTION_SIZE:-}"
-echo "stand-in installer: offline=${offline} role=${role} size=${size}"
+echo "stand-in installer: offline=${offline} role=${role} size=${size} pushgateway=${PUSHGATEWAY:-}"
 echo "files: ${MONITORING_NODE_TYPE_FILE:-none} ${MONITORING_COMPONENT_FILE:-none}"
 for ((i = 1; i <= ${FAKE_LINES:-0}; i++)); do echo "line ${i}"; done
 if [[ -n "${FAKE_NODE_TYPE:-}" ]]; then printf '%s\n' "${FAKE_NODE_TYPE}" > "${MONITORING_NODE_TYPE_FILE}"; fi
@@ -94,6 +96,20 @@ if [[ -n "${FAKE_NODE_TYPE:-}" ]]; then printf '%s\n' "${FAKE_NODE_TYPE}" > "${M
 if [[ -n "${FAKE_COMPONENTS:-}" ]]; then printf '%s\n' ${FAKE_COMPONENTS} > "${MONITORING_COMPONENT_FILE}"; fi
 if [[ -n "${FAKE_EMPTY_COMPONENT_FILE:-}" ]]; then : > "${MONITORING_COMPONENT_FILE}"; fi
 exit "${FAKE_RC:-0}"
+'''
+
+
+# An installer that starts other processes. A child tells whether
+# BASH_XTRACEFD is in its environment: one keeps descriptor 3, and one loses
+# it, as the shell that rpm starts for a package's scriptlet.
+CHILDREN = r'''#!/bin/bash
+echo "its own environment: $(env | grep -c '^BASH_XTRACEFD=')"
+child='echo "$0: BASH_XTRACEFD ${BASH_XTRACEFD-is not in its environment}"'
+bash -c "${child}" kept-descriptor-3
+bash -c "${child}" lost-descriptor-3 3>&-
+( echo "in a subshell" )
+x="$(echo "in a command substitution")"
+echo "${x}"
 '''
 
 
@@ -171,10 +187,15 @@ class PostInstallCase(unittest.TestCase):
         self.assertFalse(os.path.exists(self.home))
         self.assertFalse(os.path.exists(self.log))
 
-    def assert_installed(self, result, handed="offline=0 role= size="):
+    def handoff_trace(self):
+        """The first two lines of the trace: what the bash that runs the
+        installer does before the installer's first command."""
+        return ["+ export -n BASH_XTRACEFD", "+ . %s" % os.path.join(self.home, "installer", "install.sh")]
+
+    def assert_installed(self, result, handed="offline=0 role= size=", pushgateway=""):
         """The install succeeded, and the installer got these values."""
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("stand-in installer: %s\n" % handed, result.stdout)
+        self.assertIn("stand-in installer: %s pushgateway=%s\n" % (handed, pushgateway), result.stdout)
         self.assertEqual(q.read(os.path.join(self.home, "from")), "the tarball\n")
         self.assertEqual(os.listdir(self.box.tmp), [])
 
@@ -249,7 +270,7 @@ class ArgumentsTest(PostInstallCase):
 
     def test_unknown_options_are_refused(self):
         for option in ("--bogus", "--compute-failure=maybe", "--compute-failure", "--prometheus-retention-size=",
-                       "--prometheus-retention-size", "--offline=yes", "-x"):
+                       "--prometheus-retention-size", "--offline=yes", "--pushgateway", "--pushgateway=", "-x"):
             for args in ((option, "localtest"), ("localtest", option)):
                 with self.subTest(args=args):
                     self.assert_refused(self.run_script(*args),
@@ -279,6 +300,36 @@ class ArgumentsTest(PostInstallCase):
 
     def test_an_empty_size_in_the_environment_is_no_size(self):
         self.assert_installed(self.run_script("localtest", PROMETHEUS_RETENTION_SIZE=""))
+
+    def test_the_pushgateway_choice_reaches_the_installer(self):
+        for value in ("on", "off"):
+            with self.subTest(option=value):
+                result = self.run_script("localtest", "--pushgateway=" + value)
+                self.assert_installed(result, pushgateway=value)
+                self.assertEqual(result.stderr, "")
+            with self.subTest(environment=value):
+                self.assert_installed(self.run_script("localtest", PUSHGATEWAY=value), pushgateway=value)
+        # Anywhere among the arguments, as every option.
+        self.assert_installed(self.run_script("--pushgateway=on", "localtest", "example/fork", "--role", "login"),
+                              "offline=0 role=login size=", pushgateway="on")
+
+    def test_without_the_option_the_installer_decides(self):
+        # No choice is handed on: the installer keeps a saved one, or off.
+        for env in ({}, {"PUSHGATEWAY": ""}):
+            with self.subTest(environment=env):
+                self.assert_installed(self.run_script("localtest", **env), pushgateway="")
+
+    def test_the_pushgateway_option_wins_over_the_environment(self):
+        self.assert_installed(self.run_script("localtest", "--pushgateway=off", PUSHGATEWAY="on"), pushgateway="off")
+        self.assert_installed(self.run_script("localtest", "--pushgateway=on", PUSHGATEWAY="maybe"), pushgateway="on")
+
+    def test_another_pushgateway_value_is_refused_before_any_download(self):
+        for value in ("maybe", "ON", "On", "1", "true", "on ", "off;id"):
+            message = "ERROR: --pushgateway must be on or off, not '%s'\n" % value
+            with self.subTest(option=value):
+                self.assert_refused(self.run_script("localtest", "--pushgateway=" + value), message)
+            with self.subTest(environment=value):
+                self.assert_refused(self.run_script("localtest", PUSHGATEWAY=value), message)
 
 
 class ResolveLatestTest(PostInstallCase):
@@ -377,6 +428,19 @@ class DownloadTest(PostInstallCase):
         self.assert_installed(result)
         self.assertEqual(self.box.calls("chown"), ["chown -R ec2-user:ec2-user " + self.home])
 
+    def test_nginxs_key_and_certificate_go_back_to_root(self):
+        # On a head or login node that an earlier run set up: the installer
+        # keeps the key, and it is root's.
+        key = os.path.join(self.home, "nginx", "ssl", "nginx.key")
+        self.box.write(key, "the key of an earlier run\n", 0o600)
+        result = self.run_script("localtest")
+        self.assert_installed(result)
+        self.assertEqual(self.box.calls("chown"), ["chown -R ec2-user:ec2-user " + self.home,
+                                                   "chown -R root:root " + os.path.dirname(key)])
+        # The download doesn't touch it.
+        self.assertEqual(q.read(key), "the key of an earlier run\n")
+        self.assertEqual(stat.S_IMODE(os.stat(key).st_mode), 0o600)
+
 
 class ClusterUserTest(PostInstallCase):
 
@@ -417,14 +481,71 @@ class HandoffTest(PostInstallCase):
         result = self.run_script("localtest", FAKE_LINES="3")
         self.assert_installed(result)
         self.assertEqual(stat.S_IMODE(os.stat(self.log).st_mode), 0o600)
-        log = q.read(self.log)
+        log = q.read(self.log).split("\n")
         self.assertNotIn("an earlier run", log)
-        for line in ("stand-in installer: offline=0 role= size=", "line 1", "line 3"):
-            self.assertIn("\n%s\n" % line, log)
-        # The installer runs under bash -x, and the trace goes to the log.
-        self.assertIn("\n+ echo 'line 3'\n", log)
-        self.assertTrue(log.endswith("\n+ exit 0\n"))
-        self.assertTrue(result.stdout.endswith(log))
+        output = ["stand-in installer: offline=0 role= size= pushgateway=",
+                  "files: %s" % " ".join(re.search(r"^files: (\S+) (\S+)$", result.stdout, re.M).groups()),
+                  "line 1", "line 2", "line 3"]
+        # The installer runs under bash -x. Its output goes to standard
+        # output and to the log; the trace only to the log, which is
+        # root-only. Up to v3.4.4 the trace went to standard output too.
+        self.assertEqual(result.stdout.split("\n")[-len(output) - 1:], output + [""])
+        self.assertEqual([line for line in result.stdout.split("\n") if line.startswith("+")], [])
+        self.assertEqual(result.stderr, "")
+        self.assertEqual([line for line in log if line and not line.startswith("+")], output)
+        trace = [line for line in log if line.startswith("+")]
+        # The bash that runs the installer takes BASH_XTRACEFD out of its
+        # environment, then reads install.sh, whose commands are one level
+        # down in the trace.
+        self.assertEqual(trace[:2], self.handoff_trace())
+        self.assertIn("++ echo 'line 3'", trace)
+        self.assertEqual(trace[-1], "++ exit 0")
+        self.assertGreater(len(trace), 10)
+
+    def test_the_installers_error_output_is_not_traced_either(self):
+        # stderr joins stdout: on standard output and in the log, once.
+        self.tarball({"installer/install.sh": "#!/bin/bash\necho 'to stderr' >&2\necho 'to stdout'\n",
+                      "from": "the tarball\n"})
+        result = self.run_script("localtest")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split("\n")[-3:], ["to stderr", "to stdout", ""])
+        self.assertEqual(result.stderr, "")
+        log = q.read(self.log).split("\n")
+        self.assertEqual([line for line in log if line and not line.startswith("+")], ["to stderr", "to stdout"])
+        self.assertEqual([line for line in log if line.startswith("+")],
+                         self.handoff_trace() + ["++ echo 'to stderr'", "++ echo 'to stdout'"])
+
+    def test_nothing_that_the_installer_starts_finds_the_trace_variable(self):
+        # BASH_XTRACEFD stays with the installer's shell. A bash that finds
+        # it in its environment and has no descriptor 3 prints an error on
+        # its standard error. rpm closes the descriptor before it runs a
+        # package's scriptlet, and /bin/sh is bash on Amazon Linux, RHEL and
+        # Rocky Linux, so with the variable in the installer's environment
+        # each scriptlet of the OS bootstrap printed that line into the
+        # installer's output. This installer has no line about the variable,
+        # as the installer of every release up to v3.4.4: post-install.sh of
+        # the main branch also starts those, on a node whose argument names
+        # an earlier release.
+        self.tarball({"installer/install.sh": CHILDREN, "from": "the tarball\n"})
+        result = self.run_script("localtest")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        output = ["its own environment: 0",
+                  "kept-descriptor-3: BASH_XTRACEFD is not in its environment",
+                  "lost-descriptor-3: BASH_XTRACEFD is not in its environment",
+                  "in a subshell", "in a command substitution"]
+        self.assertEqual(result.stdout.split("\n")[-len(output) - 1:], output + [""])
+        log = q.read(self.log).split("\n")
+        self.assertEqual([line for line in log if line and not line.startswith("+")], output)
+        for text in (result.stdout, "\n".join(log)):
+            self.assertNotIn("invalid value for trace file descriptor", text)
+        # The installer's shell, its subshells and its command substitutions
+        # still trace to the log.
+        trace = [line for line in log if line.startswith("+")]
+        self.assertEqual(trace[:2], self.handoff_trace())
+        for line in ("++ echo 'in a subshell'", "+++ echo 'in a command substitution'",
+                     "++ echo 'in a command substitution'"):
+            self.assertIn(line, trace)
 
     def test_the_exit_status_is_the_installers(self):
         for status in (1, 3, 42):
@@ -497,11 +618,14 @@ class FailureTest(PostInstallCase):
         result = self.run_script("localtest", FAKE_RC="3", FAKE_LINES="100")
         self.assertEqual(result.returncode, 3)
         lines = result.stderr.split("\n")
-        self.assertEqual(lines[:4], [RULE, "monitoring install FAILED with exit 3", "last 80 lines of %s:" % self.log,
-                                     RULE])
+        self.assertEqual(lines[:4], [RULE, "monitoring install FAILED with exit 3", TAIL % self.log, RULE])
+        # The last 80 lines of what the installer printed, and no line of
+        # its trace, which is in the log only.
+        self.assertEqual(lines[4:-1], ["line %d" % i for i in range(21, 101)])
         log = q.read(self.log).split("\n")[:-1]
-        self.assertGreater(len(log), 100)
-        self.assertEqual(lines[4:-1], log[-80:])
+        self.assertGreater(len(log), 200)
+        self.assertIn("++ echo 'line 100'", log)
+        self.assertEqual([line for line in lines if line.startswith("+")], [])
         self.assert_fatal(result, 3, None)
 
     def test_a_failure_is_fatal_by_default_also_on_a_compute_node(self):
@@ -515,7 +639,7 @@ class FailureTest(PostInstallCase):
         result = self.run_script("localtest", "--compute-failure=continue", FAKE_RC="3", FAKE_NODE_TYPE="compute",
                                  FAKE_COMPONENTS="exporters")
         self.assert_kept(result, 3, ["exporters"])
-        self.assertIn("last 80 lines of %s:" % self.log, result.stderr.split("\n"))
+        self.assertIn(TAIL % self.log, result.stderr.split("\n"))
 
     def test_one_series_per_component(self):
         result = self.run_script("localtest", "--compute-failure=continue", FAKE_RC="1", FAKE_NODE_TYPE="compute",
@@ -611,7 +735,7 @@ class OfflineTest(PostInstallCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.split("\n")[0],
                                  "Offline mode: using v9.9 baked into this AMI (%s); no download" % self.home)
-                self.assertIn("\nstand-in installer: offline=1 role= size=\n", result.stdout)
+                self.assertIn("\nstand-in installer: offline=1 role= size= pushgateway=\n", result.stdout)
                 self.assertEqual(self.urls(), [])
                 self.assertEqual(q.read(os.path.join(self.home, "from")), "the AMI\n")
                 self.assertTrue(os.path.exists(os.path.join(self.home, ".ami-bake")))

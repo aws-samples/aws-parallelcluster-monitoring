@@ -125,9 +125,13 @@ On AWS PCS, use `--name "/pcs/<cluster-id>/grafana/cognito"`. To limit
 sign-in to some email domains, add `allowed_domains: "example.com"` to the
 object. To change the parameter later, add `--overwrite`.
 
-The head or login node's role reads the parameter with `ssm:GetParameter`
-and `kms:Decrypt` through SSM. The IAM permissions in the README and in
-[iam/README.md](../iam/README.md) already grant both.
+The head or login node's role reads the parameter with `ssm:GetParameter`,
+which the policies of [iam/README.md](../iam/README.md) allow. The role
+can't create or change the parameter: it is yours to write. The command
+above uses the account's default key for Parameter Store, which asks for no
+KMS permission. If you encrypt the parameter with a customer managed key
+(`--key-id`), the role also needs `kms:Decrypt` on that key; iam/README.md
+says how.
 
 Others can read the parameter too, and the client secret with it:
 - **Every principal of the account that may call `ssm:GetParameter` on
@@ -138,10 +142,14 @@ Others can read the parameter too, and the client secret with it:
   `AmazonSSMManagedInstanceCore`.** That policy allows `ssm:GetParameter`
   on every parameter, and a job can use its compute node's role. Give
   compute nodes the policy of
-  [iam/README.md](../iam/README.md#compute-nodes) instead, which denies
-  this parameter.
+  [iam/README.md](../iam/README.md#compute-nodes) instead, which allows
+  Session Manager and Run Command and denies this parameter. A queue or
+  node group that needs the managed policy for other Systems Manager
+  features gets both policies: the deny still holds.
 - **On AWS PCS, every account on a login node.** It can use the login
-  node's role, and so read and also replace the parameter; see
+  node's role, and so read the parameter. With the policy that
+  `iam/render-policy.sh --platform pcs` renders, it can't replace it; with
+  the permissions that the README listed up to v3.4.4, it can. See
   [IAM instance profile permissions](../README.md#3-iam-instance-profile-permissions)
   in the README.
 
@@ -244,14 +252,16 @@ ParallelCluster and `/pcs/<cluster-id>` on AWS PCS.
   [iam/README.md](../iam/README.md#compute-nodes) for SSM access, which
   denies it.
 - On an AWS PCS login node, every local account can use the node's role,
-  and with it read and replace the parameter: the instance metadata
-  service answers every local process there.
+  and with it read the parameter: the instance metadata service answers
+  every local process there. With the rendered login node policy it can't
+  replace the parameter.
 - At runtime, the installer, and `grafana-cognito-refresh.service` at
   every boot, write it to a file on tmpfs,
-  `/run/grafana-secrets/cognito-client-secret`, with mode 0640 and owner
-  `472:472`, the user that Grafana runs as in its container. The directory
-  is mode 0750 with the same owner. The Grafana container mounts it
-  read-only.
+  `/run/grafana-secrets/cognito-client-secret`, with mode 0640, owner root
+  and group 472, a group that only the Grafana container gets. The
+  directory is mode 0750 with the same owner and group, so Grafana's user
+  can read the files and can't replace them. The Grafana container mounts
+  the directory read-only.
 - The container's configuration references the secret through
   `GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET__FILE`, so `docker inspect` and
   `docker exec grafana env` show only the file's path. The Grafana

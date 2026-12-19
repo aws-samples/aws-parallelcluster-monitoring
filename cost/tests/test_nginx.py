@@ -1,4 +1,5 @@
-"""nginx on head and login nodes (nginx/conf.d/nginx.conf).
+"""nginx on head and login nodes (nginx/conf.d/nginx.conf, and
+nginx/pushgateway.location when the Pushgateway is on).
 
 .github/ci/check-nginx-proxy.py, which CI runs on the output of nginx -T,
 fails when a proxy_pass target isn't the listen address or the Unix socket
@@ -6,8 +7,10 @@ of a service in compose/head.yml. These tests run its scan and its table of
 listen addresses on strings and dicts, without Docker. They also run the
 installer's reload_nginx with bash and a stub docker, and check the
 directory of Grafana's socket, which the check can't see, how the installer
-creates it, the mode of nginx's TLS key, and the image pins of
-compose/*.yml.
+creates it, nginx's TLS key and certificate (the key's mode and owner, and
+that the pair of an earlier run is kept), the image pins of compose/*.yml
+(an exact version and a digest for every image), and the settings that keep
+Grafana from contacting grafana.com on its own.
 """
 import copy
 import glob
@@ -24,21 +27,30 @@ from . import test_queries as q
 from .test_units import shell_function
 
 NGINX_CONF = os.path.join(q.REPO, "nginx", "conf.d", "nginx.conf")
+# The Pushgateway's route, which the installer copies next to nginx.conf
+# only when the Pushgateway is on.
+PUSHGATEWAY_LOCATION = os.path.join(q.REPO, "nginx", "pushgateway.location")
+INCLUDE_LOCATIONS = "include /etc/nginx/conf.d/*.location;"
 SCRIPT = os.path.join(q.REPO, ".github", "ci", "check-nginx-proxy.py")
 COMMON_SH = os.path.join(q.REPO, "installer", "common.sh")
 INSTALL_SH = os.path.join(q.REPO, "installer", "install.sh")
 HEAD_YML = os.path.join(q.REPO, "compose", "head.yml")
 TMPFILES = os.path.join(q.REPO, "systemd", "aws-parallelcluster-monitoring-tmpfiles.conf")
 COGNITO_SH = os.path.join(q.REPO, "custom-metrics", "refresh-grafana-cognito.sh")
+PASSWORD_SH = os.path.join(q.REPO, "custom-metrics", "refresh-grafana-password.sh")
+# The uid of Grafana's user in its image, which owns the socket's
+# directory, and the gid that the stack gives Grafana's files and, through
+# group_add, its container.
+GRAFANA_ID = "472"
 SOCKET_DIR = "/run/aws-parallelcluster-monitoring/grafana"
 SOCKET = SOCKET_DIR + "/grafana.sock"
 SOCKET_TARGET = "http://unix:%s:/" % SOCKET
 COMPOSE_FILES = os.path.join(q.REPO, "compose", "*.yml")
 # nginx's image: the patch release and the digest.
 NGINX_PIN_RE = re.compile(r"nginx:\d+\.\d+\.\d+-alpine@sha256:[0-9a-f]{64}")
-# An image reference that ends in a version of three numbers, with or
-# without a suffix and a digest, or in a digest.
-EXACT_IMAGE_RE = re.compile(r".*(:v?\d+\.\d+\.\d+([-.][0-9A-Za-z.-]+)?(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})")
+# An image reference that names a version of three numbers, with or without
+# a suffix, and then its digest.
+EXACT_IMAGE_RE = re.compile(r".*:v?\d+\.\d+\.\d+([-.][0-9A-Za-z.-]+)?@sha256:[0-9a-f]{64}")
 NOT_A_FORM = "neither http://IP:PORT nor http://unix:PATH:, so it can't be matched to a service of compose/head.yml"
 
 
@@ -61,8 +73,9 @@ def bind(source, target=None, read_only=False):
     return mount
 
 
-# compose/head.yml as `docker compose config --format json` prints it, with
-# the keys that the check reads.
+# compose/head.yml as `docker compose config --format json` prints it with
+# the Pushgateway on (COMPOSE_PROFILES=pushgateway), with the keys that the
+# check reads. HEAD_DEFAULT, below, is the default: without the Pushgateway.
 HEAD = {"services": {
     "pushgateway": {"network_mode": "host", "command": ["--web.listen-address=127.0.0.1:9091"]},
     "prometheus": {"network_mode": "host", "command": [
@@ -84,6 +97,8 @@ HEAD = {"services": {
 }}
 HEAD_LISTENERS = {"unix:" + SOCKET: "grafana", "127.0.0.1:9090": "prometheus",
                   "127.0.0.1:9091": "pushgateway", "127.0.0.1:9106": "cloudwatch-exporter"}
+# Without its profile, Compose has no pushgateway service.
+HEAD_DEFAULT = {"services": {name: svc for name, svc in HEAD["services"].items() if name != "pushgateway"}}
 
 # The last lines of v3.4's nginx.conf before its closing brace.
 V34_BLOCK = ("  \n"
@@ -97,20 +112,75 @@ def location(target):
     return "location /x/ {\n  proxy_pass %s;\n}\n" % target
 
 
+def with_pushgateway_location():
+    """nginx.conf as nginx loads it with the Pushgateway on: the location
+    file in place of the include line."""
+    text = q.read(NGINX_CONF)
+    if text.count(INCLUDE_LOCATIONS) != 1:
+        raise AssertionError("nginx.conf doesn't include the location files once")
+    return text.replace(INCLUDE_LOCATIONS, q.read(PUSHGATEWAY_LOCATION))
+
+
 class RepositoryConfigTest(unittest.TestCase):
 
-    def test_the_three_targets_are_services(self):
-        passed, errors = cnp.check(q.read(NGINX_CONF), HEAD)
+    def test_the_two_targets_are_services(self):
+        # The default: no Pushgateway, and no route to its port.
+        passed, errors = cnp.check(q.read(NGINX_CONF), HEAD_DEFAULT)
+        self.assertEqual(errors, [])
+        self.assertEqual(passed, ["proxy_pass %s: grafana" % SOCKET_TARGET,
+                                  "proxy_pass http://127.0.0.1:9090/: prometheus"])
+        # Outside its comments, nginx.conf doesn't name the Pushgateway's port.
+        self.assertNotIn("9091", " ".join(cnp.tokens(q.read(NGINX_CONF))))
+
+    def test_with_the_pushgateway_on_its_route_is_a_service_too(self):
+        passed, errors = cnp.check(with_pushgateway_location(), HEAD)
         self.assertEqual(errors, [])
         self.assertEqual(passed, ["proxy_pass %s: grafana" % SOCKET_TARGET,
                                   "proxy_pass http://127.0.0.1:9090/: prometheus",
                                   "proxy_pass http://127.0.0.1:9091/: pushgateway"])
 
+    def test_the_pushgateway_route_fails_without_the_pushgateway(self):
+        # With the Pushgateway off, nothing of the stack listens on its
+        # port, and any local account could: nginx would serve that
+        # account's content at Grafana's origin. Up to v3.4.4 the route was
+        # part of nginx.conf.
+        passed, errors = cnp.check(with_pushgateway_location(), HEAD_DEFAULT)
+        self.assertEqual(len(passed), 2)
+        self.assertEqual(errors, ["proxy_pass http://127.0.0.1:9091/: no service of compose/head.yml listens on "
+                                  "127.0.0.1:9091"])
+
+    def test_the_location_file_is_the_route_with_the_local_only_rule(self):
+        code = [line.strip() for line in q.read(PUSHGATEWAY_LOCATION).split("\n")
+                if line.strip() and not line.lstrip().startswith("#")]
+        self.assertEqual(code, ["location /pushgateway/ {", "allow 127.0.0.1;", "allow ::1;", "deny all;",
+                                "proxy_pass http://127.0.0.1:9091/;", "proxy_set_header Host $http_host;", "}"])
+
+    def test_nginx_conf_includes_the_location_files_in_its_https_server(self):
+        servers = re.findall(r"^server \{\n(.*?)^\}", q.read(NGINX_CONF), re.M | re.S)
+        self.assertEqual(len(servers), 2)
+        self.assertNotIn("include", servers[0])
+        self.assertEqual([line.strip() for line in servers[1].split("\n") if line.strip().startswith("include")],
+                         [INCLUDE_LOCATIONS])
+        # In the directory that compose/head.yml mounts as nginx's conf.d,
+        # where the installer copies the file.
+        self.assertIn("      - '__MONITORING_HOME__/nginx/conf.d:/etc/nginx/conf.d/'\n",
+                      service_block(q.read(HEAD_YML), "nginx"))
+        # The image's own nginx.conf includes conf.d/*.conf at the http
+        # level, where a location block would be an error: the file has
+        # another suffix.
+        self.assertFalse(PUSHGATEWAY_LOCATION.endswith(".conf"))
+        self.assertEqual(sorted(os.listdir(os.path.dirname(NGINX_CONF))), ["nginx.conf"])
+
+    def test_the_pushgateway_starts_only_with_its_profile(self):
+        block = service_block(q.read(HEAD_YML), "pushgateway")
+        self.assertIn("    profiles: ['pushgateway']\n", block)
+        self.assertEqual(q.read(HEAD_YML).count("profiles:"), 1)
+
     def test_v3_4_route_fails(self):
         text = q.read(NGINX_CONF)
         text = text[:text.rindex("}")] + V34_BLOCK + "}"
-        passed, errors = cnp.check(text, HEAD)
-        self.assertEqual(len(passed), 3)
+        passed, errors = cnp.check(text, HEAD_DEFAULT)
+        self.assertEqual(len(passed), 2)
         self.assertEqual(errors, ["proxy_pass http://localhost:8080/: " + NOT_A_FORM])
 
 
@@ -315,8 +385,23 @@ class SocketDirectoryTest(unittest.TestCase):
         self.assertEqual([os.path.dirname(path) for path in socket], [self.entries()[1][1]])
 
     def test_owner_is_grafanas_user(self):
-        uid = re.search(r"^GRAFANA_UID=(\d+)$", q.read(COGNITO_SH), re.M).group(1)
-        self.assertEqual(self.entries()[1][3:5], [uid, uid])
+        self.assertEqual(self.entries()[1][3:5], [GRAFANA_ID, GRAFANA_ID])
+
+    def test_grafanas_secrets_are_roots_and_its_group_may_read_them(self):
+        # /run/grafana-secrets: root owns the directory and the files, and
+        # the group that both scripts name is one of the container's.
+        for path in (COGNITO_SH, PASSWORD_SH):
+            with self.subTest(script=os.path.basename(path)):
+                text = q.read(path)
+                self.assertEqual(re.findall(r"^GRAFANA_GID=(\d+)$", text, re.M), [GRAFANA_ID])
+                owners = re.findall(r"^\s*chown (\S+) ", text, re.M)
+                self.assertGreaterEqual(len(owners), 2)
+                self.assertEqual(set(owners), {'"0:${GRAFANA_GID}"'})
+        block = service_block(q.read(HEAD_YML), "grafana")
+        groups = re.search(r"^    group_add:\n((?:      .*\n)+)", block, re.M).group(1)
+        self.assertEqual(re.findall(r"^      - '([^']+)'$", groups, re.M), ["__CREDS_GID__", GRAFANA_ID])
+        # No other service gets that group.
+        self.assertEqual(q.read(HEAD_YML).count("      - '%s'\n" % GRAFANA_ID), 1)
 
     def test_install_order(self):
         lines = [line.strip() for line in q.read(INSTALL_SH).split("\n")]
@@ -398,14 +483,6 @@ V343_TLS_KEY = """openssl req -new -x509 -nodes -newkey rsa:4096 -days 3650 \\
     -out "${nginx_ssl_dir}/nginx.crt" \\
     -config "${nginx_dir}/openssl.cnf" >/dev/null 2>&1
 """
-
-
-def tls_key_block():
-    """The lines of install.sh that create nginx's key and certificate."""
-    lines = q.read(INSTALL_SH).split("\n")
-    start = lines.index('        rm -f "${nginx_ssl_dir}/nginx.key"')
-    end = lines.index('        chmod 0644 "${nginx_ssl_dir}/nginx.crt"')
-    return "\n".join(lines[start:end + 1]) + "\n"
 
 
 def images(text):
@@ -509,7 +586,7 @@ class SocketDirectoryInstallTest(unittest.TestCase):
     def test_the_account_has_grafanas_uid(self):
         # The uid of Grafana's user in its container, and the owner that the
         # tmpfiles.d entry names.
-        uid = re.search(r"^GRAFANA_UID=(\d+)$", q.read(COGNITO_SH), re.M).group(1)
+        uid = GRAFANA_ID
         entry = [line.split() for line in q.read(TMPFILES).split("\n") if line.startswith("d %s " % SOCKET_DIR)]
         self.assertEqual([fields[3:5] for fields in entry], [[uid, uid]])
         account = shell_function(q.read(COMMON_SH), "add_grafana_socket_owner")
@@ -517,99 +594,363 @@ class SocketDirectoryInstallTest(unittest.TestCase):
         self.assertEqual(PASSWD.split()[-1], uid)
 
 
-class TlsKeyTest(unittest.TestCase):
-    """nginx's TLS key is created with mode 0600 on every OpenSSL. OpenSSL
-    1.0.2, on Amazon Linux 2, creates it with the process umask, 0644 under
-    the usual 022, and writes over an existing key in place. The lines of
-    install.sh run here with a stub openssl that writes its files that way."""
+# hostname -f prints $STUB/host-name and hostname -I $STUB/addresses; each
+# fails without its file, as on a node without a name or an address.
+STUB_HOSTNAME = r"""#!/bin/sh
+case "$1" in
+    -f) [ -e "$STUB/host-name" ] || exit 1; cat "$STUB/host-name" ;;
+    -I) [ -e "$STUB/addresses" ] || exit 1; cat "$STUB/addresses" ;;
+    *) exit 1 ;;
+esac
+"""
+# Logs its arguments to $STUB/chown.log and changes nothing: the tests don't
+# run as root.
+STUB_CHOWN = '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$STUB/chown.log"\n'
+# The real openssl, with a 2048-bit key in place of the installer's 4096-bit
+# one, so that a new pair takes a fraction of a second.
+OPENSSL_2048 = r"""#!/bin/bash
+args=()
+for arg in "$@"; do
+    if [[ "${arg}" == rsa:4096 ]]; then arg=rsa:2048; fi
+    args+=("${arg}")
+done
+exec "${REAL_OPENSSL}" "${args[@]}"
+"""
+TLS_KEPT = "[monitoring-install] Kept nginx's TLS key and certificate: the node's names and addresses are unchanged\n"
+TLS_CREATED = "[monitoring-install] Created a new TLS key and certificate for nginx (SANs: localhost, %s, 127.0.0.1, %s)\n"
+OPENSSL_CNF = os.path.join(q.REPO, "nginx", "openssl.cnf")
+
+
+class TlsCase(unittest.TestCase):
+    """install_nginx_tls of installer/common.sh, on a temp nginx directory
+    with the repository's openssl.cnf, with stubs of hostname and chown."""
 
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir)
         self.bin = os.path.join(self.dir, "bin")
-        self.ssl = os.path.join(self.dir, "nginx", "ssl")
-        os.makedirs(self.bin)
-        os.makedirs(self.ssl)
-        with open(os.path.join(self.bin, "openssl"), "w") as f:
-            f.write(STUB_OPENSSL)
-        os.chmod(os.path.join(self.bin, "openssl"), 0o755)
+        self.nginx = os.path.join(self.dir, "nginx")
+        self.ssl = os.path.join(self.nginx, "ssl")
+        self.key = os.path.join(self.ssl, "nginx.key")
+        self.crt = os.path.join(self.ssl, "nginx.crt")
+        self.tmp = os.path.join(self.dir, "tmp")
+        for d in (self.bin, self.nginx, self.tmp):
+            os.makedirs(d)
+        shutil.copy(OPENSSL_CNF, os.path.join(self.nginx, "openssl.cnf"))
+        self.stub("hostname", STUB_HOSTNAME)
+        self.stub("chown", STUB_CHOWN)
+        self.put("host-name", "node1.example.internal\n")
+        self.put("addresses", "10.0.0.11 10.0.0.12 \n")
 
-    def create(self, block):
-        """Run block as install.sh does, under umask 022. Returns the result
-        and the modes of the key and the certificate."""
-        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"])
-        result = subprocess.run(
-            ["bash", "-c", 'set -euo pipefail\numask 022\nnginx_dir="$1/nginx"\nnginx_ssl_dir="$1/nginx/ssl"\n'
-             + block + 'umask\n', "_", self.dir],
+    def stub(self, name, text):
+        path = os.path.join(self.bin, name)
+        with open(path, "w") as f:
+            f.write(text)
+        os.chmod(path, 0o755)
+
+    def put(self, name, text):
+        with open(os.path.join(self.dir, name), "w") as f:
+            f.write(text)
+
+    def install(self, options=(), **extra):
+        """Run the function under umask 022, then print the umask."""
+        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], STUB=self.dir, TMPDIR=self.tmp,
+                   **extra)
+        return subprocess.run(
+            ["bash"] + list(options) + ["-c", '. "$1/installer/common.sh"\numask 022\ninstall_nginx_tls "$2"\numask\n',
+                                        "_", q.REPO, self.nginx],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=env)
-        return result, tuple(stat.S_IMODE(os.stat(os.path.join(self.ssl, name)).st_mode)
-                             for name in ("nginx.key", "nginx.crt"))
+
+    def modes(self):
+        return tuple(stat.S_IMODE(os.stat(path).st_mode) for path in (self.key, self.crt))
+
+    def chowns(self):
+        path = os.path.join(self.dir, "chown.log")
+        return q.read(path).split("\n")[:-1] if os.path.exists(path) else []
+
+
+class TlsKeyTest(TlsCase):
+    """nginx's TLS key is created with mode 0600 on every OpenSSL. OpenSSL
+    1.0.2, on Amazon Linux 2, creates it with the process umask, 0644 under
+    the usual 022, and writes over an existing key in place. The function
+    runs here with a stub openssl that writes its files that way, and knows
+    no other command, so every run makes a new pair."""
+
+    def setUp(self):
+        super().setUp()
+        self.stub("openssl", STUB_OPENSSL)
 
     def leave_files(self, mode):
         """A key and a certificate of an earlier run. Returns the key's inode."""
-        for name in ("nginx.key", "nginx.crt"):
-            path = os.path.join(self.ssl, name)
+        os.makedirs(self.ssl)
+        for path in (self.key, self.crt):
             with open(path, "w") as f:
                 f.write("earlier\n")
             os.chmod(path, mode)
-        return os.stat(os.path.join(self.ssl, "nginx.key")).st_ino
+        return os.stat(self.key).st_ino
 
     def test_a_new_key(self):
-        result, modes = self.create(tls_key_block())
+        result = self.install()
         self.assertEqual((result.returncode, result.stderr), (0, ""))
-        self.assertEqual(modes, (0o600, 0o644))
+        self.assertEqual(self.modes(), (0o600, 0o644))
         # The installer's own umask is unchanged.
-        self.assertEqual(result.stdout, "0022\n")
+        self.assertEqual(result.stdout, TLS_CREATED % ("node1.example.internal", "10.0.0.11") + "0022\n")
 
     def test_a_world_readable_key_of_an_earlier_run_is_replaced(self):
         inode = self.leave_files(0o644)
-        key = os.path.join(self.ssl, "nginx.key")
         # The earlier key stays open during the run. Its inode is then still
         # in use, so the new key can't get the same number: ext4 gives a
         # freed inode number to the next file created.
-        with open(key) as earlier:
-            result, modes = self.create(tls_key_block())
+        with open(self.key) as earlier:
+            result = self.install()
             self.assertEqual((result.returncode, result.stderr), (0, ""))
-            self.assertEqual(modes, (0o600, 0o644))
+            self.assertEqual(self.modes(), (0o600, 0o644))
             self.assertEqual(os.fstat(earlier.fileno()).st_ino, inode)
-            self.assertNotEqual(os.stat(key).st_ino, inode)
+            self.assertNotEqual(os.stat(self.key).st_ino, inode)
             # The earlier file was removed, not written over.
             self.assertEqual(earlier.read(), "earlier\n")
-        self.assertEqual(q.read(key), "")
+        self.assertEqual(q.read(self.key), "")
 
     def test_v343_left_the_key_world_readable(self):
         # The negative control: the stub shows the defect with v3.4.3's lines.
-        result, modes = self.create(V343_TLS_KEY)
+        os.makedirs(self.ssl)
+        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], STUB=self.dir)
+        result = subprocess.run(
+            ["bash", "-c", 'set -euo pipefail\numask 022\nnginx_dir="$1"\nnginx_ssl_dir="$1/ssl"\n' + V343_TLS_KEY,
+             "_", self.nginx],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(modes, (0o644, 0o644))
+        self.assertEqual(self.modes(), (0o644, 0o644))
 
-    def test_the_lines_of_install_sh(self):
-        lines = [line.strip() for line in tls_key_block().split("\n")[:-1]]
-        self.assertEqual(lines[:3], ['rm -f "${nginx_ssl_dir}/nginx.key"', "(", "umask 077"])
-        self.assertTrue(lines[3].startswith("openssl req "), lines[3])
-        self.assertEqual(lines[-2:], [")", 'chmod 0644 "${nginx_ssl_dir}/nginx.crt"'])
-        self.assertIn('-keyout "${nginx_ssl_dir}/nginx.key" \\', lines)
-        # No other command creates a key, and the directory's owner is set
-        # after the key exists, as before.
+    def test_the_key_and_the_certificate_go_to_root(self):
+        # Up to v3.4.4 the installer gave both to the cluster's default user.
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.chowns(), ["root:root %s %s %s" % (self.ssl, self.key, self.crt)])
+        self.assertEqual(stat.S_IMODE(os.stat(self.ssl).st_mode), 0o755)
+
+    def test_a_failed_openssl_stops_the_install(self):
+        self.stub("openssl", "#!/bin/sh\nexit 1\n")
+        result = self.install()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "[monitoring-install][ERROR] Could not create nginx's TLS key and "
+                                        "certificate (openssl req failed)\n")
+        self.assertEqual(os.listdir(self.tmp), [])
+
+    def test_install_sh_calls_the_function_and_creates_no_key_itself(self):
         code = [line.strip() for line in q.read(INSTALL_SH).split("\n")]
-        self.assertEqual(len([line for line in code if line.startswith("openssl req ")]), 1)
-        end = code.index('chmod 0644 "${nginx_ssl_dir}/nginx.crt"')
-        self.assertEqual(code[end + 1], 'chown -R "${PLATFORM_USER}:${PLATFORM_USER}" "${nginx_ssl_dir}"')
+        self.assertEqual(code.count('install_nginx_tls "${MONITORING_HOME}/nginx"'), 1)
+        composes = [i for i, line in enumerate(code) if line.startswith("docker compose")]
+        self.assertLess(code.index('install_nginx_tls "${MONITORING_HOME}/nginx"'), composes[0])
+        self.assertEqual([line for line in code if line.startswith("openssl req ") or "openssl.cnf" in line], [])
+        # One command creates a key, in a subshell under umask 077, after
+        # the earlier pair is removed.
+        function = [line.strip() for line in shell_function(q.read(COMMON_SH), "install_nginx_tls").split("\n")]
+        self.assertEqual(len([line for line in q.read(COMMON_SH).split("\n")
+                              if line.strip().startswith("openssl req ")]), 1)
+        i = function.index("umask 077")
+        self.assertEqual(function[i - 2:i], ['rm -f "${key}" "${crt}"', "if ! ("])
+        self.assertTrue(function[i + 1].startswith("openssl req "), function[i + 1])
+
+    def test_no_script_leaves_the_key_with_the_default_user(self):
+        # Both scripts give the tree to the default user, and right after
+        # that the key's directory back to root.
+        give_back = ['if [[ -d "${MONITORING_HOME}/nginx/ssl" ]]; then',
+                     'chown -R root:root "${MONITORING_HOME}/nginx/ssl"', "fi"]
+        for path, tree in ((INSTALL_SH, 'chown "${PLATFORM_USER}:${PLATFORM_USER}" -R "${MONITORING_HOME}"'),
+                           (os.path.join(q.REPO, "post-install.sh"),
+                            'chown -R "${CLUSTER_USER}:${CLUSTER_USER}" "${MONITORING_HOME}"')):
+            with self.subTest(script=os.path.basename(path)):
+                code = [line.strip() for line in q.read(path).split("\n")
+                        if line.strip() and not line.strip().startswith("#")]
+                i = code.index(tree)
+                self.assertEqual(code[i + 1:i + 4], give_back)
+                # And no other command changes the owner of the tree's files.
+                self.assertEqual([line for line in code if line.startswith("chown ") and "MONITORING_HOME" in line],
+                                 [tree, give_back[1]])
+
+
+class TlsKeepTest(TlsCase):
+    """With the real openssl: the key and certificate of an earlier run stay
+    while they are good. Up to v3.4.4 every installer run made a new pair."""
+
+    def setUp(self):
+        super().setUp()
+        self.stub("openssl", OPENSSL_2048)
+        self.real = shutil.which("openssl")
+        self.assertIsNotNone(self.real, "these tests need openssl")
+
+    def install(self, options=()):
+        return super().install(options, REAL_OPENSSL=self.real)
+
+    def pair(self):
+        """The bytes of the key and of the certificate."""
+        found = []
+        for path in (self.key, self.crt):
+            with open(path, "rb") as f:
+                found.append(f.read())
+        return tuple(found)
+
+    def names(self):
+        """The certificate's subject alternative names."""
+        text = subprocess.run([self.real, "x509", "-noout", "-text", "-in", self.crt], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True, check=True).stdout
+        line = text.split("X509v3 Subject Alternative Name:")[1].split("\n")[1]
+        return sorted(name.strip() for name in line.split(","))
+
+    def created(self, result, host="node1.example.internal", address="10.0.0.11"):
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout, TLS_CREATED % (host, address) + "0022\n")
+
+    def kept(self, result):
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout, TLS_KEPT + "0022\n")
+
+    def new_pair(self, days, key=None):
+        """Write a pair for this node's names, as the installer does, valid
+        for days."""
+        conf = os.path.join(self.dir, "test.cnf")
+        with open(conf, "w") as f:
+            f.write(q.read(OPENSSL_CNF) + "\nDNS.1=localhost\nDNS.2=node1.example.internal\nIP.1=127.0.0.1\n"
+                    "IP.2=10.0.0.11\n")
+        os.makedirs(self.ssl, exist_ok=True)
+        subprocess.run([self.real, "req", "-new", "-x509", "-nodes", "-newkey", "rsa:2048", "-days", str(days),
+                        "-keyout", key or self.key, "-out", self.crt, "-config", conf],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        os.chmod(key or self.key, 0o600)
+
+    def test_the_first_run_creates_them_for_the_nodes_names(self):
+        self.created(self.install())
+        self.assertEqual(self.names(), ["DNS:localhost", "DNS:node1.example.internal", "IP Address:10.0.0.11",
+                                        "IP Address:127.0.0.1"])
+        self.assertEqual(self.modes(), (0o600, 0o644))
+
+    def test_a_second_run_keeps_them(self):
+        self.created(self.install())
+        before, inode = self.pair(), os.stat(self.key).st_ino
+        for _ in range(2):
+            self.kept(self.install())
+            self.assertEqual(self.pair(), before)
+            self.assertEqual(os.stat(self.key).st_ino, inode)
+            self.assertEqual(self.modes(), (0o600, 0o644))
+        # Each run gives them to root, whoever had them.
+        self.assertEqual(self.chowns(), ["root:root %s %s %s" % (self.ssl, self.key, self.crt)] * 3)
+
+    def test_a_pair_that_an_earlier_release_made_is_kept(self):
+        # A valid pair for the same names, however it got there: v3.4.4
+        # wrote the same names into the same template.
+        self.new_pair(3650)
+        before = self.pair()
+        self.kept(self.install())
+        self.assertEqual(self.pair(), before)
+
+    def test_a_new_name_or_address_replaces_them(self):
+        self.created(self.install())
+        first = self.pair()
+        self.put("host-name", "node2.example.internal\n")
+        self.created(self.install(), host="node2.example.internal")
+        second = self.pair()
+        self.assertNotEqual(second[0], first[0])
+        self.assertEqual(self.names(), ["DNS:localhost", "DNS:node2.example.internal", "IP Address:10.0.0.11",
+                                        "IP Address:127.0.0.1"])
+        self.put("addresses", "10.0.0.15\n")
+        self.created(self.install(), host="node2.example.internal", address="10.0.0.15")
+        self.assertNotEqual(self.pair()[0], second[0])
+        self.assertIn("IP Address:10.0.0.15", self.names())
+        self.kept(self.install())
+
+    def test_a_key_that_is_not_the_certificates_is_replaced(self):
+        self.created(self.install())
+        certificate = self.pair()[1]
+        # Another key in its place, and then the first certificate again.
+        other = os.path.join(self.dir, "other.key")
+        self.new_pair(3650, key=other)
+        os.replace(other, self.key)
+        with open(self.crt, "wb") as f:
+            f.write(certificate)
+        self.created(self.install())
+        self.assertNotEqual(self.pair()[1], certificate)
+        self.kept(self.install())
+
+    def test_a_certificate_near_its_end_is_replaced(self):
+        for days, replaced in ((20, True), (29, True), (40, False)):
+            with self.subTest(days_left=days):
+                self.new_pair(days)
+                before = self.pair()
+                result = self.install()
+                if replaced:
+                    self.created(result)
+                    self.assertNotEqual(self.pair()[0], before[0])
+                else:
+                    self.kept(result)
+                    self.assertEqual(self.pair(), before)
+
+    def test_a_key_that_others_could_read_is_replaced(self):
+        # As releases up to v3.4.1 left it on Amazon Linux 2: such a key is
+        # replaced, not only protected.
+        for mode in (0o644, 0o640, 0o604):
+            with self.subTest(mode=oct(mode)):
+                self.new_pair(3650)
+                os.chmod(self.key, mode)
+                before = self.pair()
+                self.created(self.install())
+                self.assertNotEqual(self.pair()[0], before[0])
+                self.assertEqual(self.modes(), (0o600, 0o644))
+
+    def test_a_broken_or_missing_file_is_replaced(self):
+        self.created(self.install())
+        for label, damage in (("no certificate", lambda: os.remove(self.crt)),
+                              ("no key", lambda: os.remove(self.key)),
+                              ("an empty key", lambda: open(self.key, "w").close()),
+                              ("a certificate that is not one", lambda: self.put("nginx/ssl/nginx.crt", "x\n"))):
+            with self.subTest(damage=label):
+                damage()
+                self.created(self.install())
+                self.kept(self.install())
+
+    def test_a_node_without_a_name_or_an_address(self):
+        os.remove(os.path.join(self.dir, "host-name"))
+        os.remove(os.path.join(self.dir, "addresses"))
+        self.created(self.install(), host="n/a", address="n/a")
+        self.assertEqual(self.names(), ["DNS:localhost", "IP Address:127.0.0.1"])
+        self.kept(self.install())
+
+    def test_the_template_is_not_changed(self):
+        # Up to v3.4.4 the installer appended the names to it at every run.
+        template = q.read(OPENSSL_CNF)
+        self.created(self.install())
+        self.kept(self.install())
+        self.assertEqual(q.read(os.path.join(self.nginx, "openssl.cnf")), template)
+        self.assertTrue(template.rstrip("\n").endswith("[alt_names]"))
+        # The private copy is gone.
+        self.assertEqual(os.listdir(self.tmp), [])
+
+    def test_the_trace_shows_no_part_of_the_key(self):
+        self.created(self.install())
+        result = self.install(options=["-x"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(TLS_KEPT, result.stdout)
+        self.assertIn("+ nginx_tls_is_current ", result.stderr)
+        self.assertNotIn("Modulus=", result.stderr)
+        self.assertNotIn("openssl rsa", result.stderr)
+        # Tracing is on again afterwards.
+        self.assertIn("+ chmod 0600 %s\n" % self.key, result.stderr)
 
 
 class ImagePinTest(unittest.TestCase):
     """Compose pulls an image only when the node doesn't have it, so a tag
     that moves leaves a node at the image of its first install through
     every upgrade: nginx:1.30-alpine stayed at 1.30.8 on nodes installed
-    before 1.30.9. Every image names an exact version, and nginx its digest
-    too, so an upgrade ends with the images that the release names."""
+    before 1.30.9. And a registry lets a tag be pushed again with other
+    content. Every image names an exact version and its digest, so an
+    upgrade ends with the images that the release names."""
 
     def test_nginx_is_pinned_by_patch_release_and_digest(self):
         nginx = re.findall(r"^    image: (\S+)$", service_block(q.read(HEAD_YML), "nginx"), re.M)
         self.assertEqual(len(nginx), 1)
         self.assertIsNotNone(NGINX_PIN_RE.fullmatch(nginx[0]), nginx[0])
 
-    def test_every_image_names_an_exact_version(self):
+    def test_every_image_names_an_exact_version_and_its_digest(self):
         found = []
         for path in sorted(glob.glob(COMPOSE_FILES)):
             for image in images(q.read(path)):
@@ -628,6 +969,84 @@ class ImagePinTest(unittest.TestCase):
         for image in ("nginx:1.30.9-alpine", "nginx:1.30-alpine@sha256:" + "0" * 64, "nginx@sha256:" + "0" * 64):
             with self.subTest(image=image):
                 self.assertIsNone(NGINX_PIN_RE.fullmatch(image))
+
+    def test_a_version_without_a_digest_and_a_digest_without_a_version_fail(self):
+        # How every image but nginx and dcgm-exporter was pinned up to v3.4.4.
+        for image in ("prom/prometheus:v3.16.0", "grafana/grafana:13.3.2", "prom/pushgateway:v1.11.4",
+                      "quay.io/prometheus/node-exporter:v1.13.1", "prom/cloudwatch-exporter:v0.19.0",
+                      "nginx:1.30.9-alpine", "nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0",
+                      "nginx@sha256:" + "0" * 64, "prom/prometheus:v3.16.0@sha256:" + "0" * 63,
+                      "prom/prometheus:v3.16.0@sha512:" + "0" * 64):
+            with self.subTest(image=image):
+                self.assertIsNone(EXACT_IMAGE_RE.fullmatch(image))
+        for image in ("prom/prometheus:v3.16.0@sha256:" + "0" * 64,
+                      "nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0@sha256:" + "a" * 64,
+                      "nginx:1.30.9-alpine@sha256:" + "f" * 64):
+            with self.subTest(image=image):
+                self.assertIsNotNone(EXACT_IMAGE_RE.fullmatch(image))
+
+
+# The apps that Grafana downloads at its first start, next to Metrics
+# Drilldown, unless they are disabled.
+OTHER_APPS = ["grafana-advisor-app", "grafana-exploretraces-app", "grafana-lokiexplore-app", "grafana-pyroscope-app"]
+PREINSTALL_RE = re.compile(r"grafana-metricsdrilldown-app@\d+\.\d+\.\d+")
+
+
+def grafana_environment():
+    """{name: value} of the grafana service's environment in compose/head.yml."""
+    return dict(re.findall(r"^      - '([A-Z0-9_]+)=([^']*)'$", service_block(q.read(HEAD_YML), "grafana"), re.M))
+
+
+class GrafanaSettingsTest(unittest.TestCase):
+    """What Grafana does on its own unless compose/head.yml says otherwise:
+    it reports its usage to stats.grafana.org, asks grafana.com for newer
+    versions every 10 minutes, downloads five app plugins at whatever
+    version is current, sends its session cookie without the Secure
+    attribute, and logs two errors at every start because two provisioning
+    directories are missing."""
+
+    def setUp(self):
+        self.env = grafana_environment()
+
+    def test_no_usage_report_and_no_update_check(self):
+        for name in ("GF_ANALYTICS_REPORTING_ENABLED", "GF_ANALYTICS_CHECK_FOR_UPDATES",
+                     "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES", "GF_PLUGINS_PREINSTALL_AUTO_UPDATE"):
+            with self.subTest(setting=name):
+                self.assertEqual(self.env.get(name), "false")
+
+    def test_one_app_is_preinstalled_at_a_fixed_version(self):
+        self.assertIsNotNone(PREINSTALL_RE.fullmatch(self.env.get("GF_PLUGINS_PREINSTALL", "")),
+                             self.env.get("GF_PLUGINS_PREINSTALL"))
+        for value in ("", "grafana-metricsdrilldown-app", "grafana-metricsdrilldown-app@latest",
+                      "grafana-metricsdrilldown-app@3.4", "grafana-metricsdrilldown-app@3.4.0,grafana-pyroscope-app",
+                      "grafana-pyroscope-app@3.2.2"):
+            with self.subTest(value=value):
+                self.assertIsNone(PREINSTALL_RE.fullmatch(value))
+
+    def test_the_four_other_apps_are_not_loaded(self):
+        self.assertEqual(self.env.get("GF_PLUGINS_DISABLE_PLUGINS", "").split(","), OTHER_APPS)
+        self.assertNotIn(self.env["GF_PLUGINS_PREINSTALL"].split("@")[0], OTHER_APPS)
+
+    def test_the_session_cookie_is_secure(self):
+        self.assertEqual(self.env.get("GF_SECURITY_COOKIE_SECURE"), "true")
+        # Which holds only while nginx serves Grafana over HTTPS alone: the
+        # port 80 server redirects, and proxies nothing.
+        servers = re.findall(r"^server \{\n(.*?)^\}", q.read(NGINX_CONF), re.M | re.S)
+        self.assertEqual(len(servers), 2)
+        self.assertIn("listen 80 default_server;", servers[0])
+        self.assertIn("return 301 https://$host$request_uri;", servers[0])
+        self.assertNotIn("proxy_pass", servers[0])
+        self.assertIn("listen 443 ssl;", servers[1])
+        self.assertIn("location /grafana/ {", servers[1])
+
+    def test_the_two_provisioning_directories_exist(self):
+        # Grafana's provisioning directory is the tree's grafana directory.
+        self.assertIn("      - '__MONITORING_HOME__/grafana:/etc/grafana/provisioning'\n",
+                      service_block(q.read(HEAD_YML), "grafana"))
+        for name in ("plugins", "alerting"):
+            with self.subTest(directory=name):
+                # Only a file that Grafana doesn't read as provisioning.
+                self.assertEqual(os.listdir(os.path.join(q.REPO, "grafana", name)), ["README.md"])
 
 
 class ReloadNginxTest(unittest.TestCase):

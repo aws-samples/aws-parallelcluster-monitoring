@@ -14,9 +14,7 @@ dnf -y install dnf-plugins-core
 dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
 
 # Import Docker's GPG key before dnf verifies packages, as rhel9.sh does.
-# Unlike rhel9.sh there is no fallback that turns gpgcheck off: that works
-# around a GPGME failure on some RHEL 9 AMIs (issue #41), and EL10's rpm
-# verifies signatures with rpm-sequoia. A failed import fails the install.
+# A failed import fails the install: nothing turns gpgcheck off.
 rpm --import https://download.docker.com/linux/centos/gpg
 
 # Docker's iptables rules need netfilter modules (xt_conntrack, xt_addrtype,

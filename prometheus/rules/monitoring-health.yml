@@ -8,13 +8,17 @@
 groups:
   - name: monitoring_health
     rules:
-      # A running compute node whose node_exporter doesn't answer. EC2 service
-      # discovery finds every running compute instance by its tags, whether or
-      # not its install worked, so a node without monitoring shows up as a
-      # down ec2_instances target on port 9100. Causes: a failed install kept
-      # by post-install.sh --compute-failure=continue, a queue or node group
-      # that doesn't run the installer, or a security group that blocks port
-      # 9100 from the head or login node.
+      # A running compute node whose node_exporter gives Prometheus no
+      # scrape. EC2 service discovery finds every running compute instance by
+      # its tags, whether or not its install worked, so a node without
+      # monitoring shows up as a down ec2_instances target on port 9100.
+      # Causes: a failed install kept by post-install.sh
+      # --compute-failure=continue, a queue or node group that doesn't run
+      # the installer, a security group that blocks port 9100 from the head
+      # or login node, or a scrape over the job's limits: Prometheus stores
+      # nothing from a scrape of more than 50,000 samples or of a body over
+      # 10 MB, and the target's error on the Prometheus targets page then
+      # says "sample limit exceeded" or "body size limit exceeded".
       - alert: ComputeNodeNotMonitored
         expr: up{job="ec2_instances", instance_name="Compute", instance=~".+:9100"} == 0
         for: 15m
@@ -22,7 +26,7 @@ groups:
           severity: warning
         annotations:
           summary: 'Compute node {{ $labels.instance_id }} sends no metrics'
-          description: 'Prometheus has not reached node_exporter on {{ $labels.instance }} for 15 minutes. Check /var/log/parallelcluster-monitoring-install.log on the node. Causes: a failed install kept by post-install.sh --compute-failure=continue, a queue or node group that does not run the installer, or a security group that blocks port 9100 from the head or login node.'
+          description: 'Prometheus has had no successful scrape of node_exporter on {{ $labels.instance }} for 15 minutes. Check /var/log/parallelcluster-monitoring-install.log on the node. Causes: a failed install kept by post-install.sh --compute-failure=continue, a queue or node group that does not run the installer, a security group that blocks port 9100 from the head or login node, or a node that sent more than 50,000 samples, or a body over 10 MB, in one scrape (the error of the target on the Prometheus targets page then says sample limit exceeded or body size limit exceeded).'
       # A failed install that post-install.sh --compute-failure=continue kept
       # on a node whose node_exporter answers, such as a GPU node whose
       # dcgm-exporter didn't start. post-install.sh then writes

@@ -5,8 +5,9 @@
 #     pcluster list-official-images --os <os> --region <region>
 # or let parallelcluster-setup/build-ami.sh fill it in automatically.
 #
-# For reproducible builds, pin the component Value to a release tag instead of
-# 'main' (e.g. .../<tag>/parallelcluster-setup/build-custom-ami-component.sh).
+# The component Value names a release tag, which can't be moved, so the build
+# always runs the same script. The script bakes the monitoring release that
+# 'latest' names when the AMI is built (docs/custom-ami.md).
 Build:
   InstanceType: c5.xlarge
   ParentImage: __PARENT_IMAGE__
@@ -14,4 +15,4 @@ Build:
     Enabled: false
   Components:
     - Type: script
-      Value: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/main/parallelcluster-setup/build-custom-ami-component.sh
+      Value: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/parallelcluster-setup/build-custom-ami-component.sh

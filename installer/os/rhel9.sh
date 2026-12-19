@@ -12,16 +12,28 @@ dnf -y install dnf-plugins-core
 
 dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
 
-# Import Docker's GPG key via rpm --import before dnf tries to verify
-# packages. This bypasses GPGME which can fail on some RHEL 9 AMIs with
-# "Invalid crypto engine" when gnupg2 isn't fully configured (issue #41).
-# If rpm --import also fails (same GPGME issue), fall back to disabling
-# gpgcheck on the Docker repo — acceptable because we fetch the repo
-# definition itself over HTTPS from docker.com.
-if ! rpm --import https://download.docker.com/linux/centos/gpg 2>/dev/null; then
-    log "WARN: rpm --import failed (GPGME issue); disabling gpgcheck for docker-ce repo"
-    sed -i 's/^gpgcheck=1/gpgcheck=0/' /etc/yum.repos.d/docker-ce.repo
-fi
+# Import Docker's GPG key via rpm --import before dnf verifies packages.
+# This bypasses GPGME, which can fail on some RHEL 9 AMIs with "Invalid
+# crypto engine" when gnupg2 isn't fully configured (issue #41). The import
+# downloads the key, so it is tried three times, 5 s apart. When it still
+# fails, the install stops, as on Enterprise Linux 10 (rhel10.sh). Up to
+# v3.4.4 this script then turned gpgcheck off for Docker's repository, so
+# dnf installed Docker's packages, which run as root, without checking
+# their signatures.
+import_docker_repository_key() {
+    local attempt
+    for attempt in 1 2 3; do
+        if rpm --import https://download.docker.com/linux/centos/gpg; then
+            return 0
+        fi
+        if [[ "${attempt}" -lt 3 ]]; then
+            sleep 5
+        fi
+    done
+    return 1
+}
+import_docker_repository_key \
+    || die "Could not import the key of Docker's repository; the install stops instead of installing Docker without signature checks"
 
 dnf -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
                jq bc curl tar

@@ -23,8 +23,13 @@ readonly SLURM_EXPORTER_SHA256_ARM64="38adb5e51df1c4fa43709e4f03cc9eb67264bd923e
 # (their repos don't ship docker-compose-plugin); RHEL/Ubuntu get it from the
 # docker-ce repo. Kept here as the single source of truth so the OS scripts and
 # the idempotency check below agree on one version.
-readonly COMPOSE_PLUGIN_VERSION="v5.8.0"
+readonly COMPOSE_PLUGIN_VERSION="v5.8.1"
 readonly COMPOSE_PLUGIN_PATH="/usr/libexec/docker/cli-plugins/docker-compose"
+# SHA-256 of the release's docker-compose-linux-x86_64 and
+# docker-compose-linux-aarch64 binaries, as published in the release's
+# checksums.txt. Update them with the version.
+readonly COMPOSE_PLUGIN_SHA256_X86_64="cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359"
+readonly COMPOSE_PLUGIN_SHA256_AARCH64="e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce"
 
 # System group that may read the instance-role credentials in
 # /run/prometheus-ec2-creds. custom-metrics/refresh-ec2-credentials.sh uses
@@ -32,10 +37,10 @@ readonly COMPOSE_PLUGIN_PATH="/usr/libexec/docker/cli-plugins/docker-compose"
 # shellcheck disable=SC2034  # used by installer/install.sh
 readonly CREDS_GROUP="monitoring-creds"
 
-# Container image tags are pinned in the compose files themselves
-# (compose/{head,compute,compute.gpu}.yml). The installer does not
-# rewrite them — keeping them in compose YAML means `cat compose/*.yml`
-# is the single source of truth for what's running.
+# Container images are pinned, by version and by digest, in the compose
+# files themselves (compose/{head,compute,compute.gpu}.yml). The installer
+# does not rewrite them — keeping them in compose YAML means
+# `cat compose/*.yml` is the single source of truth for what's running.
 
 # ---------------------------------------------------------------------------
 # Logging helpers
@@ -46,9 +51,10 @@ die()  { printf '[monitoring-install][ERROR] %s\n' "$*" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
 # Keep secrets out of the shell trace. post-install.sh runs the installer
-# under `bash -x`; the trace goes to the install log and, on ParallelCluster,
-# to cfn-init.log and from there to CloudWatch Logs. Wrap code that handles a
-# secret in:
+# under `bash -x`, and the trace goes to the install log, which only root
+# can read. Up to v3.4.4 it also went to standard output, and so, on
+# ParallelCluster, to cfn-init.log and from there to CloudWatch Logs. Wrap
+# code that handles a secret in:
 #   { xtrace_suspend; } 2>/dev/null
 #   ...
 #   { xtrace_restore; } 2>/dev/null
@@ -218,39 +224,49 @@ detect_slurm_metrics_source() {
 }
 
 # ---------------------------------------------------------------------------
-# Replace the Slurm scrape jobs of a ParallelCluster prometheus.yml with the
-# jobs of a snippet (prometheus/scrape-slurm-exporter.yml or
-# scrape-slurm-native.yml): the lines between "  # BEGIN slurm_metrics" and
-# "  # END slurm_metrics" become the snippet without its leading comment and
-# empty lines, indented by two spaces. Returns 1 and leaves the file as it
-# is unless both lines are there, for example in a prometheus.yml that the
-# operator maintains. Rewrites the file in place, so it keeps its mode
-# (Prometheus reads it as nobody), its owner and its inode.
-#   set_slurm_scrape_jobs <prometheus.yml> <snippet>
+# Fill or empty a marked block of scrape jobs in a prometheus.yml:
+#   set_scrape_block <prometheus.yml> <name> [<snippet>]
+# The lines between "  # BEGIN <name>" and "  # END <name>" become the jobs
+# of the snippet: the snippet without its leading comment and empty lines,
+# indented by two spaces. Without a snippet, the block becomes empty.
+# Returns 1 and leaves the file as it is unless both lines are there, for
+# example in a prometheus.yml that the operator maintains. Rewrites the file
+# in place, so it keeps its mode (Prometheus reads it as nobody), its owner
+# and its inode.
 # ---------------------------------------------------------------------------
-set_slurm_scrape_jobs() {
-    local config="$1" snippet="$2" tmp
-    grep -qx '  # BEGIN slurm_metrics' "${config}" || return 1
-    grep -qx '  # END slurm_metrics' "${config}" || return 1
+set_scrape_block() {
+    local config="$1" name="$2" snippet="${3:-}" tmp
+    grep -qxF -- "  # BEGIN ${name}" "${config}" || return 1
+    grep -qxF -- "  # END ${name}" "${config}" || return 1
     tmp="$(mktemp)"
-    awk -v snippet="${snippet}" '
-        $0 == "  # BEGIN slurm_metrics" {
+    awk -v snippet="${snippet}" -v begin="  # BEGIN ${name}" -v end="  # END ${name}" '
+        $0 == begin {
             print
             body = 0
-            while ((getline line < snippet) > 0) {
+            while (snippet != "" && (getline line < snippet) > 0) {
                 if (!body && (line ~ /^#/ || line == "")) continue
                 body = 1
                 print (line == "" ? "" : "  " line)
             }
-            close(snippet)
+            if (snippet != "") close(snippet)
             skip = 1
             next
         }
-        $0 == "  # END slurm_metrics" { skip = 0 }
+        $0 == end { skip = 0 }
         !skip { print }
     ' "${config}" > "${tmp}"
     cat "${tmp}" > "${config}"
     rm -f "${tmp}"
+}
+
+# ---------------------------------------------------------------------------
+# Replace the Slurm scrape jobs of a ParallelCluster prometheus.yml with the
+# jobs of a snippet (prometheus/scrape-slurm-exporter.yml or
+# scrape-slurm-native.yml), in the block "slurm_metrics" (set_scrape_block):
+#   set_slurm_scrape_jobs <prometheus.yml> <snippet>
+# ---------------------------------------------------------------------------
+set_slurm_scrape_jobs() {
+    set_scrape_block "$1" slurm_metrics "$2"
 }
 
 # ---------------------------------------------------------------------------
@@ -285,14 +301,33 @@ install_efa_collector() {
 }
 
 # ---------------------------------------------------------------------------
+# Print the pinned SHA-256 of the Compose plugin binary of an architecture,
+# as `uname -m` names it:
+#   compose_plugin_sha256 x86_64|aarch64
+# Returns 1 for any other architecture. A function, so that a test can
+# stand in for it.
+# ---------------------------------------------------------------------------
+compose_plugin_sha256() {
+    case "$1" in
+        x86_64)  echo "${COMPOSE_PLUGIN_SHA256_X86_64}" ;;
+        aarch64) echo "${COMPOSE_PLUGIN_SHA256_AARCH64}" ;;
+        *) return 1 ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
 # Install the Docker Compose v2 plugin binary at the pinned version,
 # idempotently. Used by the OS scripts whose repos don't ship the plugin as a
 # package (Amazon Linux 2 / 2023). If the pinned version is already installed
 # (e.g. baked into a custom AMI, or a previous run), the ~34MB download is
 # skipped — this is what stops the plugin being re-fetched on every boot.
+# Root runs this binary, so the download is checked against the pinned
+# SHA-256 before it gets its name: it goes to a temporary file in the plugin
+# directory, and is renamed only when the checksum matches. A download that
+# doesn't match is removed, and the install stops.
 # ---------------------------------------------------------------------------
 install_compose_plugin_binary() {
-    local want="${COMPOSE_PLUGIN_VERSION#v}" have=""
+    local want="${COMPOSE_PLUGIN_VERSION#v}" have="" arch asset expected tmp
     if [[ -x "${COMPOSE_PLUGIN_PATH}" ]]; then
         have="$(docker compose version --short 2>/dev/null | sed 's/^v//')"
     fi
@@ -300,11 +335,24 @@ install_compose_plugin_binary() {
         log "Docker Compose plugin v${want} already present — skipping download"
         return 0
     fi
+    arch="$(uname -m)"
+    asset="docker-compose-linux-${arch}"
+    expected="$(compose_plugin_sha256 "${arch}")" \
+        || die "No pinned SHA-256 for ${asset}: the Docker Compose plugin binary is installed on x86_64 and aarch64 only"
     log "Installing Docker Compose plugin ${COMPOSE_PLUGIN_VERSION}"
     install -d -m 0755 "$(dirname "${COMPOSE_PLUGIN_PATH}")"
-    curl -fsSL "https://github.com/docker/compose/releases/download/${COMPOSE_PLUGIN_VERSION}/docker-compose-linux-$(uname -m)" \
-        -o "${COMPOSE_PLUGIN_PATH}"
-    chmod +x "${COMPOSE_PLUGIN_PATH}"
+    tmp="$(mktemp "${COMPOSE_PLUGIN_PATH}.XXXXXX")"
+    if ! curl -fsSL "https://github.com/docker/compose/releases/download/${COMPOSE_PLUGIN_VERSION}/${asset}" -o "${tmp}"; then
+        rm -f "${tmp}"
+        die "Could not download ${asset} ${COMPOSE_PLUGIN_VERSION}"
+    fi
+    if ! printf '%s  %s\n' "${expected}" "${tmp}" | sha256sum -c --status -; then
+        rm -f "${tmp}"
+        die "${asset}: SHA-256 mismatch with the published checksum, refusing to install"
+    fi
+    log "Verified SHA-256 of ${asset}"
+    chmod 0755 "${tmp}"
+    mv -f "${tmp}" "${COMPOSE_PLUGIN_PATH}"
 }
 
 # ---------------------------------------------------------------------------
@@ -385,6 +433,105 @@ release_prometheus_port_from_cockpit() {
         log "cockpit.socket listens on port 9090, which Prometheus needs: stopping and disabling cockpit.socket"
         systemctl disable --now cockpit.socket
     fi
+}
+
+# ---------------------------------------------------------------------------
+# nginx's self-signed TLS key and certificate, <nginx dir>/ssl/nginx.key and
+# nginx.crt:
+#   install_nginx_tls <nginx dir>
+# The certificate names what the node is reached by: localhost and
+# 127.0.0.1 (SSM port forwarding), the node's host name and its first
+# address. It is valid for 10 years. For a trusted certificate, put a load
+# balancer with ACM in front (docs/public-access.md).
+#
+# The key and certificate of an earlier run are kept when they are still
+# good: both files exist, only the key's owner could read the key, the key
+# belongs to the certificate, the certificate names exactly these names and
+# addresses, and it is valid for 30 more days. Up to v3.4.4 every installer
+# run made a new pair, so a browser that had accepted the certificate met
+# an unknown one after each run. Otherwise a new pair is made: the old key
+# is removed, and the new one is created under umask 077, in a subshell
+# that leaves the installer's umask alone, so that its mode is 0600 on
+# every OpenSSL (OpenSSL 1.0.2, on Amazon Linux 2, creates it with the
+# process umask, and writing over an existing key keeps that file's mode).
+#
+# Both files and their directory belong to root: the key with mode 0600,
+# the certificate 0644. nginx reads them as root when it starts and when it
+# reloads. Up to v3.4.4 they belonged to the cluster's default user.
+#
+# The names go into a private copy of <nginx dir>/openssl.cnf. Up to v3.4.4
+# the installer appended them to that file, which grew at every in-place
+# re-run.
+# ---------------------------------------------------------------------------
+install_nginx_tls() {
+    local nginx_dir="$1" ssl_dir="$1/ssl" key="$1/ssl/nginx.key" crt="$1/ssl/nginx.crt"
+    local host_name private_ip wanted conf
+    host_name="$(hostname -f 2>/dev/null)" || host_name=""
+    private_ip="$(hostname -I 2>/dev/null | awk '{print $1}')" || private_ip=""
+    # As `openssl x509 -text` prints them, sorted.
+    wanted="$(printf '%s\n' "DNS:localhost" ${host_name:+"DNS:${host_name}"} \
+        "IP Address:127.0.0.1" ${private_ip:+"IP Address:${private_ip}"} | LC_ALL=C sort -u)"
+    mkdir -p "${ssl_dir}"
+    if nginx_tls_is_current "${key}" "${crt}" "${wanted}"; then
+        log "Kept nginx's TLS key and certificate: the node's names and addresses are unchanged"
+    else
+        conf="$(mktemp)"
+        {
+            cat "${nginx_dir}/openssl.cnf"
+            echo ""
+            echo "DNS.1=localhost"
+            if [[ -n "${host_name}" ]]; then echo "DNS.2=${host_name}"; fi
+            echo "IP.1=127.0.0.1"
+            if [[ -n "${private_ip}" ]]; then echo "IP.2=${private_ip}"; fi
+        } > "${conf}"
+        rm -f "${key}" "${crt}"
+        if ! (
+            umask 077
+            openssl req -new -x509 -nodes -newkey rsa:4096 -days 3650 \
+                -keyout "${key}" -out "${crt}" -config "${conf}" >/dev/null 2>&1
+        ); then
+            rm -f "${conf}"
+            die "Could not create nginx's TLS key and certificate (openssl req failed)"
+        fi
+        rm -f "${conf}"
+        log "Created a new TLS key and certificate for nginx (SANs: localhost, ${host_name:-n/a}, 127.0.0.1, ${private_ip:-n/a})"
+    fi
+    chown root:root "${ssl_dir}" "${key}" "${crt}"
+    chmod 0755 "${ssl_dir}"
+    chmod 0600 "${key}"
+    chmod 0644 "${crt}"
+}
+
+# ---------------------------------------------------------------------------
+# Whether nginx's key and certificate of an earlier run can stay:
+#   nginx_tls_is_current <key> <certificate> <wanted names>
+# <wanted names> is the sorted list that install_nginx_tls builds, one
+# "DNS:<name>" or "IP Address:<address>" per line. Returns 0 when both files
+# exist, the key's mode gives group and others nothing (a key that others
+# could read is replaced, not only protected), the key's modulus is the
+# certificate's, the certificate's subject alternative names are exactly the
+# wanted ones, and the certificate doesn't expire within 30 days. The names
+# are read from `openssl x509 -text`, which OpenSSL 1.0.2 has too. Tracing
+# is off meanwhile: the values are long, and one command reads the key.
+# ---------------------------------------------------------------------------
+nginx_tls_is_current() {
+    local key="$1" crt="$2" wanted="$3" key_modulus crt_modulus names rc=1
+    { xtrace_suspend; } 2>/dev/null
+    if [[ -s "${key}" && -s "${crt}" && "$(stat -c %a "${key}" 2>/dev/null)" =~ ^[0-7]00$ ]]; then
+        key_modulus="$(openssl rsa -noout -modulus -in "${key}" 2>/dev/null)" || key_modulus=""
+        crt_modulus="$(openssl x509 -noout -modulus -in "${crt}" 2>/dev/null)" || crt_modulus=""
+        names="$(openssl x509 -noout -text -in "${crt}" 2>/dev/null \
+            | awk 'next_line { gsub(/^ +| +$/, ""); n = split($0, a, / *, */); for (i = 1; i <= n; i++) print a[i] }
+                   { next_line = /X509v3 Subject Alternative Name/ }' | LC_ALL=C sort -u)" || names=""
+        if [[ -n "${key_modulus}" && "${key_modulus}" == "${crt_modulus}" \
+              && -n "${names}" && "${names}" == "${wanted}" ]] \
+           && openssl x509 -noout -checkend 2592000 -in "${crt}" >/dev/null 2>&1; then
+            rc=0
+        fi
+    fi
+    unset key_modulus crt_modulus
+    { xtrace_restore; } 2>/dev/null
+    return "${rc}"
 }
 
 # ---------------------------------------------------------------------------
@@ -564,7 +711,9 @@ remove_legacy_cost_collector() {
 # ---------------------------------------------------------------------------
 # Delete the Pushgateway group that old releases pushed (job="cost").
 # DELETE returns 202 even when the group is absent. Non-fatal: Prometheus
-# drops pushed cluster_cost_* series at scrape anyway.
+# drops pushed cluster_cost_* series at scrape anyway. install.sh calls this
+# only when the Pushgateway is on: when it is off, its container is removed,
+# and the group with it.
 # ---------------------------------------------------------------------------
 delete_legacy_cost_push_group() {
     local _
@@ -772,6 +921,101 @@ prometheus_retention_size() {
 }
 
 # ---------------------------------------------------------------------------
+# Print whether this head or login node runs the Pushgateway: on or off.
+# Nothing in the stack has pushed to it since v3.0, and it takes pushes
+# without authentication from every local account and every SSM
+# port-forwarding client, so it runs only where the operator turns it on.
+# The first source that gives a value wins:
+#   1. PUSHGATEWAY (post-install.sh --pushgateway=on|off). It is saved to
+#      ${MONITORING_ETC_DIR}/pushgateway.env, so later re-runs and upgrades
+#      keep it. Any value but on and off stops the install.
+#   2. The value an earlier run saved there.
+#   3. off.
+# ---------------------------------------------------------------------------
+pushgateway_choice() {
+    local env_file="${MONITORING_ETC_DIR}/pushgateway.env" saved=""
+    if [[ -n "${PUSHGATEWAY:-}" ]]; then
+        [[ "${PUSHGATEWAY}" == on || "${PUSHGATEWAY}" == off ]] \
+            || die "Invalid PUSHGATEWAY value '${PUSHGATEWAY}': use on or off"
+        if ! { install -d -m 0755 "${MONITORING_ETC_DIR}" \
+                && printf 'PUSHGATEWAY=%s\n' "${PUSHGATEWAY}" > "${env_file}.new" \
+                && chmod 0644 "${env_file}.new" \
+                && mv -f "${env_file}.new" "${env_file}"; }; then
+            die "Could not save the Pushgateway choice to ${env_file}"
+        fi
+        echo "${PUSHGATEWAY}"
+        return 0
+    fi
+    if [[ -r "${env_file}" ]]; then
+        saved="$(sed -n 's/^PUSHGATEWAY=//p' "${env_file}" | tail -n 1)" || saved=""
+        if [[ "${saved}" == on || "${saved}" == off ]]; then
+            echo "${saved}"
+            return 0
+        fi
+        warn "Ignoring ${env_file}: no valid PUSHGATEWAY line"
+    fi
+    echo off
+}
+
+# ---------------------------------------------------------------------------
+# Turn the Pushgateway on or off in the install tree, before the stack
+# starts:
+#   set_pushgateway on|off
+#   - prometheus.yml: its scrape job (prometheus/scrape-pushgateway.yml) in
+#     the block "pushgateway" (set_scrape_block), or an empty block;
+#   - nginx: its route, nginx/pushgateway.location, copied to nginx/conf.d/,
+#     where nginx.conf includes *.location, or no such file;
+#   - Compose: COMPOSE_PROFILES=pushgateway, the profile of its service in
+#     compose/head.yml, exported for the installer's compose commands, or
+#     empty.
+# With the Pushgateway off, nothing of the stack listens on 127.0.0.1:9091,
+# and any local account could. So no scrape job and no nginx route may then
+# name that port: Prometheus would store what that account serves, and
+# nginx would serve it at Grafana's origin. The running nginx and
+# Prometheus load both files when the installer reloads them.
+# ---------------------------------------------------------------------------
+set_pushgateway() {
+    local state="$1" config="${MONITORING_HOME}/prometheus/prometheus.yml"
+    local location="${MONITORING_HOME}/nginx/conf.d/pushgateway.location" snippet=""
+    if [[ "${state}" == on ]]; then
+        snippet="${MONITORING_HOME}/prometheus/scrape-pushgateway.yml"
+    fi
+    if ! set_scrape_block "${config}" pushgateway "${snippet}"; then
+        if [[ "${state}" == on ]]; then
+            warn "${config} has no pushgateway block (the lines '  # BEGIN pushgateway' and '  # END pushgateway'): keeping its scrape jobs as they are. To scrape the Pushgateway, add the job of ${snippet} to it"
+        else
+            warn "${config} has no pushgateway block (the lines '  # BEGIN pushgateway' and '  # END pushgateway'): keeping its scrape jobs as they are. The Pushgateway is off, so nothing of the stack listens on 127.0.0.1:9091: remove a job that scrapes that port"
+        fi
+    fi
+    if [[ "${state}" == on ]]; then
+        install -m 0644 "${MONITORING_HOME}/nginx/pushgateway.location" "${location}" \
+            || die "Could not install ${location}"
+        export COMPOSE_PROFILES=pushgateway
+        log "Pushgateway: on"
+    else
+        rm -f "${location}"
+        export COMPOSE_PROFILES=
+        log "Pushgateway: off (post-install.sh --pushgateway=on turns it on)"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# With the Pushgateway off, stop and remove its container: the one that a
+# release before this option always ran, or that an earlier run with
+# --pushgateway=on started. Compose leaves a container alone when its
+# service's profile isn't active, so `up -d` doesn't remove it. Called last,
+# after nginx and Prometheus have loaded a configuration without the
+# Pushgateway's route and scrape job, so that nothing of the stack points at
+# 127.0.0.1:9091 when the port becomes free. Without a container, Compose
+# prints "No stopped containers" and succeeds. A failure only warns: the
+# Pushgateway then keeps running, and no route or job leads to it.
+# ---------------------------------------------------------------------------
+remove_pushgateway_container() {
+    docker compose -f "${MONITORING_HOME}/compose/head.yml" -p monitoring-head rm --stop --force pushgateway \
+        || warn "Could not remove the Pushgateway's container: it may still run, without a route in nginx or a scrape job in Prometheus. See 'docker ps -a'"
+}
+
+# ---------------------------------------------------------------------------
 # Print a field of Prometheus's /api/v1/status/runtimeinfo, or nothing when
 # Prometheus doesn't answer:
 #   prometheus_runtimeinfo lastConfigTime|reloadConfigSuccess
@@ -788,8 +1032,8 @@ prometheus_runtimeinfo() {
 # Prometheus reads prometheus.yml and its rule files only when it starts or
 # reloads, and Compose doesn't recreate the container when only these
 # bind-mounted files change. Send it SIGHUP, so that an in-place upgrade or
-# a re-run loads rules/cost.yml, the Pushgateway drop rule and the scrape
-# jobs that this run wrote. Prometheus keeps running through a reload: no gap
+# a re-run loads rules/cost.yml and the scrape jobs that this run wrote,
+# with or without the Pushgateway's. Prometheus keeps running through a reload: no gap
 # in its data, and 127.0.0.1:9090 stays bound. compose/head.yml mounts the
 # prometheus directory, so Prometheus sees the files that tar and sed -i
 # replaced. Called last on head/login nodes, so a failure here leaves every
@@ -982,6 +1226,81 @@ wait_for_slurm_snapshot() {
 }
 
 # ---------------------------------------------------------------------------
+# Print the image of each container of a Compose project, one reference per
+# line, exactly as the container was created with it (name:tag, or
+# name:tag@sha256:<digest>):
+#   stack_images <project>
+# Called before `compose up`, so that remove_replaced_images can tell
+# afterwards which images the run replaced. It asks `docker ps`, which
+# lists the project's containers by their label, whatever their state.
+# --no-trunc, because `docker ps` otherwise leaves the digest out of a
+# reference: every image that this release pins would then differ from the
+# reference in the compose file, and look replaced at every run.
+# Prints nothing when no container exists or Docker doesn't answer. Always
+# returns 0.
+# ---------------------------------------------------------------------------
+stack_images() {
+    local images
+    images="$(docker ps -a --no-trunc --filter "label=com.docker.compose.project=$1" --format '{{.Image}}' 2>/dev/null)" \
+        || images=""
+    if [[ -n "${images}" ]]; then
+        printf '%s\n' "${images}" | sort -u
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Remove the images that this run replaced:
+#   remove_replaced_images <compose file> <project> <old images>
+# <old images> is what stack_images printed before `compose up`. A
+# reference among them that the compose file no longer names is an image
+# that the previous release ran and this one doesn't: Compose pulls the new
+# image and leaves the old one on the disk, for good. Each such reference
+# is removed with `docker image rm`, without -f, so Docker refuses when a
+# container still uses the image, and that is only logged. For a reference
+# with a digest, the name:tag part is removed too: an image that was first
+# pulled by tag, as up to v3.4.4, keeps the tag as a second reference.
+# No prune: it would also remove images that are not the stack's. Nothing
+# is removed when the compose file's images can't be listed. Always returns
+# 0.
+# ---------------------------------------------------------------------------
+remove_replaced_images() {
+    local compose_file="$1" project="$2" old="$3" current ref
+    [[ -n "${old}" ]] || return 0
+    current="$(docker compose -f "${compose_file}" -p "${project}" config --images 2>/dev/null)" || current=""
+    if [[ -z "${current}" ]]; then
+        warn "Could not list the images of ${compose_file}: no replaced image is removed"
+        return 0
+    fi
+    while read -r ref; do
+        [[ -n "${ref}" ]] || continue
+        if grep -qxF -- "${ref}" <<<"${current}"; then
+            continue
+        fi
+        remove_replaced_image "${ref}"
+        if [[ "${ref}" == *@sha256:* ]]; then
+            remove_replaced_image "${ref%@sha256:*}" tag
+        fi
+    done <<<"${old}"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# remove_replaced_image <reference> [tag]: one `docker image rm`, logged.
+# With "tag", the reference is the name:tag part of one that had a digest:
+# when no image has that tag, which is the usual case, nothing is logged.
+# ---------------------------------------------------------------------------
+remove_replaced_image() {
+    local ref="$1" out
+    if out="$(docker image rm "${ref}" 2>&1)"; then
+        log "Removed image ${ref}, which this release no longer runs"
+    elif [[ "${2:-}" == tag && "${out}" == *"No such image"* ]]; then
+        return 0
+    else
+        log "Kept image ${ref}: in use or already removed"
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # Verify that "docker" and "docker compose" (v2) both work.
 # ---------------------------------------------------------------------------
 verify_docker() {
@@ -1023,16 +1342,21 @@ installing_component() {
 # components: on a GPU node, dcgm-exporter can fail at start, when the NVIDIA
 # runtime's hook runs, while node_exporter runs. "exporters" stays when both
 # run.
+# After an up that succeeded, the images that it replaced are removed
+# (remove_replaced_images). Not in offline mode, where the images are the
+# AMI's and nothing is pulled.
 # ---------------------------------------------------------------------------
 compose_up_compute() {
-    local rc=0 name down=""
+    local rc=0 name down="" old_images=""
     installing_component exporters
     if [[ "${MONITORING_OFFLINE:-0}" == 1 ]]; then
         docker compose -f "$1" -p monitoring-compute up -d --pull never || rc=$?
     else
+        old_images="$(stack_images monitoring-compute)"
         docker compose -f "$1" -p monitoring-compute up -d || rc=$?
     fi
     if [[ "${rc}" == 0 ]]; then
+        remove_replaced_images "$1" monitoring-compute "${old_images}"
         return 0
     fi
     while read -r name; do

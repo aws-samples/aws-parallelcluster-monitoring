@@ -83,9 +83,9 @@ Note the `amiId` returned for your OS (e.g. `ami-0123456789abcdef0`) — you'll 
 
 The build configuration references the component script by an `https` or `s3` URL.
 
-- **Simplest:** reference the raw file from this repository (pin to a tag for reproducibility):
+- **Simplest:** reference the raw file of this release, `vNEXT`, from this repository. A release tag can't be moved, so the build always runs the same script. The script installs the monitoring release that `latest` names when the AMI is built, which Step 4's log prints; a node whose `Args` name that release starts its containers from the baked images, and a node whose `Args` name another release downloads that release's tree and pulls the images that differ:
   ```
-  https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/main/parallelcluster-setup/build-custom-ami-component.sh
+  https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/parallelcluster-setup/build-custom-ami-component.sh
   ```
 - **Recommended for production:** upload a copy to your own S3 bucket so the build is reproducible and unaffected by upstream changes:
   ```bash
@@ -108,7 +108,7 @@ Build:
     Enabled: false
   Components:
     - Type: script
-      Value: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/main/parallelcluster-setup/build-custom-ami-component.sh
+      Value: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/parallelcluster-setup/build-custom-ami-component.sh
 ```
 
 For a **GPU** compute-node AMI, build on a GPU instance so the component installs the NVIDIA Container Toolkit and pre-pulls `dcgm-exporter`. You can also let ParallelCluster install the NVIDIA GPU driver/CUDA into the AMI:
@@ -124,7 +124,7 @@ Build:
       Enabled: true                    # installs the NVIDIA GPU driver + CUDA
   Components:
     - Type: script
-      Value: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/main/parallelcluster-setup/build-custom-ami-component.sh
+      Value: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/parallelcluster-setup/build-custom-ami-component.sh
 ```
 
 > **If you host the script in your own S3 bucket**, grant the build instance read access:
@@ -133,7 +133,7 @@ Build:
 >     AdditionalIamPolicies:
 >       - Policy: arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess
 > ```
-> **Newer GPUs (e.g. B300):** the default `dcgm-exporter` image (4.9.0, with DCGM 4.7.0) covers B300. To pre-bake a different build, set `DCGM_EXPORTER_IMAGE` (by digest, to bypass the Docker 29.x OCI-index pull issue) in the component's environment — the script honors it, same as the boot-time installer. The override must be dcgm-exporter 4.9.0 or later, because `dcgm/counters.csv` uses the DCGM 4.7 field names. An AMI baked with an override can't serve queues in the [offline boot mode](#offline-boot-mode), which use the default image.
+> **Newer GPUs (e.g. B300):** the default `dcgm-exporter` image (4.10.0, with DCGM 4.8.0) covers B300. To pre-bake a different build, set `DCGM_EXPORTER_IMAGE` (by digest, to bypass the Docker 29.x OCI-index pull issue) in the component's environment — the script honors it, same as the boot-time installer. The override must be dcgm-exporter 4.9.0 or later, because `dcgm/counters.csv` uses the DCGM 4.7 field names. An AMI baked with an override can't serve queues in the [offline boot mode](#offline-boot-mode), which use the default image.
 
 ## Step 4 — Build the image
 
@@ -255,7 +255,7 @@ Scheduling:
       # keep your existing ComputeResources and Networking here
 ```
 
-From `S3Access`, ParallelCluster adds a policy to the queue's role that allows `s3:Get*` and `s3:List*` on `arn:aws:s3:::<bucket>/aws-parallelcluster-monitoring/*` only. `pcluster-monitoring-compute-nodes` gives SSM access to the queue's nodes without letting a job read the Grafana admin password; leave it out when you don't reach the nodes through SSM (see [Compute nodes](../iam/README.md#compute-nodes) in iam/README.md). The monitoring policy of [iam/README.md](../iam/README.md) and `AmazonSSMManagedInstanceCore` stay off the queues.
+From `S3Access`, ParallelCluster adds a policy to the queue's role that allows `s3:Get*` and `s3:List*` on `arn:aws:s3:::<bucket>/aws-parallelcluster-monitoring/*` only. `pcluster-monitoring-compute-nodes` gives SSM access to the queue's nodes without letting a job read the Grafana admin password; leave it out when you don't reach the nodes through SSM (see [Compute nodes](../iam/README.md#compute-nodes) in iam/README.md). The monitoring policy of [iam/README.md](../iam/README.md) and `AmazonSSMManagedInstanceCore` stay off the queues. A queue that needs the managed policy for other Systems Manager features, such as State Manager or Patch Manager, gets it next to `pcluster-monitoring-compute-nodes`, whose deny still holds.
 
 With `Args: [--offline]`, the node uses the version that the AMI holds and prints `Offline mode: using <tag> baked into this AMI (/opt/aws-parallelcluster-monitoring); no download`. To also check that the AMI holds the version you expect, put that version before the option:
 

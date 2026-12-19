@@ -49,6 +49,15 @@
 #              A ref, when given, must be the version the AMI holds;
 #              repo_slug isn't used. Head and login nodes refuse it. See
 #              "Offline boot mode" in docs/custom-ami.md.
+#   --pushgateway=on|off
+#              Head and login nodes: whether the Pushgateway runs, with its
+#              scrape job in Prometheus and its /pushgateway/ route in nginx.
+#              It is saved in
+#              /etc/aws-parallelcluster-monitoring/pushgateway.env and kept by
+#              later runs. Default: off, and a run that finds it off removes
+#              the Pushgateway's container. Any other value, here or in
+#              PUSHGATEWAY, exits 2 before anything is downloaded, on every
+#              node. Compute nodes ignore it.
 #
 set -euo pipefail
 
@@ -83,8 +92,12 @@ while [[ $# -gt 0 ]]; do
             export PROMETHEUS_RETENTION_SIZE="${arg#*=}" ;;
         --offline)
             OFFLINE=1 ;;
+        --pushgateway=?*)
+            # Checked below, as the environment variable is;
+            # installer/install.sh saves it.
+            export PUSHGATEWAY="${arg#*=}" ;;
         -*)
-            echo "ERROR: unknown option '${arg}'. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline" >&2
+            echo "ERROR: unknown option '${arg}'. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --pushgateway=on|off" >&2
             exit 2 ;;
         *)
             npos=$((npos + 1))
@@ -102,7 +115,7 @@ if [[ "${role_given}" == 1 ]]; then
         login|compute) export MONITORING_ROLE="${role}" ;;
         *)
             echo "ERROR: --role must be login or compute, not '${role}'" >&2
-            echo "Usage: post-install.sh [ref] [repo_slug] [options]. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline" >&2
+            echo "Usage: post-install.sh [ref] [repo_slug] [options]. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --pushgateway=on|off" >&2
             exit 2
             ;;
     esac
@@ -115,6 +128,14 @@ fi
 retention_re='^[1-9][0-9]*(B|KB|MB|GB|TB|PB|EB)$'
 if [[ -n "${PROMETHEUS_RETENTION_SIZE:-}" && ! "${PROMETHEUS_RETENTION_SIZE}" =~ ${retention_re} ]]; then
     echo "ERROR: Invalid Prometheus retention size '${PROMETHEUS_RETENTION_SIZE}': use a whole number followed by B, KB, MB, GB, TB, PB or EB, for example 20GB" >&2
+    exit 2
+fi
+# Whether the Pushgateway runs, from the option or the environment. As for
+# the size cap, a value that installer/install.sh would refuse (the same
+# two values as pushgateway_choice in installer/common.sh) stops here,
+# before the download replaces the tree.
+if [[ -n "${PUSHGATEWAY:-}" && "${PUSHGATEWAY}" != on && "${PUSHGATEWAY}" != off ]]; then
+    echo "ERROR: --pushgateway must be on or off, not '${PUSHGATEWAY}'" >&2
     exit 2
 fi
 REF="${REF:-latest}"
@@ -203,11 +224,13 @@ on_exit() {
     echo "=============================================================" >&2
     echo "monitoring install FAILED with exit ${rc}" >&2
     if [[ "${INSTALLER_RAN}" == 1 ]]; then
-        echo "last 80 lines of ${LOG_FILE}:" >&2
+        echo "last 80 lines of the installer's output (the full trace is in ${LOG_FILE}):" >&2
     fi
     echo "=============================================================" >&2
+    # The installer's output, not the install log: the log also holds the
+    # shell trace, which stays out of standard output and standard error.
     if [[ "${INSTALLER_RAN}" == 1 ]]; then
-        tail -n 80 "${LOG_FILE}" >&2 || true
+        tail -n 80 "${WORK_DIR}/output" >&2 || true
     fi
     if [[ "${COMPUTE_FAILURE}" == continue ]]; then
         role="$(node_role)" || role=""
@@ -401,17 +424,47 @@ else
 fi
 
 chown -R "${CLUSTER_USER}:${CLUSTER_USER}" "${MONITORING_HOME}"
+# But not nginx's TLS key and certificate on a head or login node that an
+# earlier run set up: they are root's, and the installer keeps them
+# (install_nginx_tls in installer/common.sh). Give them back at once.
+if [[ -d "${MONITORING_HOME}/nginx/ssl" ]]; then
+    chown -R root:root "${MONITORING_HOME}/nginx/ssl"
+fi
 
 # Hand off to the platform-aware installer.
-# The log holds the full shell trace, so make it root-only. tee keeps an
-# existing file's mode, so create the file first; this also tightens a
-# world-readable log left by an older version.
+# The installer runs under bash -x, and its shell trace goes only to the
+# install log: BASH_XTRACEFD names descriptor 3, which is open on the log.
+# That bash takes the variable out of its environment (export -n) before it
+# reads install.sh, so the variable stays with the installer's shell and
+# reaches no process that the installer starts. A bash that finds it in its
+# environment and has no descriptor 3 prints "BASH_XTRACEFD: 3: invalid
+# value for trace file descriptor": rpm closes the descriptor before it
+# runs a package's scriptlet, and /bin/sh is bash on Amazon Linux, RHEL and
+# Rocky Linux, so each scriptlet of the OS bootstrap would print that line
+# into the installer's output. This script does it, and not install.sh,
+# because it also starts the installers of earlier releases: a node whose
+# script address names the main branch and whose argument names a release
+# runs this script with that release's tree.
+# The log is root-only. tee keeps an existing file's mode, so create the
+# file first; this also tightens a world-readable log left by an older
+# version. Up to v3.4.4 the trace also went to standard output, and from
+# there to cfn-init.log and CloudWatch Logs on ParallelCluster, and to the
+# log of the node lifecycle action or cloud-init-output.log on AWS PCS.
+# The installer's own output (stdout and stderr) goes to standard output, to
+# the log, and to a file in the work directory, whose last lines on_exit
+# prints when the install fails. The trace and the output reach the log
+# through two writers, both appending, so their order there is close, not
+# exact.
 install -m 0600 /dev/null "${LOG_FILE}"
 INSTALLER_RAN=1
 export MONITORING_NODE_TYPE_FILE="${WORK_DIR}/node-type"
 export MONITORING_COMPONENT_FILE="${WORK_DIR}/component"
 set +e
-bash -x "${MONITORING_HOME}/installer/install.sh" 2>&1 | tee "${LOG_FILE}"
+# SC2094: both sides append to the log, and neither reads it. SC2016: "$0"
+# is for the bash that runs the installer, which gets install.sh as $0.
+# shellcheck disable=SC2016,SC2094
+BASH_XTRACEFD=3 bash -x -c 'export -n BASH_XTRACEFD; . "$0"' "${MONITORING_HOME}/installer/install.sh" \
+    3>>"${LOG_FILE}" 2>&1 | tee -a "${LOG_FILE}" "${WORK_DIR}/output"
 rc=${PIPESTATUS[0]}
 set -e
 exit "${rc}"

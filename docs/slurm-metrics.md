@@ -619,10 +619,13 @@ per-user cost figures and the job-to-node mapping:
   the monitoring node's own node_exporter, and Slurm's native series only
   from the jobs that scrape slurmctld. Prometheus also drops every `slurm_*`
   series at the scrape when it comes from a compute node, a RES desktop or
-  the Pushgateway. So neither an exporter run by a Slurm job nor a push by
-  a local user can add to a Slurm panel. Up to v3.4.3 they could: the
-  panels read `slurm_*` series from every scrape target, and only the
-  snapshot's rules and the pushed `slurm_snapshot_*` names were guarded.
+  the Pushgateway, which is off unless `--pushgateway=on` turns it on. And
+  it refuses a scrape of a compute node or a RES desktop that holds more
+  than 50,000 samples or 10 MB. So neither an exporter run by a Slurm job
+  nor a push by a local user can add to a Slurm panel. Up to v3.4.3 they
+  could: the panels read `slurm_*` series from every scrape target, and
+  only the snapshot's rules and the pushed `slurm_snapshot_*` names were
+  guarded.
 - **No new IAM permission, credential or secret.** The snapshot uses the
   Slurm client on the node and the cluster's own Slurm authentication.
 

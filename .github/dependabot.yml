@@ -1,0 +1,24 @@
+#
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Dependabot opens a pull request when one of these has a newer version:
+#   - the GitHub Actions of .github/workflows/*.yml, pinned by commit;
+#   - the Python packages of .github/ci/requirements.txt, pinned by hash.
+#
+# The container images and the versions in shell are not here, because
+# Dependabot can't read them. Its Compose updater opens only files whose
+# names contain "compose", and the stack's are compose/head.yml,
+# compose/compute.yml and compose/compute.gpu.yml. The versions in
+# installer/common.sh and in the env block of ci.yml are plain text to it.
+# .github/workflows/pins.yml checks those pins, every week.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: pip
+    directory: /.github/ci
+    schedule:
+      interval: weekly

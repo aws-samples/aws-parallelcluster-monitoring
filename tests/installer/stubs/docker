@@ -5,7 +5,11 @@
 #
 # Stub docker of the installer harness. There is no Docker daemon in the
 # container. Every call is recorded in /w/state/docker-calls as
-# "docker <args>".
+# "docker <args>". A call that finds BASH_XTRACEFD in its environment is
+# also recorded in /w/state/xtracefd-calls: post-install.sh gives that
+# variable to the bash that runs the installer, for the shell trace, and
+# that bash takes it out of its environment before it reads install.sh, so
+# that no process that the installer starts finds it.
 #
 # Switches (files in /w/state):
 #   fake-runtime     act as if Docker 25 and the pinned Compose plugin were
@@ -51,10 +55,17 @@
 #                               container that "docker kill" signals as
 #                               stopped by hand, and doesn't start it again
 #                               at the next boot
-#   ps                          prints nothing (no container runs)
+#   ps                          prints nothing (no container runs). With
+#                               --format {{.Image}}, as the installer lists
+#                               the images of its containers, it prints
+#                               /w/state/old-images when a scenario wrote
+#                               that file: in full with --no-trunc, and
+#                               otherwise without the digests, as the real
+#                               CLI prints a container's image
 #   anything else               exit 0
 S=/w/state
 echo "docker $*" >> "${S}/docker-calls"
+if [[ -n "${BASH_XTRACEFD+set}" ]]; then echo "docker $*" >> "${S}/xtracefd-calls"; fi
 real=""
 for c in /usr/bin/docker /usr/local/bin/docker; do
     if [[ -x "${c}" ]]; then real="${c}"; break; fi
@@ -169,6 +180,13 @@ case "${1:-}" in
         if [[ "${name}" == prometheus ]] && pid="$(standin_pid)"; then
             kill -s "${sig#SIG}" "${pid}"
         fi ;;
-    ps) ;;
+    ps)
+        if [[ " $* " == *" --format {{.Image}} "* && -f "${S}/old-images" ]]; then
+            if [[ " $* " == *" --no-trunc "* ]]; then
+                cat "${S}/old-images"
+            else
+                sed -E 's/@sha256:[0-9a-f]{64}$//' "${S}/old-images"
+            fi
+        fi ;;
 esac
 exit 0

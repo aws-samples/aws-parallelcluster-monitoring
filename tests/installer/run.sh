@@ -23,11 +23,11 @@
 #             pcs-gpu | pcsla-login | pcsla-compute | res-desktop
 #   scenario  default | prebaked | res-twice | latest-redirect |
 #             latest-unresolvable | fail-late | fail-early | fail-dcgm |
-#             opts | retention | logs | credentials | slurm-metrics | bake |
-#             offline-boot | baked-default | offline-no-marker |
-#             offline-latest | offline-mismatch | offline-head |
-#             offline-runtime-down | offline-gpu-no-toolkit |
-#             offline-continue
+#             opts | retention | pushgateway | logs | credentials |
+#             slurm-metrics | bake | offline-boot | baked-default |
+#             offline-no-marker | offline-latest | offline-mismatch |
+#             offline-head | offline-runtime-down |
+#             offline-gpu-no-toolkit | offline-continue
 #   inside.sh describes the roles and the scenarios.
 #
 # The scenarios default, bake, offline-boot, baked-default and fail-dcgm
@@ -148,10 +148,10 @@ if [[ -n "${LOGS_DIR:-}" ]]; then
     mkdir -p "${LOGS_DIR}"
     find "${work}" -maxdepth 1 -type f \( -name '*.log' -o -name '*.out' -o -name '*.err' \) \
         -exec cp -f {} "${LOGS_DIR}/" \; || true
-    cp -rf "${work}/state" "${LOGS_DIR}/" || true
+    cp -Rf "${work}/state" "${LOGS_DIR}/" || true
     # The stand-ins for secrets stay out of the copy.
     rm -f "${LOGS_DIR}/state/canary" "${LOGS_DIR}/state/admin-password" "${LOGS_DIR}/state/cognito.json"
-    if [[ -d "${work}/rendered" ]]; then cp -rf "${work}/rendered" "${LOGS_DIR}/" || true; fi
+    if [[ -d "${work}/rendered" ]]; then cp -Rf "${work}/rendered" "${LOGS_DIR}/" || true; fi
 fi
 if [[ "${rc}" == 0 && "${promtool_fails}" != 0 ]]; then
     rc=1

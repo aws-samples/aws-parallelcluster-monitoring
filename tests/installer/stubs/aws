@@ -11,8 +11,14 @@
 #   ssm get-parameter */cognito         a Cognito parameter whose client
 #                                       secret is the run's canary
 #                                       (/w/state/canary)
-#   ssm put-parameter */admin-password  stores --value in
-#                                       /w/state/admin-password
+#   ssm put-parameter */admin-password  --value must be file://<path>: the
+#                                       file's content is stored in
+#                                       /w/state/admin-password, and its
+#                                       owner, mode and path are recorded in
+#                                       /w/state/password-file. A value on
+#                                       the command line, which every local
+#                                       account could read in the process
+#                                       list, exits 252
 #   pcs get-cluster                     the slurmctld address 10.0.0.10
 #   sts get-caller-identity             account 123456789012 and the role
 #                                       localtest, in the partition named in
@@ -74,7 +80,13 @@ case "${svc} ${op}" in
                     exit 254
                 fi
                 [[ "${have_value}" == 1 ]] || { echo "stub aws: put-parameter without --value" >&2; exit 252; }
-                printf '%s' "${value}" > "${state}/admin-password"
+                if [[ "${value}" != file://* ]]; then
+                    echo "stub aws: the password must come from a file, not the command line" >&2
+                    exit 252
+                fi
+                # As the AWS CLI does for file://: the file's content, as it is.
+                stat -c '%u:%g %a %n' "${value#file://}" >> "${state}/password-file" || exit 252
+                cat "${value#file://}" > "${state}/admin-password" || exit 252
                 ;;
         esac
         echo '{"Version": 1, "Tier": "Standard"}'

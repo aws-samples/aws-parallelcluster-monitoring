@@ -18,6 +18,7 @@ as in CI's configs job, makes them fail.
 """
 import json
 import os
+import re
 import shutil
 import stat
 import unittest
@@ -162,7 +163,10 @@ class CognitoTest(SecretsCase):
             "aws ssm get-parameter --region us-east-1 --name %s --with-decryption --query Parameter.Value "
             "--output text" % PARAM])
         self.assertEqual(mode(self.dir), 0o750)
-        self.assertIn("chown 472:472 " + self.dir, self.box.calls("chown"))
+        # Root's, with Grafana's group: up to v3.4.4 the directory and its
+        # files belonged to Grafana's user, which could replace them.
+        self.assertEqual(self.box.calls("chown")[0], "chown 0:472 " + self.dir)
+        self.assertEqual({call.split()[1] for call in self.box.calls("chown")}, {"0:472"})
 
     def test_removing_the_parameter_turns_cognito_off(self):
         self.assertEqual(self.refresh(self.config()).returncode, 0)
@@ -202,6 +206,13 @@ class CognitoTest(SecretsCase):
                                         "Cognito env file written to %s\n"
                                         "Grafana root URL %s, Cognito domain %s\n"
                          % (PARAM, self.env_file, DEFAULT_ROOT_URL, host))
+        # Root owns the directory and both files, each written through a
+        # temporary file that mktemp names.
+        chowns = self.box.calls("chown")
+        self.assertEqual(chowns[0], "chown 0:472 " + self.dir)
+        self.assertEqual(len(chowns), 3)
+        for call, path in zip(chowns[1:], (self.secret_file, self.env_file)):
+            self.assertRegex(call, r"^chown 0:472 %s\.[A-Za-z0-9]{6}$" % re.escape(path))
         # The secret is in its file only.
         self.assertNotIn(SECRET, result.stdout + result.stderr + q.read(self.env_file))
         self.assertNotIn(SECRET, "\n".join(self.box.calls("aws") + self.box.calls("docker")
@@ -315,6 +326,18 @@ class CognitoTest(SecretsCase):
         after = os.stat(self.secret_file)
         self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
         self.assertEqual(self.env()["GF_AUTH_GENERIC_OAUTH_ALLOWED_DOMAINS"], "example.com")
+
+    def test_an_unchanged_secret_gets_roots_owner_without_a_rewrite(self):
+        # As after an upgrade from a release that gave the file to uid 472.
+        self.assertEqual(self.refresh(self.config()).returncode, 0)
+        os.utime(self.secret_file, (1000000000, 1000000000))
+        os.chmod(self.secret_file, 0o600)
+        before = os.stat(self.secret_file)
+        self.assertEqual(self.refresh(self.config()).returncode, 0)
+        after = os.stat(self.secret_file)
+        self.assertEqual((after.st_ino, after.st_mtime), (before.st_ino, 1000000000))
+        self.assertIn("chown 0:472 " + self.secret_file, self.box.calls("chown"))
+        self.assertEqual(mode(self.secret_file), 0o640)
 
     def test_a_changed_secret_is_rewritten(self):
         self.assertEqual(self.refresh(self.config()).returncode, 0)
@@ -470,7 +493,12 @@ class PasswordTest(SecretsCase):
         self.assertEqual(q.read(self.password_file), PASSWORD)
         self.assertEqual((mode(self.password_file), mode(self.dir)), (0o640, 0o750))
         self.assertEqual(sorted(os.listdir(self.dir)), ["admin-password"])
-        self.assertEqual(self.box.calls("chown"), ["chown 472:472 " + self.dir, "chown 472:472 " + self.password_file])
+        # Root's, with Grafana's group, through a temporary file that
+        # mktemp names. Up to v3.4.4: uid 472, and admin-password.tmp.
+        chowns = self.box.calls("chown")
+        self.assertEqual(chowns[0], "chown 0:472 " + self.dir)
+        self.assertEqual(len(chowns), 2)
+        self.assertRegex(chowns[1], r"^chown 0:472 %s\.[A-Za-z0-9]{6}$" % re.escape(self.password_file))
         self.assertEqual(result.stdout, "Wrote password file from /parallelcluster/c1/grafana/admin-password\n"
                                         "Grafana container not running; skipping DB update (will retry next tick)\n")
         self.assertNotIn(PASSWORD, result.stdout + result.stderr)
@@ -479,15 +507,35 @@ class PasswordTest(SecretsCase):
         self.box.write(self.cfnconfig, CFNCONFIG)
         self.assertEqual(self.refresh(grafana=False).returncode, 0)
         os.utime(self.password_file, (1000000000, 1000000000))
+        # As an earlier release left it: another mode, and uid 472's.
+        os.chmod(self.password_file, 0o600)
         before = os.stat(self.password_file)
+        self.forget("chown.log")
         result = self.refresh(grafana=False)
         after = os.stat(self.password_file)
         self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
         self.assertNotIn("Wrote password file", result.stdout)
+        # The unchanged file still gets root's owner and its mode.
+        self.assertEqual(self.box.calls("chown"), ["chown 0:472 " + self.dir, "chown 0:472 " + self.password_file])
+        self.assertEqual(mode(self.password_file), 0o640)
         result = self.refresh("canary-second-password", grafana=False)
         self.assertEqual(q.read(self.password_file), "canary-second-password")
         self.assertEqual(mode(self.password_file), 0o640)
         self.assertIn("Wrote password file", result.stdout)
+
+    def test_a_link_in_the_directory_does_not_redirect_the_write(self):
+        # Up to v3.4.4 the script wrote through admin-password.tmp, in a
+        # directory that Grafana's user could write: a link of that name
+        # sent root's write elsewhere.
+        self.box.write(self.cfnconfig, CFNCONFIG)
+        victim = self.box.write(os.path.join(self.box.dir, "victim"), "untouched\n")
+        os.makedirs(self.dir)
+        os.symlink(victim, self.password_file + ".tmp")
+        result = self.refresh(grafana=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(q.read(victim), "untouched\n")
+        self.assertFalse(os.path.islink(self.password_file))
+        self.assertEqual(q.read(self.password_file), PASSWORD)
 
     def test_a_new_password_is_applied_to_grafana_once(self):
         self.box.write(self.cfnconfig, CFNCONFIG)

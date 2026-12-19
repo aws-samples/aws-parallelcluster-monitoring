@@ -2,13 +2,21 @@
 
   pick_os_script, detect_os     which OS script installs Docker
   prometheus_retention_size     the size cap on Prometheus data
+  set_scrape_block              the marked blocks of scrape jobs
+  pushgateway_choice, set_pushgateway, remove_pushgateway_container
+                                the Pushgateway, off by default
   detect_slurm_metrics_source   native Slurm metrics or the Slurm exporter
   compose_up_compute, installing_component
                                 the component that a kept failure names
+  stack_images, remove_replaced_images
+                                the images that an upgrade replaces
   remove_legacy_cost_collector  the edit of root's crontab
   release_web_ports_from_apache2, release_prometheus_port_from_cockpit
                                 the services that the installer disables
   install_slurm_exporter        the checksum of the download that root runs
+  install_compose_plugin_binary, compose_plugin_sha256
+                                the same for the Docker Compose plugin
+  installer/os/rhel9.sh         the key of Docker's repository
   xtrace_suspend, xtrace_restore
                                 what keeps secrets out of the install trace
 
@@ -18,6 +26,7 @@ comes from a copy whose paths point into a temp root (shell_sandbox.py). The
 functions that only place files and call systemctl are left to the installer
 harness (tests/installer), which runs them as root in an OS container.
 """
+import hashlib
 import io
 import os
 import re
@@ -29,6 +38,7 @@ from . import test_queries as q
 from .shell_sandbox import Sandbox
 
 COMMON_SH = os.path.join(q.REPO, "installer", "common.sh")
+CI_YML = os.path.join(q.REPO, ".github", "workflows", "ci.yml")
 OS_DIR = os.path.join(q.REPO, "installer", "os")
 SOURCE = '. "$1/installer/common.sh"\n'
 
@@ -296,6 +306,370 @@ class RetentionSizeTest(CommonCase):
         self.assertEqual(result.stdout, "")
 
 
+# A prometheus.yml with two marked blocks, and a snippet in the form of
+# prometheus/scrape-*.yml: a header comment, then unindented jobs.
+BLOCK_CONFIG = ("scrape_configs:\n"
+                "  # BEGIN alpha\n"
+                "  - job_name: 'old_alpha'\n"
+                "  # END alpha\n"
+                "\n"
+                "  # BEGIN beta\n"
+                "  # END beta\n"
+                "\n"
+                "  - job_name: 'other'\n")
+SNIPPET = ("#\n# A header comment.\n#\n\n# More of the header.\n"
+           "- job_name: 'new'\n"
+           "  static_configs:\n"
+           "    - targets: ['127.0.0.1:1']\n"
+           "\n"
+           "# A comment between two jobs.\n"
+           "- job_name: 'second'\n")
+SNIPPET_JOBS = ("  - job_name: 'new'\n"
+                "    static_configs:\n"
+                "      - targets: ['127.0.0.1:1']\n"
+                "\n"
+                "  # A comment between two jobs.\n"
+                "  - job_name: 'second'\n")
+PROMETHEUS_DIR = os.path.join(q.REPO, "prometheus")
+PUSHGATEWAY_SNIPPET = os.path.join(PROMETHEUS_DIR, "scrape-pushgateway.yml")
+PUSHGATEWAY_LOCATION = os.path.join(q.REPO, "nginx", "pushgateway.location")
+EMPTY_PUSHGATEWAY_BLOCK = "  # BEGIN pushgateway\n  # END pushgateway\n"
+
+
+class ScrapeBlockTest(CommonCase):
+    """set_scrape_block: the lines between two marker lines of a
+    prometheus.yml become the jobs of a snippet, or nothing."""
+
+    def setUp(self):
+        super().setUp()
+        self.config = self.box.write(os.path.join(self.box.dir, "prometheus.yml"), BLOCK_CONFIG, 0o640)
+        self.snippet = self.box.write(os.path.join(self.box.dir, "snippet.yml"), SNIPPET)
+
+    def block(self, *args):
+        result = self.bash('set_scrape_block "${@:2}"\n', self.config, *args)
+        self.assertEqual((result.stdout, result.stderr), ("", ""))
+        return result.returncode
+
+    def test_fill(self):
+        self.assertEqual(self.block("beta", self.snippet), 0)
+        self.assertEqual(q.read(self.config), BLOCK_CONFIG.replace(
+            "  # BEGIN beta\n", "  # BEGIN beta\n" + SNIPPET_JOBS))
+
+    def test_replace(self):
+        self.assertEqual(self.block("alpha", self.snippet), 0)
+        self.assertEqual(q.read(self.config), BLOCK_CONFIG.replace("  - job_name: 'old_alpha'\n", SNIPPET_JOBS))
+
+    def test_empty(self):
+        for args in (("alpha",), ("alpha", "")):
+            with self.subTest(args=args):
+                self.box.write(self.config, BLOCK_CONFIG, 0o640)
+                self.assertEqual(self.block(*args), 0)
+                self.assertEqual(q.read(self.config), BLOCK_CONFIG.replace("  - job_name: 'old_alpha'\n", ""))
+
+    def test_a_second_run_changes_nothing(self):
+        self.assertEqual(self.block("beta", self.snippet), 0)
+        filled = q.read(self.config)
+        self.assertEqual(self.block("beta", self.snippet), 0)
+        self.assertEqual(q.read(self.config), filled)
+        self.assertEqual(self.block("beta"), 0)
+        self.assertEqual(q.read(self.config), BLOCK_CONFIG)
+        self.assertEqual(self.block("beta"), 0)
+        self.assertEqual(q.read(self.config), BLOCK_CONFIG)
+
+    def test_the_file_is_rewritten_in_place(self):
+        # Prometheus's container mounts the directory, and reads the file as
+        # nobody: the mode and the inode stay.
+        before = os.stat(self.config)
+        self.assertEqual(self.block("beta", self.snippet), 0)
+        after = os.stat(self.config)
+        self.assertEqual((after.st_ino, stat.S_IMODE(after.st_mode)), (before.st_ino, 0o640))
+        self.assertEqual(os.listdir(self.box.tmp), [])
+
+    def test_without_both_marker_lines_the_file_stays_as_it_is(self):
+        for label, text in (("no BEGIN line", BLOCK_CONFIG.replace("  # BEGIN beta\n", "")),
+                            ("no END line", BLOCK_CONFIG.replace("  # END beta\n", "")),
+                            ("neither", "scrape_configs:\n  - job_name: 'mine'\n"),
+                            ("other indentation", BLOCK_CONFIG.replace("  # BEGIN beta", "# BEGIN beta")),
+                            ("a longer name", BLOCK_CONFIG.replace("# BEGIN beta", "# BEGIN beta2"))):
+            with self.subTest(config=label):
+                self.box.write(self.config, text, 0o640)
+                self.assertEqual(self.block("beta", self.snippet), 1)
+                self.assertEqual(q.read(self.config), text)
+        # The name is not a pattern.
+        self.box.write(self.config, BLOCK_CONFIG, 0o640)
+        self.assertEqual(self.block("b.ta", self.snippet), 1)
+        self.assertEqual(q.read(self.config), BLOCK_CONFIG)
+
+    def test_the_slurm_jobs_go_through_it(self):
+        # set_slurm_scrape_jobs, which install.sh calls, fills the block
+        # slurm_metrics.
+        native = os.path.join(PROMETHEUS_DIR, "scrape-slurm-native.yml")
+        results = []
+        for call in ('set_slurm_scrape_jobs "$2" "$3"\n', 'set_scrape_block "$2" slurm_metrics "$3"\n'):
+            self.box.write(self.config, q.read(os.path.join(PROMETHEUS_DIR, "prometheus.yml")))
+            result = self.bash(call, self.config, native)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+            results.append(q.read(self.config))
+        self.assertEqual(results[0], results[1])
+        self.assertIn("  - job_name: 'slurm_openmetrics_jobs_users_accts'\n", results[0])
+        self.assertNotIn("job_name: 'slurm_exporter'", results[0])
+
+    def test_the_pushgateway_block_of_both_configurations(self):
+        for name in ("prometheus.yml", "prometheus-pcs.yml"):
+            with self.subTest(config=name):
+                original = q.read(os.path.join(PROMETHEUS_DIR, name))
+                # As shipped, the block is there once, and empty.
+                self.assertEqual(original.count(EMPTY_PUSHGATEWAY_BLOCK), 1)
+                self.assertEqual(original.count("# BEGIN pushgateway"), 1)
+                self.box.write(self.config, original)
+                self.assertEqual(self.block("pushgateway", PUSHGATEWAY_SNIPPET), 0)
+                filled = q.read(self.config)
+                self.assertIn("  # BEGIN pushgateway\n  - job_name: 'pushgateway'\n    honor_labels: true\n", filled)
+                self.assertIn("        action: drop\n  # END pushgateway\n", filled)
+                self.assertEqual(self.block("pushgateway"), 0)
+                self.assertEqual(q.read(self.config), original)
+
+
+class PushgatewayChoiceTest(CommonCase):
+    """pushgateway_choice, with MONITORING_ETC_DIR in the sandbox: off unless
+    the operator turns the Pushgateway on, and the choice is kept."""
+
+    def setUp(self):
+        super().setUp()
+        self.etc = os.path.join(self.box.dir, "etc")
+        self.env_file = os.path.join(self.etc, "pushgateway.env")
+
+    def choice(self, **env):
+        return self.bash('MONITORING_ETC_DIR="$2"\npushgateway_choice\n', self.etc, env=env)
+
+    def assert_choice(self, result, value):
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, value + "\n", ""))
+
+    def test_off_by_default_and_nothing_is_saved(self):
+        for env in ({}, {"PUSHGATEWAY": ""}):
+            with self.subTest(environment=env):
+                self.assert_choice(self.choice(**env), "off")
+                self.assertFalse(os.path.exists(self.etc))
+
+    def test_a_given_value_is_printed_and_saved(self):
+        for value in ("on", "off", "on"):
+            with self.subTest(value=value):
+                self.assert_choice(self.choice(PUSHGATEWAY=value), value)
+                self.assertEqual(q.read(self.env_file), "PUSHGATEWAY=%s\n" % value)
+                self.assertEqual(stat.S_IMODE(os.stat(self.env_file).st_mode), 0o644)
+                self.assertEqual(os.listdir(self.etc), ["pushgateway.env"])
+                # Later runs keep it, without the variable.
+                self.assert_choice(self.choice(), value)
+        self.assertEqual(stat.S_IMODE(os.stat(self.etc).st_mode), 0o755)
+
+    def test_another_value_dies_and_keeps_the_saved_one(self):
+        self.box.write(self.env_file, "PUSHGATEWAY=on\n")
+        for value in ("maybe", "ON", "1", "true", "on ", " off", "off;id"):
+            with self.subTest(value=value):
+                result = self.choice(PUSHGATEWAY=value)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "[monitoring-install][ERROR] Invalid PUSHGATEWAY value '%s': use on "
+                                                "or off\n" % value)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(q.read(self.env_file), "PUSHGATEWAY=on\n")
+
+    def test_a_saved_file_without_a_valid_line_warns_and_gives_off(self):
+        for text in ("PUSHGATEWAY=maybe\n", "PUSHGATEWAY=\n", "# no choice\n", "",
+                     "PUSHGATEWAY=on\nPUSHGATEWAY=oops\n"):
+            with self.subTest(saved=text):
+                self.box.write(self.env_file, text)
+                result = self.choice()
+                self.assertEqual((result.returncode, result.stdout), (0, "off\n"))
+                self.assertEqual(result.stderr, "[monitoring-install][WARN] Ignoring %s: no valid PUSHGATEWAY line\n"
+                                 % self.env_file)
+                self.assertEqual(q.read(self.env_file), text)
+
+    def test_the_last_saved_line_counts(self):
+        self.box.write(self.env_file, "PUSHGATEWAY=off\nPUSHGATEWAY=on\n")
+        self.assert_choice(self.choice(), "on")
+
+    def test_a_value_that_cannot_be_saved_dies(self):
+        # A file where the directory would be.
+        self.box.write(self.etc, "")
+        result = self.choice(PUSHGATEWAY="on")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("[monitoring-install][ERROR] Could not save the Pushgateway choice to %s\n" % self.env_file,
+                      result.stderr)
+        self.assertEqual(result.stdout, "")
+
+
+class SetPushgatewayTest(CommonCase):
+    """set_pushgateway on a tree with the repository's files: the scrape job,
+    the nginx route and the Compose profile, all three or none. With the
+    Pushgateway off, nothing of the stack listens on 127.0.0.1:9091, so
+    neither a scrape job nor a route may name that port."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = os.path.join(self.box.dir, "home")
+        self.config = os.path.join(self.home, "prometheus", "prometheus.yml")
+        self.location = os.path.join(self.home, "nginx", "conf.d", "pushgateway.location")
+        self.box.write(os.path.join(self.home, "prometheus", "scrape-pushgateway.yml"), q.read(PUSHGATEWAY_SNIPPET))
+        self.box.write(os.path.join(self.home, "nginx", "pushgateway.location"), q.read(PUSHGATEWAY_LOCATION))
+        self.box.write(os.path.join(self.home, "nginx", "conf.d", "nginx.conf"), "server {}\n")
+        self.use("prometheus.yml")
+
+    def use(self, name):
+        """The tree's prometheus.yml is a copy of the repository's file."""
+        self.original = q.read(os.path.join(PROMETHEUS_DIR, name))
+        self.box.write(self.config, self.original)
+
+    def set(self, state, **env):
+        """Returns (the result, COMPOSE_PROFILES as a child process sees it:
+        None when it isn't exported)."""
+        result = self.bash('MONITORING_HOME="$2"\nset_pushgateway "$3"\n'
+                           'bash -c \'echo "profiles=${COMPOSE_PROFILES-not exported}"\'\n', self.home, state, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.split("\n")
+        self.assertEqual(lines[-1], "")
+        self.assertTrue(lines[-2].startswith("profiles="), result.stdout)
+        result.stdout = "\n".join(lines[:-2] + [""])
+        profiles = lines[-2][len("profiles="):]
+        return result, None if profiles == "not exported" else profiles
+
+    def test_on(self):
+        for name in ("prometheus.yml", "prometheus-pcs.yml"):
+            with self.subTest(config=name):
+                self.use(name)
+                result, profiles = self.set("on")
+                self.assertEqual((result.stdout, result.stderr), ("[monitoring-install] Pushgateway: on\n", ""))
+                self.assertEqual(profiles, "pushgateway")
+                self.assertEqual(q.read(self.location), q.read(PUSHGATEWAY_LOCATION))
+                self.assertEqual(stat.S_IMODE(os.stat(self.location).st_mode), 0o644)
+                job = q.jobs(q.read(self.config))["pushgateway"]
+                self.assertIn("      - targets: ['127.0.0.1:9091']\n", job)
+                self.assertEqual(job.count("action: drop\n"), 2)
+                self.assertEqual(q.read(self.config).count("- job_name: 'pushgateway'"), 1)
+
+    def test_off(self):
+        for name in ("prometheus.yml", "prometheus-pcs.yml"):
+            with self.subTest(config=name):
+                self.use(name)
+                result, profiles = self.set("off")
+                self.assertEqual((result.stdout, result.stderr), (
+                    "[monitoring-install] Pushgateway: off (post-install.sh --pushgateway=on turns it on)\n", ""))
+                # Exported and empty: a profile in the caller's environment
+                # can't start the container.
+                self.assertEqual(profiles, "")
+                self.assertFalse(os.path.exists(self.location))
+                self.assertEqual(q.read(self.config), self.original)
+                self.assertNotIn("9091", q.without_comments(q.read(self.config)))
+
+    def test_off_after_on_removes_all_three(self):
+        _, profiles = self.set("on")
+        self.assertEqual(profiles, "pushgateway")
+        _, profiles = self.set("off", COMPOSE_PROFILES="pushgateway")
+        self.assertEqual(profiles, "")
+        self.assertFalse(os.path.exists(self.location))
+        self.assertEqual(q.read(self.config), self.original)
+        self.assertEqual(os.listdir(os.path.dirname(self.location)), ["nginx.conf"])
+
+    def test_on_twice_keeps_one_job(self):
+        self.set("on")
+        once = q.read(self.config)
+        self.set("on")
+        self.assertEqual(q.read(self.config), once)
+
+    def test_a_configuration_without_the_block_is_left_alone_with_a_warning(self):
+        # A prometheus.yml that the operator maintains.
+        own = "scrape_configs:\n  - job_name: 'mine'\n"
+        block = "(the lines '  # BEGIN pushgateway' and '  # END pushgateway'): keeping its scrape jobs as they are."
+        for state, advice in (("on", "To scrape the Pushgateway, add the job of %s to it"
+                               % os.path.join(self.home, "prometheus", "scrape-pushgateway.yml")),
+                              ("off", "The Pushgateway is off, so nothing of the stack listens on 127.0.0.1:9091: "
+                                      "remove a job that scrapes that port")):
+            with self.subTest(state=state):
+                self.box.write(self.config, own)
+                result, profiles = self.set(state)
+                self.assertEqual(result.stderr, "[monitoring-install][WARN] %s has no pushgateway block %s %s\n"
+                                 % (self.config, block, advice))
+                self.assertEqual(q.read(self.config), own)
+                # The route and the profile still follow the choice.
+                self.assertEqual((profiles, os.path.exists(self.location)),
+                                 ("pushgateway", True) if state == "on" else ("", False))
+
+
+# Records its arguments in $STUB/docker.log, and exits with the status in
+# $STUB/docker-rc (default 0).
+DOCKER_RC = r'''#!/bin/bash
+echo "docker $*" >> "${STUB}/docker.log"
+exit "$(cat "${STUB}/docker-rc" 2>/dev/null || echo 0)"
+'''
+
+
+class RemovePushgatewayContainerTest(CommonCase):
+    """remove_pushgateway_container: Compose leaves a container alone when
+    its service's profile isn't active, so the installer removes it."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.stub("docker", DOCKER_RC)
+
+    def remove(self):
+        return self.bash('MONITORING_HOME="$2"\nremove_pushgateway_container\n', "/opt/tree")
+
+    def test_the_container_of_the_installers_project_is_stopped_and_removed(self):
+        result = self.remove()
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        self.assertEqual(self.box.calls("docker"), [
+            "docker compose -f /opt/tree/compose/head.yml -p monitoring-head rm --stop --force pushgateway"])
+
+    def test_a_failure_only_warns(self):
+        self.state("docker-rc", "1\n")
+        result = self.remove()
+        self.assertEqual((result.returncode, result.stdout), (0, ""))
+        self.assertEqual(result.stderr, "[monitoring-install][WARN] Could not remove the Pushgateway's container: "
+                                        "it may still run, without a route in nginx or a scrape job in Prometheus. "
+                                        "See 'docker ps -a'\n")
+
+
+class PushgatewayInstallOrderTest(unittest.TestCase):
+    """Where install.sh calls the four functions."""
+
+    def setUp(self):
+        self.lines = [line.strip() for line in q.read(os.path.join(q.REPO, "installer", "install.sh")).split("\n")]
+
+    def index(self, line):
+        self.assertEqual(self.lines.count(line), 1, line)
+        return self.lines.index(line)
+
+    def test_the_choice_is_read_before_anything_changes(self):
+        # An invalid value stops the install with prometheus.yml and the
+        # stack as the last good run left them.
+        choice = self.index('pushgateway="$(pushgateway_choice)"')
+        changes = [i for i, line in enumerate(self.lines)
+                   if line.startswith(("sed -i ", "cp ", "set_", "add_res_scrape_job ", "docker compose"))]
+        self.assertLess(choice, min(i for i in changes if "prometheus" in self.lines[i] or "docker" in self.lines[i]))
+
+    def test_the_files_are_set_before_the_stack_starts(self):
+        set_files = self.index('set_pushgateway "${pushgateway}"')
+        first_compose = next(i for i, line in enumerate(self.lines) if line.startswith("docker compose"))
+        self.assertLess(set_files, first_compose)
+        # After the platform's configuration is in place, and before the RES
+        # job is appended to the end of the file.
+        self.assertLess(self.index('cp "${MONITORING_HOME}/prometheus/prometheus-pcs.yml" \\'), set_files)
+        self.assertLess(set_files, self.index('add_res_scrape_job "${MONITORING_HOME}/prometheus/prometheus.yml" \\'))
+
+    def test_the_container_is_removed_last_and_only_when_off(self):
+        remove = self.index("remove_pushgateway_container")
+        self.assertEqual(self.lines[remove - 1:remove + 2],
+                         ['if [[ "${pushgateway}" != on ]]; then', "remove_pushgateway_container", "fi"])
+        # After nginx and Prometheus have loaded a configuration without
+        # the route and the scrape job.
+        self.assertLess(self.index("reload_nginx"), remove)
+        self.assertLess(self.index("reload_prometheus_load_rules"), remove)
+
+    def test_the_legacy_push_group_is_deleted_only_when_on(self):
+        delete = self.index("delete_legacy_cost_push_group")
+        self.assertEqual(self.lines[delete - 1:delete + 2],
+                         ['if [[ "${pushgateway}" == on ]]; then', "delete_legacy_cost_push_group", "fi"])
+
+
 # slurmctld's metrics endpoint. Records the URL in $STUB/curl.log. The first
 # N calls get no response (exit 7), N being the number in
 # $STUB/no-response. Then the HTTP status is $STUB/status and the body
@@ -404,6 +778,9 @@ esac
 '''
 COMPUTE_YML = os.path.join(q.REPO, "compose", "compute.yml")
 COMPUTE_GPU_YML = os.path.join(q.REPO, "compose", "compute.gpu.yml")
+# How stack_images lists the images of a project's containers.
+PS = "docker ps -a --no-trunc --filter label=com.docker.compose.project=%s --format {{.Image}}"
+PS_COMPUTE = PS % "monitoring-compute"
 
 
 class ComposeUpComputeTest(CommonCase):
@@ -431,27 +808,30 @@ class ComposeUpComputeTest(CommonCase):
         return int(m.group(1)), components, self.box.calls("docker")
 
     def test_success(self):
+        # The containers' images are listed first (stack_images). This node
+        # has none, so nothing is removed afterwards.
         for compose_file in (COMPUTE_YML, COMPUTE_GPU_YML):
             with self.subTest(file=os.path.basename(compose_file)):
                 self.assertEqual(self.up(compose_file), (0, ["exporters"], [
-                    "docker compose -f %s -p monitoring-compute up -d" % compose_file]))
+                    PS_COMPUTE, "docker compose -f %s -p monitoring-compute up -d" % compose_file]))
 
     def test_offline_never_pulls(self):
+        # And lists no image: in offline mode nothing is replaced.
         self.assertEqual(self.up(COMPUTE_YML, MONITORING_OFFLINE="1"), (0, ["exporters"], [
             "docker compose -f %s -p monitoring-compute up -d --pull never" % COMPUTE_YML]))
         for value in ("0", ""):
             with self.subTest(MONITORING_OFFLINE=value):
                 self.assertEqual(self.up(COMPUTE_YML, MONITORING_OFFLINE=value)[2], [
-                    "docker compose -f %s -p monitoring-compute up -d" % COMPUTE_YML])
+                    PS_COMPUTE, "docker compose -f %s -p monitoring-compute up -d" % COMPUTE_YML])
 
     def test_a_failure_names_the_containers_that_do_not_run(self):
-        up = "docker compose -f %s -p monitoring-compute up -d" % COMPUTE_GPU_YML
+        up = [PS_COMPUTE, "docker compose -f %s -p monitoring-compute up -d" % COMPUTE_GPU_YML]
         inspects = ["docker inspect -f {{.State.Running}} node-exporter",
                     "docker inspect -f {{.State.Running}} nvidia-dcgm"]
         # dcgm-exporter can fail at start while node_exporter runs.
-        self.assertEqual(self.up(COMPUTE_GPU_YML, 1, ["node-exporter"]), (1, ["dcgm-exporter"], [up] + inspects))
-        self.assertEqual(self.up(COMPUTE_GPU_YML, 1, ["nvidia-dcgm"]), (1, ["node-exporter"], [up] + inspects))
-        self.assertEqual(self.up(COMPUTE_GPU_YML, 1, []), (1, ["node-exporter", "dcgm-exporter"], [up] + inspects))
+        self.assertEqual(self.up(COMPUTE_GPU_YML, 1, ["node-exporter"]), (1, ["dcgm-exporter"], up + inspects))
+        self.assertEqual(self.up(COMPUTE_GPU_YML, 1, ["nvidia-dcgm"]), (1, ["node-exporter"], up + inspects))
+        self.assertEqual(self.up(COMPUTE_GPU_YML, 1, []), (1, ["node-exporter", "dcgm-exporter"], up + inspects))
         self.assertEqual(self.up(COMPUTE_YML, 1, [])[:2], (1, ["node-exporter"]))
 
     def test_a_failure_with_every_container_running_stays_exporters(self):
@@ -474,6 +854,219 @@ class ComposeUpComputeTest(CommonCase):
                            'installing_component node-exporter dcgm-exporter\ncat "${MONITORING_COMPONENT_FILE}"\n',
                            env={"MONITORING_COMPONENT_FILE": self.component_file})
         self.assertEqual((result.returncode, result.stdout), (0, "container-runtime\nnode-exporter\ndcgm-exporter\n"))
+
+
+# A Docker with images and containers:
+#   ps -a ...                 prints $STUB/old-images, the images of the
+#                             project's containers; fails without that file.
+#                             As the Docker CLI does, it leaves the digest
+#                             out of every reference unless it gets
+#                             --no-trunc
+#   compose ... up ...        exits with the status in $STUB/compose-status
+#   compose ... config --images
+#                             prints $STUB/new-images; fails without it
+#   image rm <reference>      refuses a reference listed in $STUB/in-use, as
+#                             Docker does while a container uses the image;
+#                             fails with "No such image" for one listed in
+#                             $STUB/missing; removes any other
+# Records its arguments in $STUB/docker.log. Anything else fails.
+DOCKER_IMAGES = r'''#!/bin/bash
+echo "docker $*" >> "${STUB}/docker.log"
+case "$1" in
+    ps) [[ -e "${STUB}/old-images" ]] || exit 1
+        if [[ " $* " == *" --no-trunc "* ]]; then
+            cat "${STUB}/old-images"
+        else
+            sed -E 's/@sha256:[0-9a-f]{64}$//' "${STUB}/old-images"
+        fi ;;
+    compose)
+        if [[ " $* " == *" config --images "* ]]; then
+            [[ -e "${STUB}/new-images" ]] || exit 1
+            cat "${STUB}/new-images"
+        elif [[ " $* " == *" up "* ]]; then
+            exit "$(cat "${STUB}/compose-status" 2>/dev/null || echo 0)"
+        else
+            exit 1
+        fi ;;
+    image)
+        [[ "$2" == rm && $# -eq 3 ]] || exit 1
+        if grep -qxF -- "$3" "${STUB}/in-use" 2>/dev/null; then
+            echo "Error response from daemon: conflict: unable to remove repository reference \"$3\" (must force) - container 0123456789ab is using its referenced image fedcba987654" >&2
+            exit 1
+        fi
+        if grep -qxF -- "$3" "${STUB}/missing" 2>/dev/null; then
+            echo "Error response from daemon: No such image: $3" >&2
+            exit 1
+        fi
+        echo "Untagged: $3" ;;
+    *) exit 1 ;;
+esac
+'''
+DIGEST_A, DIGEST_B, DIGEST_C = ("sha256:" + c * 64 for c in "abc")
+# What a head node ran before an upgrade.
+OLD_IMAGES = ["prom/prometheus:v3.16.0",                                    # replaced; pulled by tag
+              "nginx:1.30.8-alpine@%s" % DIGEST_A,                          # replaced; pulled by tag and digest
+              "quay.io/prometheus/node-exporter:v1.13.1",                   # the same version, now with a digest
+              "prom/cloudwatch-exporter:v0.19.0@%s" % DIGEST_C]             # unchanged
+# What the new compose file names.
+NEW_IMAGES = ["prom/prometheus:v3.17.0@%s" % DIGEST_B, "nginx:1.30.9-alpine@%s" % DIGEST_B,
+              "quay.io/prometheus/node-exporter:v1.13.1@%s" % DIGEST_A,
+              "prom/cloudwatch-exporter:v0.19.0@%s" % DIGEST_C]
+IMAGE_REMOVED = "[monitoring-install] Removed image %s, which this release no longer runs\n"
+IMAGE_KEPT = "[monitoring-install] Kept image %s: in use or already removed\n"
+
+
+class ReplacedImagesTest(CommonCase):
+    """stack_images and remove_replaced_images: an upgrade that brings a new
+    image version left the old image on the disk, and nothing removed it."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.stub("docker", DOCKER_IMAGES)
+        self.compose_file = "/opt/tree/compose/head.yml"
+        self.config = "docker compose -f %s -p monitoring-head config --images" % self.compose_file
+
+    def lines(self, name, values):
+        self.state(name, "".join(value + "\n" for value in values))
+
+    def remove(self, old):
+        self.forget("docker.log")
+        result = self.bash('remove_replaced_images "$2" monitoring-head "$3"\n', self.compose_file,
+                           "\n".join(old))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result, self.box.calls("docker")
+
+    def test_stack_images(self):
+        # The references in full: `docker ps` prints a:1 for a container
+        # created with a:1@sha256:..., unless it gets --no-trunc.
+        self.lines("old-images", ["b:2", "a:1@" + DIGEST_A, "b:2", "c:3", "d@" + DIGEST_B])
+        result = self.bash('stack_images monitoring-head\n')
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, "a:1@%s\nb:2\nc:3\nd@%s\n" % (DIGEST_A, DIGEST_B), ""))
+        self.assertEqual(self.box.calls("docker"), [PS % "monitoring-head"])
+
+    def test_a_run_that_changes_no_image_removes_nothing(self):
+        # Both functions, as install.sh calls them, on a node that already
+        # runs this release's images. Without the full references, every
+        # image would look replaced: at each run the installer would ask
+        # Docker to remove the images that it runs, and log each refusal.
+        self.lines("old-images", NEW_IMAGES)
+        self.lines("new-images", NEW_IMAGES)
+        result = self.bash('old="$(stack_images monitoring-head)"\n'
+                           'remove_replaced_images "$2" monitoring-head "${old}"\n', self.compose_file)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        self.assertEqual(self.box.calls("docker"), [PS % "monitoring-head", self.config])
+
+    def test_stack_images_without_containers_or_without_docker(self):
+        for label, old in (("no container", []), ("docker ps fails", None)):
+            with self.subTest(docker=label):
+                self.forget("old-images")
+                if old is not None:
+                    self.lines("old-images", old)
+                result = self.bash('stack_images monitoring-head\necho "status=$?"\n')
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "status=0\n", ""))
+
+    def test_the_replaced_images_are_removed(self):
+        self.lines("new-images", NEW_IMAGES)
+        # node_exporter's new container uses the image that the old tag
+        # names; no image has nginx's old tag on its own.
+        self.lines("in-use", ["quay.io/prometheus/node-exporter:v1.13.1"])
+        self.lines("missing", ["nginx:1.30.8-alpine"])
+        result, calls = self.remove(OLD_IMAGES)
+        self.assertEqual(calls, [self.config,
+                                 "docker image rm prom/prometheus:v3.16.0",
+                                 "docker image rm nginx:1.30.8-alpine@%s" % DIGEST_A,
+                                 "docker image rm nginx:1.30.8-alpine",
+                                 "docker image rm quay.io/prometheus/node-exporter:v1.13.1"])
+        self.assertEqual(result.stdout, IMAGE_REMOVED % "prom/prometheus:v3.16.0"
+                         + IMAGE_REMOVED % ("nginx:1.30.8-alpine@%s" % DIGEST_A)
+                         + IMAGE_KEPT % "quay.io/prometheus/node-exporter:v1.13.1")
+        self.assertEqual(result.stderr, "")
+
+    def test_an_image_first_pulled_by_tag_loses_its_tag_too(self):
+        # Up to v3.4.4 the images were pulled by tag: such an image has the
+        # tag as a second reference, and stays until that is removed.
+        self.lines("new-images", ["nginx:1.30.9-alpine@" + DIGEST_B])
+        result, calls = self.remove(["nginx:1.30.8-alpine@" + DIGEST_A])
+        self.assertEqual(calls, [self.config, "docker image rm nginx:1.30.8-alpine@" + DIGEST_A,
+                                 "docker image rm nginx:1.30.8-alpine"])
+        self.assertEqual(result.stdout, IMAGE_REMOVED % ("nginx:1.30.8-alpine@" + DIGEST_A)
+                         + IMAGE_REMOVED % "nginx:1.30.8-alpine")
+
+    def test_nothing_is_forced_or_pruned(self):
+        self.lines("new-images", NEW_IMAGES)
+        self.lines("in-use", OLD_IMAGES + ["nginx:1.30.8-alpine"])
+        result, calls = self.remove(OLD_IMAGES)
+        removals = [call for call in calls if call.startswith("docker image ")]
+        self.assertEqual(len(removals), 4)
+        for call in removals:
+            self.assertNotRegex(call, r" (-f|--force)( |$)")
+        self.assertEqual([call for call in calls if re.search(r"\b(prune|rmi)\b", call)], [])
+        # Docker's refusals are logged, and nothing fails.
+        self.assertEqual(result.stdout, IMAGE_KEPT % "prom/prometheus:v3.16.0"
+                         + IMAGE_KEPT % ("nginx:1.30.8-alpine@%s" % DIGEST_A) + IMAGE_KEPT % "nginx:1.30.8-alpine"
+                         + IMAGE_KEPT % "quay.io/prometheus/node-exporter:v1.13.1")
+
+    def test_the_images_that_the_compose_file_still_names_are_not_touched(self):
+        self.lines("new-images", NEW_IMAGES)
+        result, calls = self.remove(NEW_IMAGES)
+        self.assertEqual((calls, result.stdout, result.stderr), ([self.config], "", ""))
+
+    def test_a_first_install_asks_docker_nothing(self):
+        result, calls = self.remove([])
+        self.assertEqual((calls, result.stdout, result.stderr), ([], "", ""))
+
+    def test_nothing_is_removed_when_the_new_images_cannot_be_listed(self):
+        # An empty list would make every old image a replaced one.
+        for label, new in (("compose config fails", None), ("an empty list", [])):
+            with self.subTest(compose=label):
+                self.forget("new-images")
+                if new is not None:
+                    self.lines("new-images", new)
+                result, calls = self.remove(OLD_IMAGES)
+                self.assertEqual(calls, [self.config])
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(result.stderr, "[monitoring-install][WARN] Could not list the images of %s: no "
+                                                "replaced image is removed\n" % self.compose_file)
+
+    def up_compute(self, **env):
+        self.forget("docker.log")
+        result = self.bash('compose_up_compute "$2" || echo "status=$?"\n', COMPUTE_YML, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout, self.box.calls("docker")
+
+    def test_a_compute_node_removes_what_its_up_replaced(self):
+        up = "docker compose -f %s -p monitoring-compute up -d" % COMPUTE_YML
+        config = "docker compose -f %s -p monitoring-compute config --images" % COMPUTE_YML
+        self.lines("old-images", ["quay.io/prometheus/node-exporter:v1.12.0"])
+        self.lines("new-images", ["quay.io/prometheus/node-exporter:v1.13.1@" + DIGEST_A])
+        stdout, calls = self.up_compute()
+        self.assertEqual(calls, [PS_COMPUTE, up, config, "docker image rm quay.io/prometheus/node-exporter:v1.12.0"])
+        self.assertEqual(stdout, IMAGE_REMOVED % "quay.io/prometheus/node-exporter:v1.12.0")
+        # Not after an up that failed.
+        self.state("compose-status", "1\n")
+        stdout, calls = self.up_compute()
+        self.assertEqual(calls[:2], [PS_COMPUTE, up])
+        self.assertEqual([call for call in calls if "config --images" in call or "image rm" in call], [])
+        self.assertEqual(stdout, "status=1\n")
+
+    def test_offline_mode_lists_and_removes_nothing(self):
+        self.lines("old-images", ["quay.io/prometheus/node-exporter:v1.12.0"])
+        self.lines("new-images", ["quay.io/prometheus/node-exporter:v1.13.1@" + DIGEST_A])
+        stdout, calls = self.up_compute(MONITORING_OFFLINE="1")
+        self.assertEqual(calls, ["docker compose -f %s -p monitoring-compute up -d --pull never" % COMPUTE_YML])
+        self.assertEqual(stdout, "")
+
+    def test_install_sh_lists_before_the_first_up_and_removes_last(self):
+        lines = [line.strip() for line in q.read(os.path.join(q.REPO, "installer", "install.sh")).split("\n")]
+        listed = lines.index('old_images="$(stack_images monitoring-head)"')
+        removed = lines.index('remove_replaced_images "${MONITORING_HOME}/compose/head.yml" monitoring-head '
+                              '"${old_images}"')
+        composes = [i for i, line in enumerate(lines) if line.startswith("docker compose")]
+        self.assertLess(listed, composes[0])
+        # After the Pushgateway's container is gone, so that its image goes too.
+        self.assertLess(lines.index("remove_pushgateway_container"), removed)
+        self.assertEqual(lines[removed + 1], ";;")
 
 
 # crontab -l prints $STUB/crontab, or fails when root has none. crontab -
@@ -753,6 +1346,235 @@ class SlurmExporterChecksumTest(CommonCase):
         for arch in ("AMD64", "ARM64"):
             self.assertRegex(pinned("SLURM_EXPORTER_SHA256_" + arch), r"^[0-9a-f]{64}$")
         self.assertNotEqual(pinned("SLURM_EXPORTER_SHA256_AMD64"), pinned("SLURM_EXPORTER_SHA256_ARM64"))
+
+
+# A download, as CURL_DOWNLOAD, that fails with the exit status in
+# $STUB/curl-rc when that file exists, after it wrote a part of the file.
+CURL_DOWNLOAD_OR_FAIL = r'''#!/bin/bash
+out="" url=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        http*) url="$1"; shift ;;
+        *) shift ;;
+    esac
+done
+echo "${url}" >> "${STUB}/curl.log"
+if [[ -e "${STUB}/curl-rc" ]]; then
+    printf 'a part' > "${out}"
+    exit "$(cat "${STUB}/curl-rc")"
+fi
+cat "${STUB}/download" > "${out}"
+'''
+# docker compose version --short prints $STUB/compose-version, or fails
+# without that file, as when the plugin is missing.
+DOCKER_COMPOSE_VERSION = r'''#!/bin/bash
+echo "docker $*" >> "${STUB}/docker.log"
+[[ "$*" == "compose version --short" && -e "${STUB}/compose-version" ]] || exit 1
+cat "${STUB}/compose-version"
+'''
+# The installer's function with a checksum that the test chooses for x86_64.
+INSTALL_COMPOSE = ('expected_sum="$2"\n'
+                   'compose_plugin_sha256() { if [[ "$1" == x86_64 ]]; then echo "${expected_sum}"; else return 1; fi; }\n'
+                   'install_compose_plugin_binary\n')
+PLUGIN_DIR = "/usr/libexec/docker/cli-plugins"
+
+
+class ComposePluginTest(CommonCase):
+    """install_compose_plugin_binary: root runs the binary that it downloads
+    on Amazon Linux, so the download is installed only when its SHA-256 is
+    the pinned one. Up to v3.4.4 it was installed unchecked."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.relocate(["installer/common.sh"], ["/usr/libexec"])
+        self.box.stub("curl", CURL_DOWNLOAD_OR_FAIL)
+        self.box.stub("docker", DOCKER_COMPOSE_VERSION)
+        self.state("arch", "x86_64\n")
+        self.box.stub("uname", '#!/bin/bash\n[[ "$*" == "-m" ]] || exit 1\ncat "${STUB}/arch"\n')
+        self.plugin_dir = self.box.path(PLUGIN_DIR)
+        self.plugin = os.path.join(self.plugin_dir, "docker-compose")
+        self.version = pinned("COMPOSE_PLUGIN_VERSION")
+        self.url = "https://github.com/docker/compose/releases/download/%s/docker-compose-linux-x86_64" % self.version
+
+    def install(self, download, expected=None):
+        """Run the function on a download. expected: the checksum that the
+        function is given for x86_64 (default: the download's own)."""
+        with open(os.path.join(self.box.state, "download"), "wb") as f:
+            f.write(download)
+        return self.bash(INSTALL_COMPOSE, expected or hashlib.sha256(download).hexdigest(), tree=self.box.tree)
+
+    def test_a_download_with_the_pinned_checksum_is_installed(self):
+        binary = b"#!/bin/sh\necho the pinned compose\n"
+        result = self.install(binary)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout, "[monitoring-install] Installing Docker Compose plugin %s\n"
+                                        "[monitoring-install] Verified SHA-256 of docker-compose-linux-x86_64\n"
+                         % self.version)
+        with open(self.plugin, "rb") as f:
+            self.assertEqual(f.read(), binary)
+        self.assertEqual(stat.S_IMODE(os.stat(self.plugin).st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE(os.stat(self.plugin_dir).st_mode), 0o755)
+        # The temporary file got the plugin's name: nothing else is left.
+        self.assertEqual(os.listdir(self.plugin_dir), ["docker-compose"])
+        self.assertEqual(self.box.calls("curl"), [self.url])
+
+    def test_another_file_is_refused_and_removed(self):
+        for label, download in (("another binary", b"#!/bin/sh\necho not compose\n"), ("an empty file", b""),
+                                ("an error page", b"<html>404</html>\n")):
+            with self.subTest(download=label):
+                self.forget("curl.log")
+                result = self.install(download, expected=hashlib.sha256(b"the pinned binary").hexdigest())
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "[monitoring-install][ERROR] docker-compose-linux-x86_64: SHA-256 "
+                                                "mismatch with the published checksum, refusing to install\n")
+                self.assertEqual(result.stdout, "[monitoring-install] Installing Docker Compose plugin %s\n"
+                                 % self.version)
+                self.assertEqual(self.box.calls("curl"), [self.url])
+                # No file has the plugin's name, and the download is gone.
+                self.assertEqual(os.listdir(self.plugin_dir), [])
+
+    def test_a_refused_download_leaves_an_older_plugin_as_it_is(self):
+        self.box.write(self.plugin, "#!/bin/sh\necho an older compose\n", 0o755)
+        self.state("compose-version", "5.7.0\n")
+        result = self.install(b"not compose\n", expected="0" * 64)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("SHA-256 mismatch", result.stderr)
+        self.assertEqual(q.read(self.plugin), "#!/bin/sh\necho an older compose\n")
+        self.assertEqual(os.listdir(self.plugin_dir), ["docker-compose"])
+
+    def test_a_failed_download_is_removed(self):
+        self.state("curl-rc", "22\n")
+        result = self.install(b"unused")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "[monitoring-install][ERROR] Could not download docker-compose-linux-x86_64 "
+                                        "%s\n" % self.version)
+        self.assertEqual(os.listdir(self.plugin_dir), [])
+
+    def test_another_architecture_dies_before_any_download(self):
+        self.state("arch", "riscv64\n")
+        result = self.install(b"unused")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "[monitoring-install][ERROR] No pinned SHA-256 for docker-compose-linux-"
+                                        "riscv64: the Docker Compose plugin binary is installed on x86_64 and "
+                                        "aarch64 only\n")
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.box.calls("curl"), [])
+        self.assertFalse(os.path.exists(self.plugin_dir))
+
+    def test_the_pinned_version_already_present_is_not_downloaded(self):
+        self.box.write(self.plugin, "#!/bin/sh\necho baked into the AMI\n", 0o755)
+        for answer in (self.version[1:], self.version):
+            with self.subTest(version=answer):
+                self.state("compose-version", answer + "\n")
+                result = self.install(b"unused", expected="0" * 64)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertEqual(result.stdout, "[monitoring-install] Docker Compose plugin v%s already present "
+                                                "— skipping download\n" % self.version[1:])
+                self.assertEqual(self.box.calls("curl"), [])
+                self.assertEqual(q.read(self.plugin), "#!/bin/sh\necho baked into the AMI\n")
+
+    def test_the_pinned_checksums(self):
+        sums = {arch: pinned("COMPOSE_PLUGIN_SHA256_" + arch.upper()) for arch in ("x86_64", "aarch64")}
+        for arch, value in sums.items():
+            self.assertRegex(value, r"^[0-9a-f]{64}$")
+            result = self.bash('compose_plugin_sha256 "$2"\n', arch)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, value + "\n", ""))
+        self.assertNotEqual(sums["x86_64"], sums["aarch64"])
+        for arch in ("riscv64", "amd64", "arm64", ""):
+            with self.subTest(arch=arch):
+                result = self.bash('compose_plugin_sha256 "$2" || echo "status=$?"\n', arch)
+                self.assertEqual((result.returncode, result.stdout), (0, "status=1\n"))
+
+    def test_ci_pins_the_same_version_and_checksum(self):
+        # CI's configs job and the installer harness download the binary
+        # with the version and the checksum of ci.yml's env block.
+        ci = dict(re.findall(r"^  (COMPOSE_VERSION|COMPOSE_SHA256): (\S+)$", q.read(CI_YML), re.M))
+        self.assertEqual(ci, {"COMPOSE_VERSION": pinned("COMPOSE_PLUGIN_VERSION"),
+                              "COMPOSE_SHA256": pinned("COMPOSE_PLUGIN_SHA256_X86_64")})
+
+
+# rpm --import fails for the first N calls, N being the number in
+# $STUB/rpm-failures (default: every call). Records its arguments.
+RPM = r'''#!/bin/bash
+echo "rpm $*" >> "${STUB}/rpm.log"
+calls="$(wc -l < "${STUB}/rpm.log")"
+if [[ "${calls}" -le "$(cat "${STUB}/rpm-failures" 2>/dev/null || echo 99)" ]]; then
+    echo "error: https://download.docker.com/linux/centos/gpg: import read failed(2)." >&2
+    exit 1
+fi
+'''
+DOCKER_KEY = "rpm --import https://download.docker.com/linux/centos/gpg"
+RHEL9_SETUP = ["dnf -y install dnf-plugins-core",
+               "dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo"]
+RHEL9_INSTALL = ("dnf -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin "
+                 "jq bc curl tar")
+NO_KEY = ("[monitoring-install][ERROR] Could not import the key of Docker's repository; the install stops instead "
+          "of installing Docker without signature checks\n")
+
+
+class Rhel9DockerKeyTest(CommonCase):
+    """installer/os/rhel9.sh, sourced as install.sh sources it, with stubs
+    of rpm, dnf, sed, sleep, systemctl and usermod. Up to v3.4.4, a failed
+    import of the key of Docker's repository turned gpgcheck off there, and
+    dnf installed Docker without checking the packages' signatures."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.stub("rpm", RPM)
+        self.box.record("dnf", "sed", "sleep", "systemctl", "usermod")
+
+    def bootstrap(self, failures=None):
+        self.forget("rpm.log", "dnf.log", "sed.log", "sleep.log", "systemctl.log", "usermod.log", "rpm-failures")
+        if failures is not None:
+            self.state("rpm-failures", "%d\n" % failures)
+        return self.bash('OS_ID=rhel OS_VERSION_ID=9.4 PLATFORM_USER=ec2-user\n. "$1/installer/os/rhel9.sh"\n'
+                         'echo "bootstrap done"\n')
+
+    def test_a_key_that_cannot_be_imported_stops_the_install(self):
+        result = self.bootstrap()
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.stderr.endswith(NO_KEY), result.stderr)
+        self.assertEqual(result.stdout, "[monitoring-install] Installing docker on rhel 9.4\n")
+        # Three attempts, 5 s apart.
+        self.assertEqual(self.box.calls("rpm"), [DOCKER_KEY] * 3)
+        self.assertEqual(self.box.calls("sleep"), ["sleep 5", "sleep 5"])
+        # The repository file is not edited, and nothing is installed from
+        # the repository.
+        self.assertEqual(self.box.calls("sed"), [])
+        self.assertEqual(self.box.calls("dnf"), RHEL9_SETUP)
+        self.assertEqual(self.box.calls("systemctl") + self.box.calls("usermod"), [])
+
+    def test_the_key_is_imported_before_the_packages_are_installed(self):
+        result = self.bootstrap(failures=0)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout, "[monitoring-install] Installing docker on rhel 9.4\nbootstrap done\n")
+        self.assertEqual(self.box.calls("rpm"), [DOCKER_KEY])
+        self.assertEqual(self.box.calls("sleep"), [])
+        self.assertEqual(self.box.calls("dnf"), RHEL9_SETUP + [RHEL9_INSTALL])
+        self.assertEqual(self.box.calls("systemctl"), ["systemctl enable docker", "systemctl start docker"])
+        self.assertEqual(self.box.calls("usermod"), ["usermod -a -G docker ec2-user"])
+        self.assertEqual(self.box.calls("sed"), [])
+
+    def test_a_later_attempt_can_succeed(self):
+        for failures, sleeps in ((1, 1), (2, 2)):
+            with self.subTest(failures=failures):
+                result = self.bootstrap(failures=failures)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.box.calls("rpm"), [DOCKER_KEY] * (failures + 1))
+                self.assertEqual(self.box.calls("sleep"), ["sleep 5"] * sleeps)
+                self.assertEqual(self.box.calls("dnf")[-1], RHEL9_INSTALL)
+
+    def test_no_os_script_turns_the_signature_check_off(self):
+        for name in sorted(os.listdir(OS_DIR)):
+            with self.subTest(script=name):
+                text = q.read(os.path.join(OS_DIR, name))
+                self.assertNotRegex(text, r"gpgcheck\s*=\s*0|--nogpgcheck|--no-gpg-check|--allow-unauthenticated|"
+                                          r"trusted=yes|--force-yes")
+        # Enterprise Linux 10 imports the same key, and stops the same way:
+        # under set -e, without a fallback.
+        self.assertIn("\nrpm --import https://download.docker.com/linux/centos/gpg\n",
+                      q.read(os.path.join(OS_DIR, "rhel10.sh")))
 
 
 TRACED = r'''

@@ -4,10 +4,11 @@ custom-metrics/refresh-ec2-credentials.sh, run as root every 5 minutes by
 prometheus-creds-refresh.timer, writes the instance role's credentials from
 IMDS to /run/prometheus-ec2-creds: process.json, which the AWS SDKs of
 prometheus, grafana and cloudwatch-exporter read through credential_process
-(compose/aws-config), and the static credentials file of earlier releases.
-Each SDK reads process.json again when its credentials expire, so the
-script restarts no container. A restart left the container's port free for
-a moment, about once an hour.
+(compose/aws-config). Each SDK reads process.json again when its
+credentials expire, so the script restarts no container. A restart left the
+container's port free for a moment, about once an hour. Up to v3.4.4 the
+script also wrote the static credentials file of earlier releases, a second
+copy of the key that nothing read: it now deletes that file.
 
 RefreshScriptTest runs the script with bash and stubs of curl (IMDS),
 getent, chown and docker. It needs jq. Without jq it is skipped, unless
@@ -163,31 +164,45 @@ class RefreshScriptTest(unittest.TestCase):
         return q.read(path).split("\n")[:-1] if os.path.exists(path) else []
 
     def files(self):
-        """{name: (content, inode)} of the two files."""
+        """{name: (content, inode)} of the files in the directory."""
         found = {}
-        for name in ("process.json", "credentials"):
+        for name in sorted(os.listdir(self.creds)):
             path = os.path.join(self.creds, name)
             found[name] = (q.read(path), os.stat(path).st_ino)
         return found
 
-    def test_writes_both_files(self):
+    def test_writes_process_json_and_no_other_file(self):
         result = self.run_script(imds_answer("ASIAKEYONE"))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(q.read(os.path.join(self.creds, "process.json"))), {
             "Version": 1, "AccessKeyId": "ASIAKEYONE", "SecretAccessKey": "secret-of-ASIAKEYONE",
             "SessionToken": "token-of-ASIAKEYONE", "Expiration": "2026-12-16T20:30:00Z"})
-        self.assertEqual(q.read(os.path.join(self.creds, "credentials")),
-                         "[default]\naws_access_key_id = ASIAKEYONE\n"
-                         "aws_secret_access_key = secret-of-ASIAKEYONE\naws_session_token = token-of-ASIAKEYONE\n")
-        self.assertEqual(sorted(os.listdir(self.creds)), ["credentials", "process.json"])
-        for name in ("process.json", "credentials"):
-            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.creds, name)).st_mode), 0o640, name)
+        # No second copy of the key: up to v3.4.4 the script also wrote the
+        # static credentials file, which nothing read.
+        self.assertEqual(os.listdir(self.creds), ["process.json"])
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.creds, "process.json")).st_mode), 0o640)
         self.assertEqual(stat.S_IMODE(os.stat(self.creds).st_mode), 0o750)
         owner = "root:" + GROUP
         self.assertEqual(self.log("chown"), ["%s %s" % (owner, self.creds),
-                                             "%s %s/process.json.tmp" % (owner, self.creds),
-                                             "%s %s/credentials.tmp" % (owner, self.creds)])
+                                             "%s %s/process.json.tmp" % (owner, self.creds)])
         self.assertEqual(self.log("docker"), [])
+
+    def test_the_static_credentials_file_of_an_earlier_release_is_deleted(self):
+        static = os.path.join(self.creds, "credentials")
+        for label, env in (("a run that writes the key", {}), ("a run that IMDS doesn't answer",
+                                                               {"STUB_CURL_FAIL": "1"})):
+            with self.subTest(run=label):
+                os.makedirs(self.creds, exist_ok=True)
+                with open(static, "w") as f:
+                    f.write("[default]\naws_access_key_id = ASIAKEYONE\naws_secret_access_key = secret-of-ASIAKEYONE\n")
+                self.run_script(imds_answer("ASIAKEYTWO"), **env)
+                self.assertFalse(os.path.exists(static))
+        self.assertEqual(self.log("docker"), [])
+
+    def test_the_script_names_the_static_file_only_to_delete_it(self):
+        lines = [line.strip() for line in code_lines(q.read(SCRIPT))
+                 if re.search(r"CREDS_DIR\}/credentials|CREDS_FILE|aws_access_key_id", line)]
+        self.assertEqual(lines, ['rm -f "${CREDS_DIR}/credentials"'])
 
     def test_a_new_key_restarts_nothing(self):
         # A new access key ID is what made earlier releases restart the
@@ -197,10 +212,10 @@ class RefreshScriptTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         process = json.loads(q.read(os.path.join(self.creds, "process.json")))
         self.assertEqual((process["AccessKeyId"], process["Expiration"]), ("ASIAKEYTWO", "2026-12-16T21:30:00Z"))
-        self.assertIn("aws_access_key_id = ASIAKEYTWO\n", q.read(os.path.join(self.creds, "credentials")))
+        self.assertEqual(os.listdir(self.creds), ["process.json"])
         self.assertEqual(self.log("docker"), [])
 
-    def test_an_incomplete_answer_keeps_the_last_good_files(self):
+    def test_an_incomplete_answer_keeps_the_last_good_file(self):
         self.assertEqual(self.run_script(imds_answer("ASIAKEYONE")).returncode, 0)
         before = self.files()
         for label, answer in (("no Token", imds_answer("ASIAKEYTWO", Token=None)),
@@ -214,7 +229,7 @@ class RefreshScriptTest(unittest.TestCase):
                 self.assertEqual(self.files(), before)
                 self.assertEqual(self.log("docker"), [])
 
-    def test_imds_unreachable_keeps_the_last_good_files(self):
+    def test_imds_unreachable_keeps_the_last_good_file(self):
         self.assertEqual(self.run_script(imds_answer("ASIAKEYONE")).returncode, 0)
         before = self.files()
         result = self.run_script(imds_answer("ASIAKEYTWO"), STUB_CURL_FAIL="1")

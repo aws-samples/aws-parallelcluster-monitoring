@@ -19,6 +19,7 @@
 #   4. Skip the DB update if the container isn't running (e.g. during boot).
 #
 set -euo pipefail
+umask 0077
 
 # Platform detection — ParallelCluster uses cfnconfig, PCS reads IMDS tag.
 if [[ -r /etc/parallelcluster/cfnconfig ]]; then
@@ -63,10 +64,22 @@ SECRET_FILE="${SECRET_DIR}/admin-password"
 LAST_APPLIED="${SECRET_DIR}/.last-applied"
 SSM_PARAM="/${PLATFORM}/${CLUSTER_NAME}/grafana/admin-password"
 
+# Root owns the directory and its files, and Grafana's group, gid 472, may
+# read them: Grafana runs as uid 472 in its container, and compose/head.yml
+# adds that group to it (group_add). So Grafana reads its secrets and can't
+# replace them. Up to v3.4.4 the directory and the files belonged to uid
+# 472. refresh-grafana-cognito.sh sets the same owner and mode.
+GRAFANA_GID=472
 mkdir -p "${SECRET_DIR}"
+chown "0:${GRAFANA_GID}" "${SECRET_DIR}"
 chmod 0750 "${SECRET_DIR}"
-# Grafana runs as UID 472 inside its container
-chown 472:472 "${SECRET_DIR}" 2>/dev/null || true
+# The owner and the mode of a file in the directory.
+grafana_may_read() {
+    chown "0:${GRAFANA_GID}" "$1"
+    chmod 0640 "$1"
+}
+tmp=""
+trap 'rm -f "${tmp}"' EXIT
 
 password=$(aws ssm get-parameter \
     --region "${REGION}" \
@@ -85,12 +98,17 @@ if [[ -f "${SECRET_FILE}" ]] && [[ "$(cat "${SECRET_FILE}")" == "${password}" ]]
 fi
 
 if [[ "${need_update}" -eq 1 ]]; then
-    umask 0077
-    printf '%s' "${password}" > "${SECRET_FILE}.tmp"
-    mv -f "${SECRET_FILE}.tmp" "${SECRET_FILE}"
-    chmod 0640 "${SECRET_FILE}"
-    chown 472:472 "${SECRET_FILE}" 2>/dev/null || true
+    # Through a new file and a rename: no reader sees a partial file, and
+    # mktemp creates the file, so a link left in the directory can't
+    # redirect the write.
+    tmp="$(mktemp "${SECRET_FILE}.XXXXXX")"
+    printf '%s' "${password}" > "${tmp}"
+    grafana_may_read "${tmp}"
+    mv -f "${tmp}" "${SECRET_FILE}"
     echo "Wrote password file from ${SSM_PARAM}"
+else
+    # The file may be one that an earlier release gave to uid 472.
+    grafana_may_read "${SECRET_FILE}"
 fi
 
 # Also reset the admin user's DB password if (a) Grafana is running and
