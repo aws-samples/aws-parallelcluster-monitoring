@@ -11,7 +11,8 @@
 #            Ubuntu 24.04. The default. CI runs it on every pull request.
 #   network  The runs that install from package repositories: the OS
 #            bootstrap on every supported operating system, the AMI bake and
-#            the boots from a baked AMI, and the NVIDIA Container Toolkit.
+#            the boots from a baked AMI, the NVIDIA Container Toolkit, and
+#            Ubuntu's bootstrap while another process holds the apt locks.
 #   full     Both. CI runs it weekly, and when the installer or the harness
 #            changes.
 #   --ref    test the tree of a commit, branch or tag instead of the working
