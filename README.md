@@ -648,6 +648,16 @@ sudo curl -s -o /dev/null -w '%{http_code}\n' --max-time 5 -X PUT -H 'X-aws-ec2-
 It prints `000`, then `200`: the node rejects the request of the default
 user and answers root's. Without the option it prints `200` twice.
 
+Run the check again after a change of the AMI's firewall setup, and after
+an update of the kernel or of iptables. The installer adds the rule, the
+unit adds it again at every boot, and nothing puts it back in between: when
+the unit fails at boot, or when another tool rewrites the firewall's OUTPUT
+chain, every account reaches the metadata service again until the unit
+starts again.
+`systemctl is-failed aws-parallelcluster-monitoring-imds.service` prints
+`failed` for a unit that failed at boot, and `active` for one that added
+the rule.
+
 To turn it off:
 
 ```bash
