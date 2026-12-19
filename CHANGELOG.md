@@ -788,27 +788,27 @@ forward. These checks passed:
   CloudWatch's first datapoint with it, and the size on the panels was
   about 12 to 30 minutes old, within the 10 to 40 minutes that the notes
   give. Storage (total) listed both file systems on all three clusters.
-- **The CloudWatch exporter's requests.** Counted with the README's
-  command, twice, about 10 minutes apart, where Prometheus scrapes the
-  exporter once a minute. On v3.4.4, in the first round on both platforms,
-  the exporter sent 18 `ListMetrics` requests at each scrape, and 7
-  `GetMetricStatistics` requests at a scrape for the FSx for Lustre file
-  system of 2.4 TiB. On the corrected release, in the second round, it sent
-  17 `ListMetrics` requests between the two readings on each of the three
-  nodes, and 12 `GetMetricStatistics` requests at a scrape for that file
-  system: 5 more, for its metadata server, its object storage server and
-  its three storage targets. For the Region's two EFS file systems together
-  it sent 15 to 18 at a scrape, by the number of their byte metrics that
-  had traffic in the last three hours: 9 for one file system at the most.
-  The counter that Prometheus stored on the first cluster showed the list
-  requested every 11 minutes, with 17 requests each time: the exporter
-  keeps the list for 600 seconds and asks again at its next scrape. The
-  README's way to leave the utilization metrics out ran in the second round
-  on the cluster with the Slurm exporter and on AWS PCS. After the change
-  and the restart, the exporter served no utilization series, and on
-  ParallelCluster it sent 7 requests at a scrape for the FSx for Lustre
-  file system, where it had sent 12. The two utilization stats read "No
-  data" from Prometheus's next scrape of the exporter, 39 to 44 seconds
+- **The CloudWatch exporter's requests.** The requests were counted with
+  the README's command, twice, about 10 minutes apart, where Prometheus
+  scrapes the exporter once a minute. On v3.4.4, in the first round on both
+  platforms, the exporter sent 18 `ListMetrics` requests at each scrape,
+  and 7 `GetMetricStatistics` requests at a scrape for the FSx for Lustre
+  file system of 2.4 TiB. On the corrected release, in the second round, it
+  sent 17 `ListMetrics` requests between the two readings on each of the
+  three nodes, and 12 `GetMetricStatistics` requests at a scrape for that
+  file system: 5 more, for its metadata server, its object storage server
+  and its three storage targets. For the Region's two EFS file systems
+  together it sent 16 to 18 at a scrape, by the number of their byte
+  metrics that had traffic in the last three hours: 9 for one file system
+  at the most. The counter that Prometheus stored on the first cluster
+  showed the list requested every 11 minutes, with 17 requests each time:
+  the exporter keeps the list for 600 seconds and asks again at its next
+  scrape. The README's way to leave the utilization metrics out ran in the
+  second round on the cluster with the Slurm exporter and on AWS PCS. After
+  the change and the restart, the exporter served no utilization series,
+  and on ParallelCluster it sent 7 requests at a scrape for the FSx for
+  Lustre file system, where it had sent 12. The two utilization stats read
+  "No data" from Prometheus's next scrape of the exporter, 39 to 44 seconds
   after the restart on ParallelCluster and 52 seconds after it on AWS PCS.
   The two utilization graphs kept the earlier samples of their time range,
   and read "No data" at a time range that started after the restart. The
@@ -902,9 +902,9 @@ forward. These checks passed:
   50. On the first cluster, the scrape job of slurmctld's jobs endpoint
   failed alone for 4 minutes. The eight job stats kept their last figures
   for 2 minutes, which the fixture's reload of Prometheus causes, and then
-  read "No data" until the endpoint answered again. None read 0, Slurm data
-  read Current throughout, and the node, CPU and scheduler stats kept live
-  figures.
+  read "No data" until the endpoint answered again. None read 0 in place of
+  a figure, Slurm data read Current throughout, and the node, CPU and
+  scheduler stats kept live figures.
 - **Jobs with the Slurm exporter** (second round). With 2 running, 1
   suspended and 2 pending jobs, Jobs Running read 2 and Jobs Pending 2 on
   Cluster Summary, and Total Running Now 2, Total Pending Now 2 and
