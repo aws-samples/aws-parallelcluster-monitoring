@@ -1,0 +1,120 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "PcsReadThisCluster",
+      "Effect": "Allow",
+      "Action": [
+        "pcs:GetCluster",
+        "pcs:ListComputeNodeGroups"
+      ],
+      "Resource": "arn:${Partition}:pcs:${Region}:${AccountId}:cluster/${ClusterId}"
+    },
+    {
+      "Sid": "PcsRegisterLoginNodeOfThisCluster",
+      "Effect": "Allow",
+      "Action": [
+        "pcs:RegisterComputeNodeGroupInstance"
+      ],
+      "Resource": "arn:${Partition}:pcs:${Region}:${AccountId}:cluster/${ClusterId}"
+    },
+    {
+      "Sid": "EC2DescribeForPrometheusSdAndCostMetrics",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeInstances",
+        "ec2:DescribeSpotPriceHistory",
+        "ec2:DescribeVolumes"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "${Region}"
+        }
+      }
+    },
+    {
+      "Sid": "PricingReadForCostMetrics",
+      "Effect": "Allow",
+      "Action": [
+        "pricing:GetProducts"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "S3ReadPostInstallBucketOnly",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:GetObjectVersion",
+        "s3:ListBucket"
+      ],
+      "Resource": [
+        "arn:${Partition}:s3:::${PostInstallBucket}",
+        "arn:${Partition}:s3:::${PostInstallBucket}/*"
+      ]
+    },
+    {
+      "Sid": "SSMReadTheGrafanaParametersOfThisCluster",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameter"
+      ],
+      "Resource": "arn:${Partition}:ssm:${Region}:${AccountId}:parameter/pcs/${ClusterId}/grafana/*"
+    },
+    {
+      "Sid": "SSMCreateTheGrafanaAdminPasswordOnce",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:PutParameter",
+        "ssm:AddTagsToResource"
+      ],
+      "Resource": "arn:${Partition}:ssm:${Region}:${AccountId}:parameter/pcs/${ClusterId}/grafana/admin-password"
+    },
+    {
+      "Sid": "SSMNeverOverwriteTheGrafanaParameters",
+      "Effect": "Deny",
+      "Action": [
+        "ssm:PutParameter"
+      ],
+      "Resource": "arn:${Partition}:ssm:${Region}:${AccountId}:parameter/pcs/${ClusterId}/grafana/*",
+      "Condition": {
+        "StringEquals": {
+          "ssm:Overwrite": "true"
+        }
+      }
+    },
+    {
+      "Sid": "CloudWatchMetricsReadForStorageDashboard",
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:ListMetrics",
+        "cloudwatch:GetMetricStatistics"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "${Region}"
+        }
+      }
+    },
+    {
+      "Sid": "SsmAgentSessionManagerAndRunCommand",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:UpdateInstanceInformation",
+        "ssmmessages:CreateControlChannel",
+        "ssmmessages:CreateDataChannel",
+        "ssmmessages:OpenControlChannel",
+        "ssmmessages:OpenDataChannel",
+        "ec2messages:AcknowledgeMessage",
+        "ec2messages:DeleteMessage",
+        "ec2messages:FailMessage",
+        "ec2messages:GetEndpoint",
+        "ec2messages:GetMessages",
+        "ec2messages:SendReply"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

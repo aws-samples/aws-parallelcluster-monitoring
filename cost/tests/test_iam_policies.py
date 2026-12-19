@@ -24,6 +24,7 @@ from . import test_queries as q
 IAM = os.path.join(q.REPO, "iam")
 COMPUTE_POLICY = os.path.join(IAM, "monitoring-compute-node-policy.json")
 HEAD_POLICY = os.path.join(IAM, "monitoring-head-node-policy.json")
+LOGIN_POLICY = os.path.join(IAM, "monitoring-login-node-policy.json")
 INSTALL_SH = os.path.join(q.REPO, "installer", "install.sh")
 TEST_CLUSTERS = os.path.join(q.REPO, "test-clusters")
 MANAGED_POLICY = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
@@ -167,21 +168,26 @@ class ComputeNodePolicyTest(unittest.TestCase):
                 self.assertFalse(denied(self.policy, action, "*"))
 
     def test_it_cannot_go_on_the_head_or_login_nodes_role(self):
-        # A reminder in code: the head node's policy allows what this one
-        # denies, and a Deny wins. On one role, the installer and the
-        # password refresh could no longer read their own parameters.
-        head = load(HEAD_POLICY)
-        ssm = [s for s in head["Statement"] if s["Sid"] == "SSMGrafanaPasswordForThisClusterOnly"]
-        self.assertEqual(len(ssm), 1)
-        self.assertEqual(ssm[0]["Effect"], "Allow")
-        resource = ssm[0]["Resource"]
-        for name, value in (("Partition", "aws"), ("Region", "us-east-1"), ("AccountId", "123456789012"),
-                            ("ClusterName", "demo")):
-            resource = resource.replace("${%s}" % name, value)
-        self.assertEqual(resource, parameter_arn("aws", "us-east-1", "/parallelcluster/demo/grafana/*"))
-        for action in ssm[0]["Action"]:
-            with self.subTest(action=action):
-                self.assertTrue(denied(self.policy, action, resource.replace("*", "admin-password")))
+        # A reminder in code: the head node's and the login node's policies
+        # allow what this one denies, and a Deny wins. On one role, the
+        # installer and the password refresh could no longer read their own
+        # parameters.
+        for path, placeholder, cluster, parameters in (
+                (HEAD_POLICY, "ClusterName", "demo", "/parallelcluster/demo/grafana/"),
+                (LOGIN_POLICY, "ClusterId", "pcs_abc123def4", "/pcs/pcs_abc123def4/grafana/")):
+            statements = dict((s["Sid"], s) for s in load(path)["Statement"])
+            for sid, name in (("SSMReadTheGrafanaParametersOfThisCluster", "*"),
+                              ("SSMCreateTheGrafanaAdminPasswordOnce", "admin-password")):
+                statement = statements[sid]
+                self.assertEqual(statement["Effect"], "Allow")
+                resource = statement["Resource"]
+                for key, value in (("Partition", "aws"), ("Region", "us-east-1"), ("AccountId", "123456789012"),
+                                   (placeholder, cluster)):
+                    resource = resource.replace("${%s}" % key, value)
+                self.assertEqual(resource, parameter_arn("aws", "us-east-1", parameters + name))
+                for action in statement["Action"]:
+                    with self.subTest(policy=os.path.basename(path), action=action):
+                        self.assertTrue(denied(self.policy, action, resource.replace("*", "admin-password")))
 
 
 class TestHarnessTest(unittest.TestCase):
