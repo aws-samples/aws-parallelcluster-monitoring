@@ -106,7 +106,9 @@ On a running cluster:
    For 5 minutes after the switch, Prometheus still returns the last samples
    of the `slurm_exporter` scrape job: Total Nodes and the other node and
    CPU counts read double, and the pending-reason, RPC, CPU Load and memory
-   panels can show the exporter's last values next to the snapshot's.
+   panels can show the exporter's last values next to the snapshot's. CPUs
+   Allocated, CPUs Idle and CPU Allocation don't read double: they read
+   `cluster:slurm_cpus:sum`, which records from one source at a time.
 
 ## How the installer chooses
 
@@ -203,7 +205,9 @@ double: Prometheus writes no staleness markers when the installer restarts
 it, so the snapshot's last node-state series stay visible next to the Slurm
 exporter's until they age out. The same can happen after the upgrade to
 v3.4 on AWS PCS and on ParallelCluster with native metrics, with v3.3's
-series next to the snapshot's.
+series next to the snapshot's. CPUs Allocated, CPUs Idle and CPU Allocation
+are not affected: they read `cluster:slurm_cpus:sum`, which records from one
+source at a time.
 
 To keep the Slurm exporter on a cluster, don't set `MetricsType`.
 
@@ -627,7 +631,8 @@ Other differences:
     makes Nodes Idle read one low and Nodes Down/Drain one high;
   - a powered-down node that is also down or drained (`down~`, `drain~`), in
     a partition with powered-up idle nodes, moves one idle node to `idle~`,
-    so Idle node-hours (last 24h) counts one idle node too few;
+    so Nodes Idle and Idle node-hours (last 24h) count one idle node too
+    few, and Powered down counts one node too many;
   - draining nodes are taken out of `mix` before `alloc`, so Node States can
     split the busy nodes differently from `sinfo`; Nodes Allocated is exact;
   - the CPUs of powered-down nodes, which CPUs Idle and Idle CPU-hours
