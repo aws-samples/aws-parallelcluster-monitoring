@@ -292,13 +292,19 @@ groups:
         labels: {state: idle}
 
       # 1 while a Slurm source supplies data, and absent otherwise. The
-      # dashboards fill a missing count with 0 only while this series is
-      # present, so that they show "No data", not an empty cluster, when no
-      # source answers. A source supplies data when the Slurm exporter's
+      # Slurm data stat of Cluster Summary and Slurm Detail reads Current
+      # or Missing from it. A source supplies data when the Slurm exporter's
       # last scrape held its node totals (it serves none when its sinfo
       # fails, although the exporter still answers), when Prometheus reached
       # one of slurmctld's native endpoints at the last scrape, or when the
       # snapshot is fresh and holds node data.
+      #
+      # No panel fills a missing count with 0 from this series. It says
+      # that some source supplies data, not which one: after slurmctld
+      # stops, the snapshot keeps it present for up to 150 s, while the job
+      # counts end at the first failed scrape. So each stat's query names
+      # the source of its own figure, and reads it directly, without the up
+      # to 30 s between two evaluations of this group.
       - record: cluster:slurm_source:up
         expr: |
           group(slurm_cpus_total{job="slurm_exporter"})
@@ -360,6 +366,12 @@ groups:
   # PCS exposes slurm_bf_*, slurm_server_thread_cnt and
   # slurm_slurmdbd_queue_size — rivosinc uses slurm_backfill_*,
   # slurm_daemon_thread_count and slurm_dbd_agent_queue_size.
+  #
+  # Slurm Detail's two scheduler graphs read these records. Its four
+  # scheduler stats read slurmctld's series themselves, or the Slurm
+  # exporter's: a record appears up to 30 s after the scrape that brings
+  # its series back, and a stat that fills a missing count with 0 would
+  # read 0 until then.
   # ─────────────────────────────────────────────────────────────────────
   - name: pcs_slurm_scheduler
     interval: 30s

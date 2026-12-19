@@ -418,15 +418,56 @@ included. The dashboards read `cluster:slurm_cpus:sum` and
 - **With the Slurm exporter, the free CPUs of a draining node (`drng`) count
   as allocated,** because the exporter gives no figure for them.
 - **`cluster:slurm_source:up` drives the Slurm data stat** of Cluster Summary
-  and Slurm Detail, which reads Current or Missing. The Slurm stats that
-  fill an empty result with 0 do so only while it is present. Without a
-  Slurm source they read "No data", where they read 0 up to v3.4.4. With the
-  Slurm exporter, a stopped exporter and an exporter that can't reach
-  slurmctld both read Missing.
+  and Slurm Detail, which reads Current or Missing, and no other panel.
+  With the Slurm exporter, a stopped exporter and an exporter that can't
+  reach slurmctld both read Missing.
 - **`slurm_snapshot:jobs_fresh`** is a fourth rule: it is present while
   `slurm_jobs.prom` was written in the last 150 s. Compute Node List shows
   its job counts and its job table only then, so a failing `squeue` empties
   them instead of leaving old jobs.
+
+### When a stat reads 0, and when "No data"
+
+A Slurm stat of Cluster Summary or Slurm Detail reads "No data" when its
+query has no result. Up to v3.4.4 it read 0 then, so a Slurm source that was
+down looked like an empty cluster. A count can have no series when nothing
+is counted, such as the Slurm exporter's jobs in a state that no job has, or
+the nodes in a state that no node has. So the queries of these stats fill an
+empty result with 0, and only while the source of the stat's own figure
+answered:
+
+| Panels | Read 0 for an empty result only while |
+|---|---|
+| Cluster Summary **Nodes Allocated**, **Nodes Idle**, **Powered down**, **Nodes Down/Drain** and **Reserved/other** | **Total Nodes** has a value |
+| Cluster Summary **Jobs Running**, **Jobs Pending**, **Jobs Completed**, **Jobs Failed** and **Jobs Over Time**, and Slurm Detail **Total Pending Now**, **Total Running Now**, **Failed (recent)** and **Suspended** | slurmctld's jobs endpoint answered Prometheus's last scrape (`up{job="slurm_openmetrics_jobs"} == 1`), or the Slurm exporter's last scrape held `slurm_cpus_total` |
+| Slurm Detail **Controller Threads**, **DBD Agent Queue**, **Backfill cycles (since sdiag's reset)** and **Last Backfill Depth** | slurmctld's scheduler endpoint answered Prometheus's last scrape (`up{job="slurm_openmetrics_scheduler"} == 1`), or the Slurm exporter's last scrape held `slurm_cpus_total` |
+
+Total Nodes, CPUs Allocated and CPUs Idle have no fill.
+
+`cluster:slurm_source:up` is no part of these queries: it says that some
+source supplies data, not which one. So a stat can read "No data" while
+Slurm data reads Current:
+
+- **slurmctld stops, on AWS PCS or on ParallelCluster with native metrics.**
+  Each of its endpoints fails at Prometheus's next scrape of it, which comes
+  within about a minute for the jobs and the scheduler endpoints. The job
+  and scheduler stats read "No data" from then on. The Slurm snapshot keeps
+  the node and CPU stats at their last figures, and Slurm data at Current,
+  until it is 150 s old or its next run ends without node data: for up to
+  about 3 minutes after the stop. Then every Slurm stat reads "No data", and
+  Slurm data reads Missing. After the start, each stat shows its figure
+  again once its own source answers.
+- **The Slurm exporter stops, or can't reach slurmctld.** The node, job and
+  scheduler stats read "No data" from Prometheus's next scrape of the
+  exporter. CPUs Allocated, CPUs Idle and Slurm data follow at the next
+  evaluation of the rules, up to 30 s later.
+
+The four scheduler stats read slurmctld's own series
+(`slurm_server_thread_cnt`, `slurm_slurmdbd_queue_size`, `slurm_bf_cycle_cnt`
+and `slurm_bf_last_depth`), or the Slurm exporter's. They don't read the
+names that the rules record from slurmctld's series: a record appears up to
+30 s after the scrape, and a stat that filled that gap would read 0 for as
+long after slurmctld starts again.
 
 ### How often the stack queries Slurm
 
@@ -548,7 +589,7 @@ at the same moment, with both sources.
 | `slurm_rpc_msg_type_avg_time`, `slurm_rpc_msg_type_count`, `slurm_rpc_msg_type_total_time`, `slurm_rpc_user_count`, `slurm_rpc_user_total_time` | Recorded by the rules from the Slurm snapshot, with times in microseconds, as `sdiag` shows them |
 | `slurm_partition_cpu_load` | Recorded by the rules from the Slurm snapshot |
 | `slurm_user_mem_alloc`, `slurm_account_job_state_mem_alloc` | Recorded by the rules from the Slurm snapshot, with `state="RUNNING"`, in bytes (powers of 1024). The Slurm exporter multiplies megabytes by 10^6 |
-| `slurm_backfill_cycle_counter`, `slurm_backfill_last_depth`, `slurm_daemon_thread_count`, `slurm_dbd_agent_queue_size` | Recorded by the rules, from `slurm_bf_cycle_cnt`, `slurm_bf_last_depth`, `slurm_server_thread_cnt` and `slurm_slurmdbd_queue_size`. Backfill Cycles per Minute reads `slurm_backfill_cycles_total`, which the rules record from `slurm_bf_cycle_cnt` here and from `slurm_backfill_cycle_counter` with the Slurm exporter |
+| `slurm_backfill_cycle_counter`, `slurm_backfill_last_depth`, `slurm_daemon_thread_count`, `slurm_dbd_agent_queue_size` | Recorded by the rules, from `slurm_bf_cycle_cnt`, `slurm_bf_last_depth`, `slurm_server_thread_cnt` and `slurm_slurmdbd_queue_size`. Backfill Cycles per Minute reads `slurm_backfill_cycles_total`, which the rules record from `slurm_bf_cycle_cnt` here and from `slurm_backfill_cycle_counter` with the Slurm exporter. Slurm Detail's four scheduler stats read the native series themselves: see [When a stat reads 0, and when "No data"](#when-a-stat-reads-0-and-when-no-data) |
 | `slurm_user_state_total`, `slurm_user_cpu_alloc`, `slurm_account_job_state_total`, `slurm_account_job_state_cpu_alloc` | Recorded by the rules, with the job states `RUNNING` and `PENDING`, and `RUNNING` only for the CPUs |
 | `slurm_partition_total_cpus` | `slurm_partition_cpus` |
 | `slurm_partition_real_mem`, `slurm_partition_free_mem` | `slurm_partition_nodes_mem_tot`, `slurm_partition_nodes_mem_free`, in megabytes. The Slurm exporter reports the same figures multiplied by 10^6 |
