@@ -99,6 +99,11 @@ Other compute nodes need nothing.
       and by storage target.
     - Free Capacity showed the free space of one storage target: half of
       the free space of a file system with two.
+    - Storage (total) and EFS Storage Bytes lost an EFS file system
+      between two datapoints of its size. EFS publishes the size every 15
+      to 20 minutes, and the exporter asked for the last 10 minutes: a file
+      system was missing from both panels for 3 to 4 of every 15 minutes,
+      or for 8 to 9 of every 20.
     - A stat without data read 0, and a stat with several file systems
       didn't say which value belonged to which.
   - **Affected releases.** v2.6 to v3.4.4, on ParallelCluster and AWS PCS,
@@ -114,6 +119,10 @@ Other compute nodes need nothing.
       that CloudWatch publishes. Each panel shows the busiest file server
       or storage target of each file system, in percent.
     - Free Capacity is the free space of the file system.
+    - The exporter asks for 30 minutes of an EFS file system's size and
+      shows the newest datapoint, with the same number of requests. So
+      Storage (total) and EFS Storage Bytes show each file system without
+      a gap, with a size that is 10 to 40 minutes old.
     - Every stat names each value by its file system ID, and reads "No
       data" without data. Every panel has a description with its
       CloudWatch metric, its statistic and its delay, and a text panel at
@@ -587,15 +596,16 @@ Other compute nodes need nothing.
     free space of the file system. Its history starts at the upgrade;
   - `aws_efs_total_iobytes_sum` is gone;
   - `aws_efs_storage_bytes_average` has the storage classes Total, Standard
-    and IA only;
+    and IA only. It holds a file system's newest size of the last 40
+    minutes that is at least 10 minutes old, where it held one of the last
+    20 minutes. So it has a sample at every scrape, where it had none
+    between two datapoints, and a size can be up to 40 minutes old;
   - `aws_efs_client_connections_sum` is the count of one minute, a fifth of
     what it was;
   - every series with a period of one minute has no sample for a minute
     without a datapoint in CloudWatch, where it repeated the last
     datapoint for 10 minutes. So a stat of the Storage dashboard reads "No
-    data" where it read 0 or an old value. EFS publishes its size every 15
-    minutes, so Storage (total) and EFS Storage Bytes can lack a file
-    system between two datapoints.
+    data" where it read 0 or an old value.
 - **The Storage dashboard still lists every FSx for Lustre and EFS file
   system of the Region** that has CloudWatch data, the file systems of
   other clusters included, and the exporter still asks for all of them.

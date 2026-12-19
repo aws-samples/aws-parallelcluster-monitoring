@@ -762,12 +762,19 @@ class StorageTest(unittest.TestCase):
     def test_one_minute_requested_for_the_one_minute_metrics(self):
         # With the exporter's default range of 600 s, a minute without a
         # datapoint repeats the last one: one minute of writing to EFS would
-        # read as ten.
+        # read as ten. The size of an EFS file system is the other way
+        # round: EFS publishes it every 15 to 20 minutes, so with the
+        # default range a file system has no sample between two datapoints.
+        # With 30 minutes the exporter always finds one.
         for name, (period, seconds) in sorted(self.metrics.items()):
             with self.subTest(metric=name):
-                self.assertEqual(seconds, 60 if period == 60 else 600)
+                self.assertEqual(seconds, 60 if period == 60 else 1800)
         self.assertEqual(sorted(name for name, (period, _) in self.metrics.items() if period != 60),
                          ["aws_efs_storage_bytes_average"])
+        # Both size panels say how old their figures can be.
+        for title in ("Storage (total)", "EFS Storage Bytes"):
+            with self.subTest(panel=title):
+                self.assertIn("reach the dashboard 10 to 40 minutes late.", panel(self.dashboard, title)["description"])
 
     def test_one_list_request_for_each_metric_every_ten_minutes(self):
         self.assertEqual(len(self.metrics), 17)
