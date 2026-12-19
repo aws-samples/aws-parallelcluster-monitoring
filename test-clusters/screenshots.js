@@ -406,7 +406,12 @@ async function shoot(page, base, shot, options, context) {
         if (bottom >= DASHBOARD_HEIGHT) {
             throw new Error(`${shot.file}: the dashboard is taller than ${DASHBOARD_HEIGHT} px: raise DASHBOARD_HEIGHT`);
         }
-        screenshot.clip = { x: 0, y: 0, width: WIDTH, height: Math.ceil(bottom) + 16 };
+        // The clip stays inside the viewport, which is DASHBOARD_HEIGHT tall.
+        screenshot.clip = { x: 0, y: 0, width: WIDTH, height: Math.min(Math.ceil(bottom) + 16, DASHBOARD_HEIGHT) };
+        // With a clip, puppeteer captures beyond the viewport unless told
+        // otherwise. Chrome then lays the page out again, and Grafana's
+        // panels are missing from the image.
+        screenshot.captureBeyondViewport = false;
     }
     await page.screenshot(screenshot);
     // The page as it was shot, checked again.
