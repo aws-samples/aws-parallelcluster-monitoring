@@ -190,14 +190,19 @@ class NodeStateScenarioTest(unittest.TestCase):
 class PartitionTest(unittest.TestCase):
     def test_seven_states_always_present(self):
         m = families(nodes=[node("n1", ["MIXED"], alloc=1, load=150)])
-        for family in ("slurm_snapshot_nodes", "slurm_snapshot_partition_nodes", "slurm_snapshot_partition_node_cpus"):
+        for family in ("slurm_snapshot_nodes", "slurm_snapshot_node_cpus", "slurm_snapshot_partition_nodes",
+                       "slurm_snapshot_partition_node_cpus"):
             self.assertEqual(sorted(by_state(m, family)), sorted(ss.ALWAYS_NODE_STATES), family)
-        self.assertEqual(sorted(by_state(m, "slurm_snapshot_partition_cpus")), sorted(ss.CPU_STATES))
+        for family in ("slurm_snapshot_cpus", "slurm_snapshot_partition_cpus"):
+            self.assertEqual(sorted(by_state(m, family)), sorted(ss.CPU_STATES), family)
         self.assertEqual(m.value("slurm_snapshot_partition_cpu_load", partition="cpu"), 1.5)
+        # Without a node, the cluster's families are present with 0, and no partition has a series.
         empty = families(nodes=[])
-        self.assertEqual(by_state(empty, "slurm_snapshot_nodes"), {s: 0 for s in ss.ALWAYS_NODE_STATES})
+        for family in ("slurm_snapshot_nodes", "slurm_snapshot_node_cpus"):
+            self.assertEqual(by_state(empty, family), {s: 0 for s in ss.ALWAYS_NODE_STATES}, family)
+        self.assertEqual(by_state(empty, "slurm_snapshot_cpus"), {s: 0 for s in ss.CPU_STATES})
         self.assertEqual(empty.families, ["slurm_snapshot_command_ok", "slurm_snapshot_command_duration_seconds",
-                                          "slurm_snapshot_nodes"])
+                                          "slurm_snapshot_nodes", "slurm_snapshot_cpus", "slurm_snapshot_node_cpus"])
 
     def test_two_partitions_login_node_and_future_node(self):
         m = families(nodes=[
@@ -215,9 +220,32 @@ class PartitionTest(unittest.TestCase):
                          {"allocated": 1, "idle": 5, "other": 0, "total": 6})
         self.assertEqual(by_state(m, "slurm_snapshot_partition_cpus", partition="cpu"),
                          {"allocated": 1, "idle": 3, "other": 0, "total": 4})
+        # The cluster's CPUs count n1 once, where the two partitions add up to 10 CPUs,
+        # and leave out the login node and the FUTURE node.
+        self.assertEqual(by_state(m, "slurm_snapshot_cpus"), {"allocated": 1, "idle": 5, "other": 0, "total": 6})
+        self.assertEqual(sum(by_state(m, "slurm_snapshot_partition_cpus", partition=p)["total"]
+                             for p in ("cpu", "all")), 10)
+        node_cpus = by_state(m, "slurm_snapshot_node_cpus")
+        self.assertEqual((node_cpus["mix"], node_cpus["idle"], sum(node_cpus.values())), (4, 2, 6))
         self.assertEqual(m.value("slurm_snapshot_partition_cpu_load", partition="all"), 1.3)
         self.assertEqual({labels["partition"] for labels, _ in m.series("slurm_snapshot_partition_nodes")},
                          {"cpu", "all"})
+
+    def test_cluster_cpus_of_drained_down_and_powered_down_nodes(self):
+        # The free CPUs of drained, draining and down nodes are other, and those of a
+        # powered-down node are idle, as in each partition. Each node counts once.
+        m = families(nodes=[
+            node("g1", ["IDLE", "DRAIN"], partitions=["cpu", "all"], cpus=4),
+            node("g2", ["DOWN"], partitions=["cpu", "all"], cpus=8),
+            node("g3", ["IDLE", "CLOUD", "POWERED_DOWN"], partitions=["cpu", "all"], cpus=16),
+            node("g4", ["MIXED", "DRAIN"], partitions=["all"], cpus=4, alloc=1),
+            node("g5", ["MIXED"], partitions=["all"], cpus=2, alloc=1),
+        ])
+        self.assertEqual(by_state(m, "slurm_snapshot_cpus"), {"allocated": 2, "idle": 17, "other": 15, "total": 34})
+        self.assertEqual({s: v for s, v in by_state(m, "slurm_snapshot_node_cpus").items() if v},
+                         {"drain": 4, "down": 8, "idle~": 16, "drng": 4, "mix": 2})
+        self.assertEqual(by_state(m, "slurm_snapshot_partition_cpus", partition="cpu"),
+                         {"allocated": 0, "idle": 16, "other": 12, "total": 28})
 
     def test_cpu_load_forms(self):
         wrapped = {"set": True, "infinite": False, "number": 250}
@@ -267,6 +295,14 @@ class LiveFixtureTest(unittest.TestCase):
             for s, v in states.items():
                 cluster[s] = cluster.get(s, 0) + v
         self.assertEqual({s: v for s, v in by_state(m, "slurm_snapshot_nodes").items() if v}, cluster)
+        # The cluster's CPUs: each node of the fixture that is in a partition, once. None is drained or down.
+        nodes = {n["name"]: n for n in stub_slurm.load(prefix + "-scontrol-show-nodes.json")["nodes"]
+                 if n["partitions"]}
+        total = sum(n["cpus"] for n in nodes.values())
+        allocated = sum(n["alloc_cpus"] for n in nodes.values())
+        self.assertEqual(by_state(m, "slurm_snapshot_cpus"),
+                         {"allocated": allocated, "idle": total - allocated, "other": 0, "total": total})
+        self.assertEqual(sum(by_state(m, "slurm_snapshot_node_cpus").values()), total)
         self.assertEqual({labels["partition"] for labels, _ in m.series("slurm_snapshot_partition_cpu_load")},
                          set(want))                                       # the login node is left out
         self.assertEqual(m.series("slurm_snapshot_user_memory_bytes"),
@@ -549,6 +585,12 @@ class PerformanceTest(unittest.TestCase):
         self.assertLess(elapsed, 10.0, "the snapshot took %.2f s" % elapsed)
         self.assertEqual((len(doc["nodes"]["nodes"]), len(doc["jobs"]["jobs"])), (self.NODES, self.RUNNING))
         self.assertEqual(sum(by_state(m, "slurm_snapshot_nodes").values()), self.NODES)
+        # Each node once, the third of them that is in two partitions too.
+        cpus = by_state(m, "slurm_snapshot_cpus")
+        self.assertEqual(cpus["total"], 96 * self.NODES)
+        self.assertEqual(cpus["allocated"], sum(n["alloc_cpus"] for n in json.loads(nodes_text)["nodes"]))
+        self.assertEqual(cpus["allocated"] + cpus["idle"] + cpus["other"], cpus["total"])
+        self.assertEqual(sum(by_state(m, "slurm_snapshot_node_cpus").values()), 96 * self.NODES)
         pending = sum(v for _, v in m.series("slurm_snapshot_pending_jobs"))
         self.assertEqual(pending, self.PENDING - self.PENDING // 50 + 100 * (self.PENDING // 50))
         self.assertEqual(len(m.series("slurm_snapshot_user_memory_bytes")), 500)
