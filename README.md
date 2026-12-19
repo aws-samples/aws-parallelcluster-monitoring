@@ -945,7 +945,7 @@ it. The line starts with `[monitoring-install][ERROR]`:
 
 | The install log ends with | Where | What to do |
 |---|---|---|
-| `These containers of the monitoring stack don't stay up: <containers>. See the listeners on their ports and their last log lines above. When another process holds a container's port, stop it or take it out of the image, and run the installer again` | head and login nodes | Each entry names a container, its status and restarts, and what holds its port, for example `node-exporter (status restarting, 2 restarts in 10 s; port 9100 is held by node_exporter[1234])`. Stop that process, or take it out of the AMI, and run the installer again. Without node-exporter the node has no cost and no Slurm snapshot series |
+| `These containers of the monitoring stack don't stay up: <containers>. See the listeners on their ports and their last log lines above. When another process holds a container's port, stop it or take it out of the image, and run the installer again` | head and login nodes | Each entry names a container, its status and restarts, and what holds its port, for example `node-exporter (status restarting, 2 restarts in 10 s; port 9100 is held by node_exporter[1234])`. Stop that process, or take it out of the AMI, and run the installer again. Without node-exporter the node has no cost and no Slurm snapshot series. An entry for `prometheus` also names the memory limit of its container, as the other possible cause: see [Prometheus memory use](#prometheus-memory-use) |
 | `The PCS API gave no address for the Slurm controller of cluster <cluster-id>: privateIpAddress is '<answer>' and ipv6Address is '<answer>'. Prometheus on this login node scrapes Slurm's metrics at that address. Check that the cluster is ACTIVE and that this node's role allows pcs:GetCluster` | AWS PCS login nodes | Nothing is installed. Wait until the cluster is `ACTIVE`, then run the installer again or replace the node. Before, Prometheus scraped port 6817 of the login node itself, and the job panels read 0 |
 | `The monitoring-role tag of this node is '<value>': it must be login, compute or none` | AWS PCS nodes with a launch template | Nothing is installed. Correct the tag in the launch template. `--compute-failure=continue` doesn't keep this failure: the node's role is not known |
 
@@ -1233,6 +1233,22 @@ it: a stop at the limit adds one, and so does any other crash. For a stop
 at the limit, the kernel's log has a line with
 `Memory cgroup out of memory` that names `prometheus`. The first word is
 `true` only between such a stop and the next start.
+
+**An install that ends at the limit.** After it has started the containers,
+the installer waits for Prometheus and then checks that every container
+stays up. When the limit stops Prometheus meanwhile, the install fails. That
+can happen with a limit that is too low for the cluster, and at an upgrade,
+if Prometheus needs more memory while it replays its write-ahead log than it
+used before. Prometheus logs nothing when the kernel stops it, and its
+container then looks as it does when another process holds port 9090. So the
+last line of the install names the limit next to that other cause, either as
+`Prometheus is not serving on 127.0.0.1:9090 (container <status>, <n> restarts in 60 s); another process may hold port 9090, or the kernel may have stopped Prometheus at the memory limit of its container, <n> MiB: see 'Prometheus memory use' in README.md`
+or as
+`These containers of the monitoring stack don't stay up: prometheus (status <status>, <n> restarts in 10 s; …; the kernel may have stopped Prometheus at the memory limit of its container, <n> MiB: see 'Prometheus memory use' in README.md). …`.
+The kernel's log line above tells which of the two it was. After a stop at
+the limit, run the installer again with a higher limit: with
+`PROMETHEUS_MEMORY_LIMIT`, as above, or with `--prometheus-memory-limit=SIZE`
+among the arguments of `post-install.sh`.
 
 When Prometheus reaches its limit, there are three ways out: a head or
 login node with more memory, which raises the default; a higher limit, as

@@ -732,15 +732,39 @@ reload_nginx() {
 }
 
 # ---------------------------------------------------------------------------
+# Print what a failed install says of the memory limit of the prometheus
+# container, when it has one:
+#   prometheus_memory_hint
+# At that limit (prometheus_memory_limit) the kernel stops Prometheus inside
+# its container, Docker starts it again, and Prometheus logs nothing: the
+# container then looks as it does when another process holds port 9090. So
+# the messages for a prometheus container that doesn't run, or that Docker
+# started again, name the limit as the other possible cause
+# (wait_for_prometheus, containers_stay_up). Prints the limit in MiB and
+# the README section that says what to do, or nothing: for a container
+# without a limit, as one that an earlier release started, for which Docker
+# gives 0, and when Docker gives no answer.
+# ---------------------------------------------------------------------------
+prometheus_memory_hint() {
+    local bytes
+    bytes="$(docker inspect -f '{{.HostConfig.Memory}}' prometheus </dev/null 2>/dev/null)" || bytes=""
+    if [[ "${bytes}" =~ ^[1-9][0-9]{0,17}$ ]]; then
+        echo "the kernel may have stopped Prometheus at the memory limit of its container, $((bytes / 1048576)) MiB: see 'Prometheus memory use' in README.md"
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # docker compose up also succeeds when Prometheus can't bind 127.0.0.1:9090
 # and restarts in a loop, so check that it becomes ready. Fail when the
 # container isn't running or restarted during the wait: it is crash-looping,
-# for example because another process holds port 9090. Only warn when it
+# for example because another process holds port 9090, or because the
+# kernel stops Prometheus at the memory limit of its container, which the
+# message then names (prometheus_memory_hint). Only warn when it
 # runs but isn't ready yet, because on a re-run Prometheus can spend minutes
 # replaying a large write-ahead log, and that must not fail an upgrade.
 # ---------------------------------------------------------------------------
 wait_for_prometheus() {
-    local _ restarts_before restarts_after status
+    local _ restarts_before restarts_after status hint
     restarts_before="$(docker inspect -f '{{.RestartCount}}' prometheus 2>/dev/null)" || restarts_before=0
     for _ in $(seq 1 30); do
         # Match the body: another service on port 9090 may answer too.
@@ -760,7 +784,8 @@ wait_for_prometheus() {
     warn "listeners on port 9090:"
     ss -Hltnp '( sport = :9090 )' >&2 || true
     docker logs --tail 20 prometheus >&2 || true
-    die "Prometheus is not serving on 127.0.0.1:9090 (container ${status}, $((restarts_after - restarts_before)) restarts in 60 s); another process may hold port 9090"
+    hint="$(prometheus_memory_hint)"
+    die "Prometheus is not serving on 127.0.0.1:9090 (container ${status}, $((restarts_after - restarts_before)) restarts in 60 s); another process may hold port 9090${hint:+, or ${hint}}"
 }
 
 # ---------------------------------------------------------------------------
@@ -1881,12 +1906,14 @@ container_ports() {
 # Returns 1 when it reported a container, with one entry per container in
 # CONTAINERS_NOT_UP for the caller's own message, as in
 #   node-exporter (status restarting, 2 restarts in 10 s; port 9100 is held by node_exporter[1234])
+# The entry of the prometheus container ends with its memory limit, when it
+# has one, as the other possible cause (prometheus_memory_hint).
 # Returns 0 otherwise, with CONTAINERS_NOT_UP empty, and at once when Docker
 # lists no container for the project.
 # ---------------------------------------------------------------------------
 containers_stay_up() {
     local project="$1" seconds="$2" names name before="" state now restarts not_up=""
-    local status ports filter listeners holders what verb entry
+    local status ports filter listeners holders what verb entry hint
     local state_re='^([a-z]+)/([0-9]+)$'
     CONTAINERS_NOT_UP=""
     names="$(docker ps -a --filter "label=com.docker.compose.project=${project}" --format '{{.Names}}' 2>/dev/null)" \
@@ -1946,6 +1973,12 @@ containers_stay_up() {
                     entry="${entry}; ${what} ${verb} in use"
                 fi
             fi
+        fi
+        # Prometheus has a memory limit, and logs nothing when the kernel
+        # stops it there: the entry names the limit too.
+        if [[ "${name}" == prometheus ]]; then
+            hint="$(prometheus_memory_hint)"
+            entry="${entry}${hint:+; ${hint}}"
         fi
         log "The last 20 log lines of ${name}:" >&2
         docker logs --tail 20 "${name}" </dev/null >&2 || true

@@ -9,6 +9,8 @@
   pull_missing_images, image_registry
                                 image pulls that fail first, or keep failing
   containers_stay_up            a container that Docker starts again and again
+  wait_for_prometheus           a Prometheus that doesn't get ready, with and
+                                without a memory limit
   remove_legacy_cost_collector  the edit of root's crontab
   release_web_ports_from_apache2, release_prometheus_port_from_cockpit
                                 the services that the installer disables
@@ -1210,6 +1212,142 @@ class ReleasePortsTest(CommonCase):
         self.assertEqual(self.box.calls("systemctl")[0], "systemctl show -p Listen --value cockpit.socket")
 
 
+# docker for wait_for_prometheus. Records its arguments in $STUB/docker.log.
+#   inspect -f {{.RestartCount}} prometheus
+#       prints a line of $STUB/restarts: the first line at the first call,
+#       and the last one from then on. It fails without that file, as for
+#       a container that doesn't exist.
+#   inspect -f {{.State.Status}} prometheus
+#       prints $STUB/status, or fails without that file
+#   inspect -f {{.HostConfig.Memory}} prometheus
+#       prints $STUB/memory, the container's memory limit in bytes, or
+#       fails without that file
+#   logs --tail 20 prometheus
+#       prints $STUB/logs on stderr, where Docker writes what the container
+#       wrote there
+DOCKER_PROMETHEUS = r'''#!/bin/bash
+echo "docker $*" >> "${STUB}/docker.log"
+answer() { [[ -e "${STUB}/$1" ]] || { echo "Error: No such object: prometheus" >&2; exit 1; }; }
+case "$*" in
+    "inspect -f {{.RestartCount}} prometheus")
+        answer restarts
+        calls="$(grep -c -xF -- "docker $*" "${STUB}/docker.log")"
+        line="$(sed -n "${calls}p" "${STUB}/restarts")"
+        [[ -n "${line}" ]] || line="$(tail -n 1 "${STUB}/restarts")"
+        echo "${line}" ;;
+    "inspect -f {{.State.Status}} prometheus") answer status; cat "${STUB}/status" ;;
+    "inspect -f {{.HostConfig.Memory}} prometheus") answer memory; cat "${STUB}/memory" ;;
+    "logs --tail 20 prometheus") cat "${STUB}/logs" >&2 ;;
+    *) exit 1 ;;
+esac
+'''
+# Prometheus's readiness: curl prints its answer while $STUB/ready exists.
+# Without that file, exit 7: nothing listens.
+CURL_READY = r'''#!/bin/bash
+echo "curl $*" >> "${STUB}/curl.log"
+[[ "${*: -1}" == http://127.0.0.1:9090/-/ready && -e "${STUB}/ready" ]] || exit 7
+echo "Prometheus Server is Ready."
+'''
+NOT_SERVING = ("[monitoring-install][ERROR] Prometheus is not serving on 127.0.0.1:9090 (container %s, %d restarts in "
+               "60 s); another process may hold port 9090")
+# What a message says of a prometheus container that has a memory limit and
+# doesn't stay up: the limit in MiB, and the README section. At that limit
+# the kernel stops Prometheus, and Prometheus logs nothing.
+AT_THE_LIMIT = ("the kernel may have stopped Prometheus at the memory limit of its container, %d MiB: see "
+                "'Prometheus memory use' in README.md")
+# 64 MiB, and the default limit of a node with 8 GiB, as Docker gives them.
+LIMITS = ((67108864, 64), (4099932160, 3910))
+
+
+class WaitForPrometheusTest(CommonCase):
+    """wait_for_prometheus, with stubs of docker, curl, ss and sleep. docker
+    compose up succeeds once it has started the container: this waits until
+    Prometheus is ready, and fails for a container that doesn't run, or that
+    Docker started again meanwhile."""
+
+    LOG = "the last log lines of prometheus\n"
+
+    def setUp(self):
+        super().setUp()
+        self.box.stub("docker", DOCKER_PROMETHEUS)
+        self.box.stub("curl", CURL_READY)
+        self.box.stub("ss", SS)
+        self.box.record("sleep")
+        self.state("logs", self.LOG)
+
+    def wait(self, status, restarts, memory=None, ready=False):
+        """The prometheus container: its status after the wait, its restart
+        count before and after it, and its memory limit in bytes (None:
+        Docker gives none)."""
+        self.forget("docker.log", "curl.log", "ss.log", "sleep.log", "memory", "ready")
+        self.state("status", status + "\n")
+        self.state("restarts", "".join("%d\n" % count for count in restarts))
+        if memory is not None:
+            self.state("memory", "%d\n" % memory)
+        if ready:
+            self.state("ready", "")
+        return self.bash("wait_for_prometheus\n")
+
+    def test_a_prometheus_that_is_ready(self):
+        result = self.wait("running", [0], ready=True)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, "[monitoring-install] Prometheus is ready on 127.0.0.1:9090\n", ""))
+        self.assertEqual(self.box.calls("curl"), ["curl -fs --max-time 5 http://127.0.0.1:9090/-/ready"])
+        self.assertEqual(self.box.calls("sleep"), [])
+
+    def test_a_prometheus_that_runs_and_is_not_ready_is_a_warning(self):
+        # It may replay a large write-ahead log for minutes: that must not
+        # fail an upgrade, with or without a limit.
+        for memory in (None, 0, 4099932160):
+            with self.subTest(memory=memory):
+                result = self.wait("running", [2, 2], memory)
+                self.assertEqual((result.returncode, result.stdout), (0, ""))
+                self.assertEqual(result.stderr, "[monitoring-install][WARN] Prometheus is running but not ready "
+                                                "after 60 s; it may still be replaying its write-ahead log\n")
+                self.assertEqual(self.box.calls("sleep"), ["sleep 2"] * 30)
+                self.assertNotIn(MEMORY_CALL, self.box.calls("docker"))
+
+    def test_the_listeners_and_the_log_come_before_the_message(self):
+        self.state("listeners", listener(9090, "cockpit-ws"))
+        result = self.wait("restarting", [0, 3])
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertEqual(result.stderr, "[monitoring-install][WARN] listeners on port 9090:\n"
+                         + listener(9090, "cockpit-ws") + self.LOG + NOT_SERVING % ("restarting", 3) + "\n")
+        self.assertEqual(self.box.calls("ss"), ["ss -Hltnp ( sport = :9090 )"])
+
+    def test_a_container_without_a_limit_keeps_the_message(self):
+        # As a container that an earlier release started, for which Docker
+        # gives 0, and when Docker gives no answer.
+        for memory in (0, None):
+            with self.subTest(memory=memory):
+                result = self.wait("restarting", [1, 4], memory)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr.split("\n")[-2:], [NOT_SERVING % ("restarting", 3), ""])
+
+    def test_a_container_under_a_limit_that_restarted_names_the_limit(self):
+        # Docker started it again: another process on its port, or the
+        # kernel, which stopped Prometheus at the limit. Prometheus logs
+        # nothing then, so the message names both.
+        for memory, mib in LIMITS:
+            with self.subTest(memory=memory):
+                result = self.wait("running", [0, 2], memory)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr.split("\n")[-2:],
+                                 [NOT_SERVING % ("running", 2) + ", or " + AT_THE_LIMIT % mib, ""])
+                self.assertEqual(self.box.calls("docker").count(MEMORY_CALL), 1)
+
+    def test_a_container_under_a_limit_that_does_not_run_names_the_limit(self):
+        for status in ("restarting", "exited"):
+            with self.subTest(status=status):
+                result = self.wait(status, [1, 1], 67108864)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr.split("\n")[-2:],
+                                 [NOT_SERVING % (status, 0) + ", or " + AT_THE_LIMIT % 64, ""])
+
+    def test_the_message_names_a_section_of_the_readme(self):
+        self.assertRegex(q.read(os.path.join(q.REPO, "README.md")), r"(?m)^### Prometheus memory use$")
+
+
 # docker for containers_stay_up. Records its arguments in $STUB/docker.log.
 #   ps -a --filter label=com.docker.compose.project=<project> --format {{.Names}}
 #       prints $STUB/containers-<project>. Without that file it fails, as
@@ -1219,6 +1357,9 @@ class ReleasePortsTest(CommonCase):
 #       call for that container, the second at the second, and the last one
 #       from then on. It fails without that file, or when the line is
 #       "gone", as for a container that doesn't exist.
+#   inspect -f {{.HostConfig.Memory}} prometheus
+#       prints $STUB/memory-prometheus, the container's memory limit in
+#       bytes, or fails without that file
 #   logs --tail 20 <name>
 #       prints $STUB/logs-<name> on stderr, where Docker writes what the
 #       container wrote there
@@ -1234,6 +1375,10 @@ case "$1" in
             || exit 1
         cat "${STUB}/containers-${project}" ;;
     inspect)
+        if [[ "$2 $3 $4" == "-f {{.HostConfig.Memory}} prometheus" && -e "${STUB}/memory-prometheus" ]]; then
+            cat "${STUB}/memory-prometheus"
+            exit 0
+        fi
         [[ "$2 $3" == "-f {{.State.Status}}/{{.RestartCount}}" && -e "${STUB}/state-$4" ]] \
             || { echo "Error: No such object: $4" >&2; exit 1; }
         calls="$(grep -c -xF -- "docker $*" "${STUB}/docker.log")"
@@ -1394,6 +1539,53 @@ class ContainersStayUpTest(CommonCase):
         self.assertEqual(err, not_up("grafana", "restarting", 2)
                          + "[monitoring-install] The last 20 log lines of grafana:\nthe last log lines of grafana\n")
         self.assertEqual(self.box.calls("ss"), [])
+
+    def test_prometheus_under_a_memory_limit_names_the_limit(self):
+        # At its limit the kernel stops Prometheus and Docker starts it
+        # again, as when another process holds port 9090, and Prometheus
+        # logs nothing: the entry names the limit too.
+        for memory, mib in LIMITS:
+            with self.subTest(memory=memory):
+                self.containers({"prometheus": ["running/0", "restarting/2"], "nginx": ["running/0"]})
+                self.state("memory-prometheus", "%d\n" % memory)
+                self.state("listeners", "")
+                status, summary, _, err = self.stay_up()
+                self.assertEqual(status, 1)
+                self.assertEqual(summary, "prometheus (status restarting, 2 restarts in 10 s; nothing listens on "
+                                          "port 9090; %s)" % (AT_THE_LIMIT % mib))
+                self.assertEqual(err, not_up("prometheus", "restarting", 2)
+                                 + "[monitoring-install] Nothing listens on port 9090, which prometheus needs\n"
+                                 + "[monitoring-install] The last 20 log lines of prometheus:\n"
+                                 + "the last log lines of prometheus\n")
+                self.assertEqual(self.box.calls("docker").count(MEMORY_CALL), 1)
+
+    def test_prometheus_under_a_limit_next_to_a_listener_on_its_port(self):
+        self.containers({"prometheus": ["restarting/1", "restarting/2"]})
+        self.state("memory-prometheus", "67108864\n")
+        self.state("listeners", listener(9090, "cockpit-ws"))
+        self.assertEqual(self.stay_up()[1], "prometheus (status restarting, 1 restart in 10 s; port 9090 is held by "
+                                            "cockpit-ws[1234]; %s)" % (AT_THE_LIMIT % 64))
+
+    def test_prometheus_without_a_limit_keeps_its_entry(self):
+        # A container without a limit, for which Docker gives 0, and a
+        # Docker that gives no answer.
+        for memory in ("0\n", None):
+            with self.subTest(memory=memory):
+                self.forget("memory-prometheus")
+                if memory is not None:
+                    self.state("memory-prometheus", memory)
+                self.containers({"prometheus": ["restarting/1", "restarting/3"]})
+                self.state("listeners", "")
+                self.assertEqual(self.stay_up()[1], "prometheus (status restarting, 2 restarts in 10 s; nothing "
+                                                    "listens on port 9090)")
+
+    def test_only_prometheus_is_asked_for_its_limit(self):
+        self.containers({"node-exporter": ["restarting/1", "restarting/2"], "prometheus": ["running/0"]})
+        self.state("memory-prometheus", "67108864\n")
+        self.state("listeners", "")
+        self.assertEqual(self.stay_up()[1], "node-exporter (status restarting, 1 restart in 10 s; nothing listens on "
+                                            "port 9100)")
+        self.assertNotIn(MEMORY_CALL, self.box.calls("docker"))
 
     def test_every_container_that_does_not_stay_up_is_named(self):
         self.containers({"nginx": ["running/0"], "node-exporter": ["restarting/1", "restarting/2"],
