@@ -4,13 +4,13 @@
 # SPDX-License-Identifier: MIT-0
 #
 # What a node boot with "latest" depends on at GitHub, checked with
-# post-install.sh's own two functions: resolve_latest reads the release tag
+# post-install.sh's own functions: resolve_latest reads the release tag
 # from the redirect of https://github.com/<repo>/releases/latest, and
-# fetch_tarball downloads that tag's tarball. The installer harness
-# (tests/installer) stubs both. This check asks GitHub itself: the redirect
-# names a release tag, the tag's tarball is at the URL that post-install.sh
-# builds, and it extracts with one top directory, as post-install.sh
-# extracts it.
+# fetch_tarball downloads that tag's tarball, through download. The
+# installer harness (tests/installer) stubs GitHub. This check asks GitHub
+# itself: the redirect names a release tag, the tag's tarball is at the URL
+# that post-install.sh builds, and it extracts with one top directory, as
+# post-install.sh extracts it.
 #
 # Usage: .github/ci/check-release-download.sh   (from the repository root)
 # Needs curl, tar and the network.
@@ -32,10 +32,12 @@ function_of() {
 
 definitions="$(function_of resolve_latest)" || exit 1
 eval "${definitions}"
+definitions="$(function_of download)" || exit 1
+eval "${definitions}"
 definitions="$(function_of fetch_tarball)" || exit 1
 eval "${definitions}"
 
-# The variables that the two functions read.
+# The variables that the functions read.
 REPO_SLUG="$(sed -n '/^REPO_SLUG=/{s///p;q;}' post-install.sh)"
 [[ -n "${REPO_SLUG}" ]] || fail "post-install.sh has no default REPO_SLUG"
 REF="$(resolve_latest)" || fail "post-install.sh's resolve_latest could not read the latest release of ${REPO_SLUG}"

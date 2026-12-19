@@ -137,6 +137,62 @@ install_changed() {
 }
 
 # ---------------------------------------------------------------------------
+# Download a file, and try again when the network or the server fails:
+#   download <url> <file>
+# Up to 4 attempts, 5, 15 and 30 s apart, each with 15 s to connect and
+# 300 s in all. It tries again after a network error, a timeout and the
+# HTTP statuses 408, 429 and 5xx, and prints a WARN line before each wait.
+# It returns:
+#   0  the file is there. An attempt writes <file>.part and renames it, so
+#      a download that fails never leaves a part of a file, and never
+#      replaces the file of an earlier download.
+#   2  the server answered with another HTTP status of 400 or more: the
+#      address doesn't exist, or isn't allowed. Asked once, without a
+#      message: the caller knows what it means.
+#   1  after the fourth attempt, with an ERROR line that names the
+#      address, the attempts and the last error.
+# After 1 and 2, DOWNLOAD_ERROR holds the last error, for the caller's own
+# message. post-install.sh and
+# parallelcluster-setup/build-custom-ami-component.sh have the same
+# function, word for word (a unit test compares the three): they run
+# before the tree, and this file with it, exists.
+# ---------------------------------------------------------------------------
+download() {
+    local url="$1" file="$2" attempt rc out code
+    local waits=(5 15 30) code_re='http_code=([0-9]{3})'
+    for attempt in 1 2 3 4; do
+        rc=0
+        # mv is part of the attempt, so that its error is reported as
+        # curl's is. -T: a directory in the file's place is an error.
+        out="$(curl -fsSL --connect-timeout 15 --max-time 300 -o "${file}.part" -w 'http_code=%{http_code}' \
+            "${url}" 2>&1 && mv -f -T "${file}.part" "${file}" 2>&1)" || rc=$?
+        if [[ "${rc}" == 0 ]]; then
+            return 0
+        fi
+        rm -f "${file}.part"
+        code=000
+        if [[ "${out}" =~ ${code_re} ]]; then code="${BASH_REMATCH[1]}"; fi
+        # The error message on one line, without the status that -w printed.
+        out="${out//http_code=[0-9][0-9][0-9]/}"
+        read -r out <<<"${out//$'\n'/ }" || true
+        DOWNLOAD_ERROR="${out:-curl exit status ${rc}}"
+        # curl -f exits 22 for an HTTP status of 400 or more.
+        if [[ "${rc}" == 22 ]]; then
+            case "${code}" in
+                408|429|5??) ;;
+                *) return 2 ;;
+            esac
+        fi
+        if [[ "${attempt}" -lt 4 ]]; then
+            echo "WARN: could not download ${url} (${DOWNLOAD_ERROR}): attempt $((attempt + 1)) of 4 in ${waits[attempt - 1]} s" >&2
+            sleep "${waits[attempt - 1]}"
+        fi
+    done
+    echo "ERROR: could not download ${url} after 4 attempts: ${DOWNLOAD_ERROR}" >&2
+    return 1
+}
+
+# ---------------------------------------------------------------------------
 # Install rivosinc prometheus-slurm-exporter from a prebuilt release.
 # Replaces the old "go build from vpenso fork" flow. A restart leaves
 # 127.0.0.1:9092 free for a moment, where any local user could listen, so
@@ -154,7 +210,10 @@ install_slurm_exporter() {
     url="https://github.com/${SLURM_EXPORTER_REPO}/releases/download/v${SLURM_EXPORTER_VERSION}/${asset}"
     tmpdir="$(mktemp -d)"
     log "Downloading prometheus-slurm-exporter ${SLURM_EXPORTER_VERSION} (${arch})"
-    curl -fsSL "${url}" -o "${tmpdir}/${asset}"
+    if ! download "${url}" "${tmpdir}/${asset}"; then
+        rm -rf "${tmpdir}"
+        die "Could not download the Slurm exporter from ${url}: ${DOWNLOAD_ERROR}"
+    fi
     if ! (cd "${tmpdir}" && printf '%s  %s\n' "${expected}" "${asset}" | sha256sum -c --status -); then
         rm -rf "${tmpdir}"
         die "${asset}: SHA-256 mismatch with the published checksum, refusing to install"
@@ -327,7 +386,7 @@ compose_plugin_sha256() {
 # doesn't match is removed, and the install stops.
 # ---------------------------------------------------------------------------
 install_compose_plugin_binary() {
-    local want="${COMPOSE_PLUGIN_VERSION#v}" have="" arch asset expected tmp
+    local want="${COMPOSE_PLUGIN_VERSION#v}" have="" url
     if [[ -x "${COMPOSE_PLUGIN_PATH}" ]]; then
         have="$(docker compose version --short 2>/dev/null | sed 's/^v//')"
     fi
@@ -341,18 +400,11 @@ install_compose_plugin_binary() {
         || die "No pinned SHA-256 for ${asset}: the Docker Compose plugin binary is installed on x86_64 and aarch64 only"
     log "Installing Docker Compose plugin ${COMPOSE_PLUGIN_VERSION}"
     install -d -m 0755 "$(dirname "${COMPOSE_PLUGIN_PATH}")"
-    tmp="$(mktemp "${COMPOSE_PLUGIN_PATH}.XXXXXX")"
-    if ! curl -fsSL "https://github.com/docker/compose/releases/download/${COMPOSE_PLUGIN_VERSION}/${asset}" -o "${tmp}"; then
-        rm -f "${tmp}"
-        die "Could not download ${asset} ${COMPOSE_PLUGIN_VERSION}"
-    fi
-    if ! printf '%s  %s\n' "${expected}" "${tmp}" | sha256sum -c --status -; then
-        rm -f "${tmp}"
-        die "${asset}: SHA-256 mismatch with the published checksum, refusing to install"
-    fi
-    log "Verified SHA-256 of ${asset}"
-    chmod 0755 "${tmp}"
-    mv -f "${tmp}" "${COMPOSE_PLUGIN_PATH}"
+    url="https://github.com/docker/compose/releases/download/${COMPOSE_PLUGIN_VERSION}/docker-compose-linux-$(uname -m)"
+    # A download that fails leaves the plugin of another version in place.
+    download "${url}" "${COMPOSE_PLUGIN_PATH}" \
+        || die "Could not download the Docker Compose plugin ${COMPOSE_PLUGIN_VERSION} from ${url}: ${DOWNLOAD_ERROR}"
+    chmod +x "${COMPOSE_PLUGIN_PATH}"
 }
 
 # ---------------------------------------------------------------------------

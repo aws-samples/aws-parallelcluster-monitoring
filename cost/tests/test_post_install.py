@@ -9,7 +9,7 @@ put the cluster in protected mode.
 These tests run the whole script with bash, as an ordinary user, from a copy
 whose absolute paths point into a temp root (shell_sandbox.py). Stubs stand
 in for curl (GitHub: the releases/latest redirect and the tag and branch
-tarballs), sleep, logger, chown and id. The tree that the stub curl serves
+tarballs, with requests that fail first), sleep, logger, chown and id. The tree that the stub curl serves
 holds a stand-in installer/install.sh, which prints what post-install.sh
 hands it, writes the node-type and component files when told to, and exits
 with the status it is given.
@@ -44,23 +44,47 @@ RECORD_HEAD = ("# HELP aws_parallelcluster_monitoring_install_failed The monitor
 #                         the URL in $STUB/redirect, or the release page of
 #                         the tag in $STUB/latest.
 #   .../archive/refs/tags/<ref>.tar.gz, .../archive/refs/heads/<ref>.tar.gz
-#                         $STUB/tree.tar.gz when $STUB/tags or
-#                         $STUB/branches lists the ref, else 404 (exit 22)
+#                         The first N requests for an address fail, when
+#                         $STUB/failures has the line "<address> <N> <exit
+#                         status> <HTTP status>". Then $STUB/tree.tar.gz when
+#                         $STUB/tags or $STUB/branches lists the ref, else 404
+#                         (exit 22). A request that fails prints curl's
+#                         message on stderr, as curl -S does.
 #   anything else         exit 22
+# -w prints its format after the request, with %{http_code} and
+# %{redirect_url} expanded.
 CURL = r'''#!/bin/bash
-out="" url="" wfmt=""
+out="" url="" wfmt="" redirect=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -o) out="$2"; shift 2 ;;
         -w) wfmt="$2"; shift 2 ;;
-        --max-time) shift 2 ;;
+        --max-time|--connect-timeout) shift 2 ;;
         http*) url="$1"; shift ;;
         *) shift ;;
     esac
 done
-finish() { echo "${url} rc=$1" >> "${STUB}/curl.log"; exit "$1"; }
+finish() { # finish <exit status> [<HTTP status>]
+    wfmt="${wfmt//%\{http_code\}/${2:-200}}"
+    printf '%s' "${wfmt//%\{redirect_url\}/${redirect}}"
+    echo "${url} rc=$1" >> "${STUB}/curl.log"
+    exit "$1"
+}
+fail() { # fail <exit status> <HTTP status>
+    if [[ "$1" == 22 ]]; then
+        echo "curl: (22) The requested URL returned error: $2" >&2
+    else
+        echo "curl: ($1) no answer from github.com (stub)" >&2
+    fi
+    finish "$1" "$2"
+}
 tarball() { # tarball <list file> <ref>
-    grep -qxF -- "$2" "${STUB}/$1" 2>/dev/null || finish 22
+    local n="" status code
+    read -r n status code < <(awk -v url="${url}" '$1 == url { print $2, $3, $4 }' "${STUB}/failures" 2>/dev/null)
+    if [[ -n "${n}" && "$(grep -c -F -- "${url} rc=" "${STUB}/curl.log" 2>/dev/null)" -lt "${n}" ]]; then
+        fail "${status}" "${code}"
+    fi
+    grep -qxF -- "$2" "${STUB}/$1" 2>/dev/null || fail 22 404
     cat "${STUB}/tree.tar.gz" > "${out}"
     finish 0
 }
@@ -72,8 +96,7 @@ case "${url}" in
         slug="${url#https://github.com/}"
         redirect="https://github.com/${slug%/releases/latest}/releases/tag/$(cat "${STUB}/latest")"
         if [[ -e "${STUB}/redirect" ]]; then redirect="$(cat "${STUB}/redirect")"; fi
-        printf '%s' "${wfmt//%\{redirect_url\}/${redirect}}"
-        finish 0 ;;
+        finish 0 302 ;;
     https://github.com/*/archive/refs/tags/*.tar.gz)
         ref="${url##*/refs/tags/}"
         tarball tags "${ref%.tar.gz}" ;;
@@ -83,6 +106,9 @@ case "${url}" in
     *) finish 22 ;;
 esac
 '''
+# What the stub curl prints for a request that fails.
+NO_ANSWER = "curl: (%d) no answer from github.com (stub)"
+HTTP_ERROR = "curl: (22) The requested URL returned error: %d"
 # id <user>: 0 when $STUB/users lists the user.
 ID = '#!/bin/bash\ngrep -qxF -- "${1:-}" "${STUB}/users" 2>/dev/null\n'
 # The stand-in for installer/install.sh.
@@ -123,6 +149,11 @@ def branch_url(ref, slug=SLUG):
 
 def latest_url(slug=SLUG):
     return "https://github.com/%s/releases/latest" % slug
+
+
+def retry_line(url, error, attempt, wait):
+    """What download prints before it waits and tries again."""
+    return "WARN: could not download %s (%s): attempt %d of 4 in %d s" % (url, error, attempt, wait)
 
 
 class PostInstallCase(unittest.TestCase):
@@ -176,6 +207,11 @@ class PostInstallCase(unittest.TestCase):
     def urls(self):
         """The curl calls, as "<url> rc=<exit status>"."""
         return self.box.calls("curl")
+
+    def fail_first(self, url, count, status=7, code="000"):
+        """The first count requests for the address fail: with curl's exit
+        status and, for 22, the HTTP status."""
+        self.state("failures", "%s %d %d %s\n" % (url, count, status, code))
 
     def assert_refused(self, result, stderr):
         """Exit 2 with exactly this message, before anything else happens."""
@@ -396,10 +432,14 @@ class DownloadTest(PostInstallCase):
         self.assertEqual(result.stdout.split("\n")[0], "fetched tag: " + tag_url("localtest"))
 
     def test_then_the_branch(self):
+        # GitHub answers 404 for the tag: it is asked once, without a wait
+        # or a message.
         result = self.run_script("main")
         self.assert_installed(result)
         self.assertEqual(self.urls(), [tag_url("main") + " rc=22", branch_url("main") + " rc=0"])
         self.assertEqual(result.stdout.split("\n")[0], "fetched branch: " + branch_url("main"))
+        self.assertEqual(self.box.calls("sleep"), [])
+        self.assertEqual(result.stderr, "")
 
     def test_neither_a_tag_nor_a_branch(self):
         result = self.run_script("nosuchref")
@@ -412,6 +452,88 @@ class DownloadTest(PostInstallCase):
         self.assertFalse(os.path.exists(self.log))
         self.assertEqual(self.box.calls("chown"), [])
         self.assertEqual(os.listdir(self.box.tmp), [])
+
+    def test_a_download_that_fails_once_is_tried_again(self):
+        url = tag_url("localtest")
+        self.fail_first(url, 1)
+        result = self.run_script("localtest")
+        self.assert_installed(result)
+        self.assertEqual(self.urls(), [url + " rc=7", url + " rc=0"])
+        self.assertEqual(self.box.calls("sleep"), ["sleep 5"])
+        self.assertEqual(result.stderr, retry_line(url, NO_ANSWER % 7, 2, 5) + "\n")
+        self.assertEqual(result.stdout.split("\n")[0], "fetched tag: " + url)
+
+    def test_what_is_tried_again(self):
+        # No answer, a timeout, and the HTTP statuses that a later request
+        # can change.
+        url = tag_url("localtest")
+        for status, code, error in ((6, "000", NO_ANSWER % 6), (28, "000", NO_ANSWER % 28),
+                                    (22, "408", HTTP_ERROR % 408), (22, "429", HTTP_ERROR % 429),
+                                    (22, "500", HTTP_ERROR % 500), (22, "503", HTTP_ERROR % 503)):
+            with self.subTest(status=status, code=code):
+                self.forget("curl.log", "sleep.log")
+                self.fail_first(url, 1, status, code)
+                result = self.run_script("localtest")
+                self.assert_installed(result)
+                self.assertEqual(self.urls(), ["%s rc=%d" % (url, status), url + " rc=0"])
+                self.assertEqual(result.stderr, retry_line(url, error, 2, 5) + "\n")
+
+    def test_the_waits_are_5_15_and_30_seconds(self):
+        url = tag_url("localtest")
+        self.fail_first(url, 3)
+        result = self.run_script("localtest")
+        self.assert_installed(result)
+        self.assertEqual(self.urls(), [url + " rc=7"] * 3 + [url + " rc=0"])
+        self.assertEqual(self.box.calls("sleep"), ["sleep 5", "sleep 15", "sleep 30"])
+        self.assertEqual(result.stderr, "".join(retry_line(url, NO_ANSWER % 7, attempt, wait) + "\n"
+                                                for attempt, wait in ((2, 5), (3, 15), (4, 30))))
+
+    def test_a_branch_is_tried_again_too(self):
+        self.fail_first(branch_url("main"), 2, 22, "502")
+        result = self.run_script("main")
+        self.assert_installed(result)
+        self.assertEqual(self.urls(), [tag_url("main") + " rc=22"] + [branch_url("main") + " rc=22"] * 2
+                         + [branch_url("main") + " rc=0"])
+        self.assertEqual(self.box.calls("sleep"), ["sleep 5", "sleep 15"])
+
+    def test_four_failures_end_the_install_without_trying_the_branch(self):
+        # main is a branch: a tag that can't be reached is not "no such tag".
+        url = tag_url("main")
+        self.fail_first(url, 4)
+        result = self.run_script("main")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.urls(), [url + " rc=7"] * 4)
+        self.assertEqual(self.box.calls("sleep"), ["sleep 5", "sleep 15", "sleep 30"])
+        self.assertEqual(result.stderr, "\n".join((
+            retry_line(url, NO_ANSWER % 7, 2, 5), retry_line(url, NO_ANSWER % 7, 3, 15),
+            retry_line(url, NO_ANSWER % 7, 4, 30),
+            "ERROR: could not download %s after 4 attempts: %s" % (url, NO_ANSWER % 7),
+            "ERROR: could not fetch main from %s" % SLUG, RULE, "monitoring install FAILED with exit 1", RULE, "")))
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(os.listdir(self.home), [])
+        self.assertFalse(os.path.exists(self.log))
+        self.assertEqual(os.listdir(self.box.tmp), [])
+
+    def test_a_server_that_keeps_failing_ends_the_install_too(self):
+        url = tag_url("localtest")
+        self.fail_first(url, 9, 22, "503")
+        result = self.run_script("localtest")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.urls(), [url + " rc=22"] * 4)
+        self.assertIn("ERROR: could not download %s after 4 attempts: %s\n" % (url, HTTP_ERROR % 503), result.stderr)
+
+    def test_a_download_that_keeps_failing_is_kept_on_a_parallelcluster_compute_node(self):
+        self.box.write(self.cfnconfig, "cfn_node_type=ComputeFleet\ncfn_cluster_user=ec2-user\n")
+        url = tag_url("localtest")
+        self.fail_first(url, 4)
+        result = self.run_script("localtest", "--compute-failure=continue")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.urls(), [url + " rc=7"] * 4)
+        self.assertIn("ERROR: could not download %s after 4 attempts: %s\n" % (url, NO_ANSWER % 7), result.stderr)
+        self.assertIn("(component: download)", result.stderr)
+        self.assertEqual(q.read(self.record), RECORD_HEAD
+                         + 'aws_parallelcluster_monitoring_install_failed{component="download"} 1\n')
+        self.assertFalse(os.path.exists(self.log))
 
     def test_the_download_replaces_the_tree_and_removes_the_bake_marker(self):
         self.box.write(os.path.join(self.home, "from"), "an earlier install\n")

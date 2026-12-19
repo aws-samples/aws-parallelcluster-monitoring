@@ -362,15 +362,74 @@ resolve_latest() {
 # each install is independent.
 MONITORING_HOME="/opt/${MONITORING_DIR_NAME}"
 
-# Fetch the tarball. /archive supports both tag and branch paths.
+# Download a file, and try again when the network or the server fails:
+#   download <url> <file>
+# Up to 4 attempts, 5, 15 and 30 s apart, each with 15 s to connect and
+# 300 s in all. It tries again after a network error, a timeout and the
+# HTTP statuses 408, 429 and 5xx, and prints a WARN line before each wait.
+# It returns:
+#   0  the file is there. An attempt writes <file>.part and renames it, so
+#      a download that fails never leaves a part of a file, and never
+#      replaces the file of an earlier download.
+#   2  the server answered with another HTTP status of 400 or more: the
+#      address doesn't exist, or isn't allowed. Asked once, without a
+#      message: the caller knows what it means.
+#   1  after the fourth attempt, with an ERROR line that names the
+#      address, the attempts and the last error.
+# After 1 and 2, DOWNLOAD_ERROR holds the last error, for the caller's own
+# message. installer/common.sh and
+# parallelcluster-setup/build-custom-ami-component.sh have the same
+# function, word for word (a unit test compares the three): this script
+# and the AMI build component run before the tree exists.
+download() {
+    local url="$1" file="$2" attempt rc out code
+    local waits=(5 15 30) code_re='http_code=([0-9]{3})'
+    for attempt in 1 2 3 4; do
+        rc=0
+        # mv is part of the attempt, so that its error is reported as
+        # curl's is. -T: a directory in the file's place is an error.
+        out="$(curl -fsSL --connect-timeout 15 --max-time 300 -o "${file}.part" -w 'http_code=%{http_code}' \
+            "${url}" 2>&1 && mv -f -T "${file}.part" "${file}" 2>&1)" || rc=$?
+        if [[ "${rc}" == 0 ]]; then
+            return 0
+        fi
+        rm -f "${file}.part"
+        code=000
+        if [[ "${out}" =~ ${code_re} ]]; then code="${BASH_REMATCH[1]}"; fi
+        # The error message on one line, without the status that -w printed.
+        out="${out//http_code=[0-9][0-9][0-9]/}"
+        read -r out <<<"${out//$'\n'/ }" || true
+        DOWNLOAD_ERROR="${out:-curl exit status ${rc}}"
+        # curl -f exits 22 for an HTTP status of 400 or more.
+        if [[ "${rc}" == 22 ]]; then
+            case "${code}" in
+                408|429|5??) ;;
+                *) return 2 ;;
+            esac
+        fi
+        if [[ "${attempt}" -lt 4 ]]; then
+            echo "WARN: could not download ${url} (${DOWNLOAD_ERROR}): attempt $((attempt + 1)) of 4 in ${waits[attempt - 1]} s" >&2
+            sleep "${waits[attempt - 1]}"
+        fi
+    done
+    echo "ERROR: could not download ${url} after 4 attempts: ${DOWNLOAD_ERROR}" >&2
+    return 1
+}
+
+# Fetch the tarball. /archive supports both tag and branch paths. The branch
+# is tried only when GitHub says that there is no such tag (download
+# returns 2). When the tag's tarball can't be downloaded (1), download has
+# said why, and a branch of the same name must not be installed instead.
 fetch_tarball() {
     local tag_url="https://github.com/${REPO_SLUG}/archive/refs/tags/${REF}.tar.gz"
     local branch_url="https://github.com/${REPO_SLUG}/archive/refs/heads/${REF}.tar.gz"
-    if curl -fsSL "${tag_url}" -o "${TARBALL}" 2>/dev/null; then
+    local rc=0
+    download "${tag_url}" "${TARBALL}" || rc=$?
+    if [[ "${rc}" == 0 ]]; then
         echo "fetched tag: ${tag_url}"
         return 0
     fi
-    if curl -fsSL "${branch_url}" -o "${TARBALL}" 2>/dev/null; then
+    if [[ "${rc}" == 2 ]] && download "${branch_url}" "${TARBALL}"; then
         echo "fetched branch: ${branch_url}"
         return 0
     fi
