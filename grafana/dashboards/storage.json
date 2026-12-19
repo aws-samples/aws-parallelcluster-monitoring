@@ -92,7 +92,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "aws_fsx_free_data_storage_capacity_average",
+          "expr": "sum by (file_system_id) (aws_fsx_free_data_storage_capacity_sum)",
           "instant": true
         }
       ],

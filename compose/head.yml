@@ -265,7 +265,12 @@ services:
       - 'AWS_CONFIG_FILE=/etc/aws-parallelcluster-monitoring/aws/config'
       - 'AWS_SHARED_CREDENTIALS_FILE=/nonexistent'
     volumes:
-      - '__MONITORING_HOME__/cloudwatch-exporter/config.yml:/config/config.yml:ro'
+      # The image reads /config/config.yml. A directory, not the file alone:
+      # the container then sees the file that the installer's tar replaces,
+      # where a single-file mount keeps the old file. The changed volume
+      # also makes Compose recreate this container once, at the upgrade to
+      # the first release with this mount.
+      - '__MONITORING_HOME__/cloudwatch-exporter:/config:ro'
       - '/run/prometheus-ec2-creds:/run/prometheus-ec2-creds:ro'
       - '/etc/aws-parallelcluster-monitoring/aws:/etc/aws-parallelcluster-monitoring/aws:ro'
     group_add:
