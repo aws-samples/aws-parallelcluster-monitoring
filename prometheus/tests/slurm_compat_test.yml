@@ -10,7 +10,8 @@
 # /metrics/partitions, as a ParallelCluster head node scrapes them, with
 # Prometheus's up of that scrape job. Cases D to K cover the rules that
 # also read the Slurm exporter's series, Prometheus's up for the native
-# jobs, and the age of slurm_jobs.prom.
+# jobs, and the age of slurm_jobs.prom. Cases F and G also run the
+# dashboards' queries that fill a missing count with 0.
 rule_files:
   - ../rules/pcs-compat.yml
 evaluation_interval: 30s
@@ -105,27 +106,27 @@ tests:
         exp_samples:
           - labels: '{}'
             value: 5
-      - expr: 'sum(slurm_node_count_per_state{state=~"(alloc|mix|comp|boot).*"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
+      - expr: 'sum(slurm_node_count_per_state{state=~"(alloc|mix|comp|boot).*"}) or sum(slurm_node_count_per_state) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 3
-      - expr: 'sum(slurm_node_count_per_state{state=~"(idle|plnd).*",state!="idle~"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
+      - expr: 'sum(slurm_node_count_per_state{state=~"(idle|plnd).*",state!="idle~"}) or sum(slurm_node_count_per_state) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 1
-      - expr: 'sum(slurm_node_count_per_state{state="idle~"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
+      - expr: 'sum(slurm_node_count_per_state{state="idle~"}) or sum(slurm_node_count_per_state) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 1
-      - expr: 'sum(slurm_node_count_per_state{state=~"(down|drain|drng|fail|failg|inval|unk).*"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
+      - expr: 'sum(slurm_node_count_per_state{state=~"(down|drain|drng|fail|failg|inval|unk).*"}) or sum(slurm_node_count_per_state) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 0
-      - expr: 'sum(slurm_node_count_per_state{state!~"(alloc|mix|comp|boot|idle|plnd|down|drain|drng|fail|failg|inval|unk).*"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
+      - expr: 'sum(slurm_node_count_per_state{state!~"(alloc|mix|comp|boot|idle|plnd|down|drain|drng|fail|failg|inval|unk).*"}) or sum(slurm_node_count_per_state) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
@@ -265,27 +266,27 @@ tests:
         exp_samples:
           - labels: '{}'
             value: 5
-      - expr: 'sum(slurm_node_count_per_state{state=~"(alloc|mix|comp|boot).*"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
+      - expr: 'sum(slurm_node_count_per_state{state=~"(alloc|mix|comp|boot).*"}) or sum(slurm_node_count_per_state) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 2
-      - expr: 'sum(slurm_node_count_per_state{state=~"(idle|plnd).*",state!="idle~"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
+      - expr: 'sum(slurm_node_count_per_state{state=~"(idle|plnd).*",state!="idle~"}) or sum(slurm_node_count_per_state) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 0
-      - expr: 'sum(slurm_node_count_per_state{state="idle~"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
+      - expr: 'sum(slurm_node_count_per_state{state="idle~"}) or sum(slurm_node_count_per_state) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 1
-      - expr: 'sum(slurm_node_count_per_state{state=~"(down|drain|drng|fail|failg|inval|unk).*"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
+      - expr: 'sum(slurm_node_count_per_state{state=~"(down|drain|drng|fail|failg|inval|unk).*"}) or sum(slurm_node_count_per_state) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 2
-      - expr: 'sum(slurm_node_count_per_state{state!~"(alloc|mix|comp|boot|idle|plnd|down|drain|drng|fail|failg|inval|unk).*"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
+      - expr: 'sum(slurm_node_count_per_state{state!~"(alloc|mix|comp|boot|idle|plnd|down|drain|drng|fail|failg|inval|unk).*"}) or sum(slurm_node_count_per_state) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
@@ -406,27 +407,27 @@ tests:
         exp_samples:
           - labels: '{}'
             value: 3
-      - expr: 'sum(slurm_node_count_per_state{state=~"(alloc|mix|comp|boot).*"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
+      - expr: 'sum(slurm_node_count_per_state{state=~"(alloc|mix|comp|boot).*"}) or sum(slurm_node_count_per_state) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 0
-      - expr: 'sum(slurm_node_count_per_state{state=~"(idle|plnd).*",state!="idle~"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
+      - expr: 'sum(slurm_node_count_per_state{state=~"(idle|plnd).*",state!="idle~"}) or sum(slurm_node_count_per_state) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 1
-      - expr: 'sum(slurm_node_count_per_state{state="idle~"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
+      - expr: 'sum(slurm_node_count_per_state{state="idle~"}) or sum(slurm_node_count_per_state) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 0
-      - expr: 'sum(slurm_node_count_per_state{state=~"(down|drain|drng|fail|failg|inval|unk).*"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
+      - expr: 'sum(slurm_node_count_per_state{state=~"(down|drain|drng|fail|failg|inval|unk).*"}) or sum(slurm_node_count_per_state) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 2
-      - expr: 'sum(slurm_node_count_per_state{state!~"(alloc|mix|comp|boot|idle|plnd|down|drain|drng|fail|failg|inval|unk).*"}) or (vector(0) and on() cluster:slurm_source:up{job=""})'
+      - expr: 'sum(slurm_node_count_per_state{state!~"(alloc|mix|comp|boot|idle|plnd|down|drain|drng|fail|failg|inval|unk).*"}) or sum(slurm_node_count_per_state) * 0'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
@@ -576,6 +577,8 @@ tests:
         values: '8x4 stale'
       - series: 'slurm_cpus_idle{job="slurm_exporter",instance="localhost:9092"}'
         values: '6x4 stale'
+      - series: 'slurm_node_count_per_state{job="slurm_exporter",instance="localhost:9092",state="idle"}'
+        values: '2x4 stale'
     promql_expr_test:
       - expr: 'cluster:slurm_source:up'
         eval_time: 2m
@@ -593,13 +596,32 @@ tests:
       - expr: 'cluster:slurm_cpus:sum'
         eval_time: 2m30s
         exp_samples: []
-      # The dashboards' zero-fill: 0 while a source supplies data, and nothing after.
-      - expr: '(vector(0) and on() cluster:slurm_source:up{job=""})'
+      # The dashboards' zero-fills. The exporter serves no series for a state that no job
+      # and no node has, and none here for its backfill count. Jobs Running, Reserved/other
+      # and Backfill cycles read 0 while its last scrape held the node totals and the node
+      # counts, and have no result after.
+      - expr: 'sum(slurm_jobs_running) or sum(slurm_user_state_total{job="slurm_exporter",state="RUNNING"}) or (vector(0) and on() (up{job="slurm_openmetrics_jobs"} == 1 or slurm_cpus_total{job="slurm_exporter"}))'
         eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 0
-      - expr: '(vector(0) and on() cluster:slurm_source:up{job=""})'
+      - expr: 'sum(slurm_jobs_running) or sum(slurm_user_state_total{job="slurm_exporter",state="RUNNING"}) or (vector(0) and on() (up{job="slurm_openmetrics_jobs"} == 1 or slurm_cpus_total{job="slurm_exporter"}))'
+        eval_time: 2m30s
+        exp_samples: []
+      - expr: 'sum(slurm_node_count_per_state{state!~"(alloc|mix|comp|boot|idle|plnd|down|drain|drng|fail|failg|inval|unk).*"}) or sum(slurm_node_count_per_state) * 0'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(slurm_node_count_per_state{state!~"(alloc|mix|comp|boot|idle|plnd|down|drain|drng|fail|failg|inval|unk).*"}) or sum(slurm_node_count_per_state) * 0'
+        eval_time: 2m30s
+        exp_samples: []
+      - expr: 'sum(slurm_bf_cycle_cnt{job="slurm_openmetrics_scheduler"}) or sum(slurm_backfill_cycle_counter{job="slurm_exporter"}) or (vector(0) and on() (up{job="slurm_openmetrics_scheduler"} == 1 or slurm_cpus_total{job="slurm_exporter"}))'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(slurm_bf_cycle_cnt{job="slurm_openmetrics_scheduler"}) or sum(slurm_backfill_cycle_counter{job="slurm_exporter"}) or (vector(0) and on() (up{job="slurm_openmetrics_scheduler"} == 1 or slurm_cpus_total{job="slurm_exporter"}))'
         eval_time: 2m30s
         exp_samples: []
   # Case G, the Slurm exporter answers, and slurmctld doesn't. The exporter's
@@ -619,6 +641,14 @@ tests:
         values: '0+1x10'
     promql_expr_test:
       - expr: 'cluster:slurm_source:up'
+        eval_time: 2m
+        exp_samples: []
+      # The job and scheduler counts have no result either: the exporter's scrape holds
+      # no node totals.
+      - expr: 'sum(slurm_jobs_running) or sum(slurm_user_state_total{job="slurm_exporter",state="RUNNING"}) or (vector(0) and on() (up{job="slurm_openmetrics_jobs"} == 1 or slurm_cpus_total{job="slurm_exporter"}))'
+        eval_time: 2m
+        exp_samples: []
+      - expr: 'sum(slurm_bf_cycle_cnt{job="slurm_openmetrics_scheduler"}) or sum(slurm_backfill_cycle_counter{job="slurm_exporter"}) or (vector(0) and on() (up{job="slurm_openmetrics_scheduler"} == 1 or slurm_cpus_total{job="slurm_exporter"}))'
         eval_time: 2m
         exp_samples: []
   # Case H, Slurm's native endpoints alone, as on an AWS PCS login node whose

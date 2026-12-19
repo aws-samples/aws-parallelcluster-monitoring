@@ -67,14 +67,35 @@ NATIVE_JOB_PANELS = {
     "slurm-detail.json": ["Failed (recent)"],
 }
 # The dashboards with Slurm panels that count, and what their queries hold.
-# A missing count reads 0 only while a Slurm source supplies data
-# (cluster:slurm_source:up): without a source the panel shows "No data".
+# A missing count reads 0 only while the source of its own figure answered:
+# without it the panel shows "No data". No fill reads cluster:slurm_source:up,
+# which says that some source supplies data, and not which one.
+#   - A node bucket of Cluster Summary reads 0 while Total Nodes has a value.
+#   - A job count and a scheduler count read 0 while slurmctld's endpoint for
+#     them answered Prometheus's last scrape, or while the Slurm exporter's
+#     last scrape held the nodes' CPU totals.
 SLURM_DASHBOARDS = ("ParallelCluster.json", "slurm-detail.json")
-ZERO_FILL = '(vector(0) and on() cluster:slurm_source:up{job=""})'
-SLURM_DATA = 'cluster:slurm_source:up{job=""} or on() vector(0)'
+SOURCE_UP = "cluster:slurm_source:up"
+NODE_FILL = "sum(slurm_node_count_per_state) * 0"
+EXPORTER_TOTALS = 'slurm_cpus_total{job="slurm_exporter"}'
+JOB_FILL = '(vector(0) and on() (up{job="slurm_openmetrics_jobs"} == 1 or %s))' % EXPORTER_TOTALS
+SCHEDULER_FILL = '(vector(0) and on() (up{job="slurm_openmetrics_scheduler"} == 1 or %s))' % EXPORTER_TOTALS
+FILLS = (NODE_FILL, JOB_FILL, SCHEDULER_FILL)
+SLURM_DATA = SOURCE_UP + '{job=""} or on() vector(0)'
 JOB_QUERY_RE = re.compile(r'sum\(slurm_jobs_[a-z]+\) or sum\(slurm_user_state_total\{job="slurm_exporter",'
-                          r'state="[A-Z]+"\}\) or ' + re.escape(ZERO_FILL))
-NATIVE_JOB_QUERY_RE = re.compile(r"sum\(slurm_jobs_[a-z]+\) or " + re.escape(ZERO_FILL))
+                          r'state="[A-Z]+"\}\) or ' + re.escape(JOB_FILL))
+NATIVE_JOB_QUERY_RE = re.compile(r"sum\(slurm_jobs_[a-z]+\) or " + re.escape(JOB_FILL))
+# Slurm Detail's scheduler stats, with slurmctld's name of each count and
+# the Slurm exporter's. The stats read the scraped series, not the records
+# that pcs-compat.yml makes of the first under the name of the second: a
+# record appears up to 30 s after the scrape that brings its series back.
+SCHEDULER_STATS = {
+    "Controller Threads": ("slurm_server_thread_cnt", "slurm_daemon_thread_count"),
+    "DBD Agent Queue": ("slurm_slurmdbd_queue_size", "slurm_dbd_agent_queue_size"),
+    "Backfill cycles (since sdiag's reset)": ("slurm_bf_cycle_cnt", "slurm_backfill_cycle_counter"),
+    "Last Backfill Depth": ("slurm_bf_last_depth", "slurm_backfill_last_depth"),
+}
+SCHEDULER_QUERY = 'sum(%s{job="slurm_openmetrics_scheduler"}) or sum(%s{job="slurm_exporter"}) or ' + SCHEDULER_FILL
 # The Cluster Summary panels that keep a plain "or vector(0)": the two
 # 24-hour stats, where a step without data counts as 0 on purpose, and the
 # GPU stats, which no Slurm source feeds.
@@ -462,17 +483,42 @@ class MissingSourceTest(unittest.TestCase):
                 for phrase in ("Current:", "Missing:", "Slurm exporter", "Slurm snapshot", "native metrics"):
                     self.assertIn(phrase, first["description"])
 
-    def test_a_missing_count_reads_0_only_while_a_source_supplies_data(self):
-        filled = 0
+    def test_a_missing_count_reads_0_only_while_its_own_source_answered(self):
+        filled = dict.fromkeys(FILLS, 0)
         for name in SLURM_DASHBOARDS:
             for title, expr in queries(name):
-                if "vector(0)" not in expr or title == "Slurm data" or title in PLAIN_ZERO:
-                    continue
-                filled += 1
                 with self.subTest(dashboard=name, panel=title):
-                    self.assertTrue(expr.endswith(" or " + ZERO_FILL), expr)
-                    self.assertEqual(expr.count("vector(0)"), 1)
-        self.assertEqual(filled, 20)
+                    # Only the Slurm data stat reads the rule that says
+                    # whether some source supplies data.
+                    self.assertEqual(SOURCE_UP in expr, title == "Slurm data")
+                    if title == "Slurm data" or title in PLAIN_ZERO or title == "Partitions":
+                        continue
+                    fills = [fill for fill in FILLS if expr.endswith(" or " + fill)]
+                    if not fills:
+                        # A query without a fill holds no 0 of its own.
+                        self.assertNotIn("vector(0)", expr)
+                        self.assertNotIn("* 0", expr)
+                        continue
+                    filled[fills[0]] += 1
+                    head = expr[:-len(" or " + fills[0])]
+                    self.assertNotIn("vector(0)", head)
+                    self.assertNotIn("* 0", head)
+                    # Each kind of count has the fill of its own source.
+                    self.assertEqual(fills[0], NODE_FILL if head.startswith("sum(slurm_node_count_per_state{")
+                                     else JOB_FILL if head.startswith("sum(slurm_jobs_") else SCHEDULER_FILL)
+        self.assertEqual(filled, {NODE_FILL: 5, JOB_FILL: 11, SCHEDULER_FILL: 4})
+
+    def test_scheduler_stats_read_the_scraped_series(self):
+        detail = panels_by_title("slurm-detail.json")
+        rules = q.read(PCS_COMPAT)
+        for title, (native, exporter) in sorted(SCHEDULER_STATS.items()):
+            with self.subTest(panel=title):
+                self.assertEqual([t["expr"] for t in detail[title]["targets"]],
+                                 [SCHEDULER_QUERY % (native, exporter)])
+                # The same two names as the rule that records the first
+                # under the name of the second.
+                self.assertIn('      - record: %s\n        expr: %s{job=~"slurm_openmetrics.*"}\n'
+                              % (exporter, native), rules)
 
     def test_no_slurm_panel_shows_0_for_no_value(self):
         for name in SLURM_DASHBOARDS:
@@ -491,7 +537,7 @@ class MissingSourceTest(unittest.TestCase):
         for title, bucket in zip(buckets, NODE_BUCKETS):
             with self.subTest(panel=title):
                 self.assertEqual([t["expr"] for t in summary[title]["targets"]],
-                                 ["sum(slurm_node_count_per_state{%s}) or %s" % (bucket, ZERO_FILL)])
+                                 ["sum(slurm_node_count_per_state{%s}) or %s" % (bucket, NODE_FILL)])
         self.assertEqual([t["expr"] for t in summary["Total Nodes"]["targets"]], ["sum(slurm_node_count_per_state)"])
         for title in buckets:
             self.assertIn(title, summary["Total Nodes"]["description"])
@@ -513,13 +559,13 @@ class MissingSourceTest(unittest.TestCase):
         self.assertGreater(len(tested), 30)
         on_panels = {expr for name in SLURM_DASHBOARDS + ("compute-node-list.json",) for _, expr in queries(name)}
         for expr in sorted(tested):
-            if " == " in expr:
+            if expr.endswith(" == sum(slurm_node_count_per_state)"):
                 continue                                # the sum of the buckets against Total Nodes
             with self.subTest(expr=expr):
                 self.assertIn(expr, on_panels)
         for name in SLURM_DASHBOARDS:
             for title, expr in queries(name):
-                if expr.endswith(ZERO_FILL) or title == "Slurm data":
+                if expr.endswith(FILLS) or title == "Slurm data":
                     with self.subTest(dashboard=name, panel=title):
                         self.assertIn(expr, tested)
 

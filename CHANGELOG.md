@@ -151,15 +151,25 @@ Other compute nodes need nothing.
   then named the Slurm snapshot as the cause, whatever the source was.
   - **Affected releases.** v2.1 to v3.4.4 for Cluster Summary, v2.3 to
     v3.4.4 for Slurm Detail, on both platforms.
-  - **The fix.** A new stat at the top of both dashboards, **Slurm data**,
-    reads Current while a Slurm source supplies data, and Missing
-    otherwise. The Slurm stats fill an empty result with 0 only while a
-    source supplies data, and read "No data" otherwise. The two stats over
-    24 hours keep their value. The empty pending-reason panels read "No
-    pending jobs, or no Slurm data: see Slurm data". The source is the
-    Slurm exporter on a head node that runs it, and there a stopped
-    exporter and a stopped slurmctld both read Missing. Elsewhere it is the
-    Slurm snapshot or slurmctld's native metrics.
+  - **The fix.** A Slurm stat without a result reads "No data". It fills
+    an empty result with 0 only while the source of its own figure
+    answered: the five node figures of Cluster Summary while Total Nodes
+    has a value; the job stats while slurmctld's jobs endpoint answered
+    Prometheus's last scrape; the four scheduler stats of Slurm Detail
+    while its scheduler endpoint did; and, on a head node with the Slurm
+    exporter, the job and scheduler stats while the exporter's last scrape
+    held the nodes' CPU totals. A new stat at the top of both dashboards,
+    **Slurm data**, reads Current while a Slurm source supplies data, and
+    Missing otherwise. That source is the Slurm exporter on a head node
+    that runs it, and there a stopped exporter and a stopped slurmctld both
+    read Missing. Elsewhere it is the Slurm snapshot or slurmctld's native
+    metrics. There, after slurmctld stops, the job and scheduler stats read
+    "No data" from Prometheus's next scrape, within about a minute. The
+    node and CPU stats keep the snapshot's last figures, and Slurm data
+    reads Current, for up to about 3 minutes. Then every Slurm stat reads
+    "No data". The two stats over 24 hours keep their value. The empty
+    pending-reason panels read "No pending jobs, or no Slurm data: see
+    Slurm data".
   - **Check.** The third Verify command prints the value 1, and Slurm data
     reads Current.
 - **Compute Node List showed an almost empty row for every further job of
@@ -479,7 +489,8 @@ Other compute nodes need nothing.
     stack is monitored;
   - the seven screenshots show this release. Six of them showed v2.1.
 - `docs/slurm-metrics.md` describes the two snapshot families, the new
-  rules and their source on each path, and the five node-state figures.
+  rules and their source on each path, the five node-state figures, and
+  when a Slurm stat reads 0 and when "No data".
 - `docs/cost-estimates.md` says that the stack's own CloudWatch charges are
   not in the estimate, and names the tag that marks the head node.
 - `test-clusters/README.md` has a new section, Screenshots for the README.
@@ -538,7 +549,10 @@ Other compute nodes need nothing.
   - on a head node with the Slurm exporter, Jobs Running, Jobs Pending and
     Jobs Over Time show jobs;
   - Total GPUs and Avg GPU Util count the compute nodes' GPUs only;
-  - without a Slurm source, the Slurm stats read "No data" and not 0.
+  - without a Slurm source, the Slurm stats read "No data" and not 0. So
+    does a stat whose own source doesn't answer while another one does:
+    the job stats, for example, in the first minutes after slurmctld
+    stops.
 - **Slurm Detail:** the row License Usage with its panel is gone, and so
   are the columns CPU Limit, Mem Limit (B) and Job Limit. The table Account
   Quota Utilization is Account Usage. Nodes Busy no longer counts reserved,

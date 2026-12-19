@@ -14,7 +14,7 @@
     {
       "type": "stat",
       "title": "Slurm data",
-      "description": "Current: a Slurm source supplies data, so a count of 0 below is a real 0. Missing: none does, and the Slurm panels read \"No data\". On a ParallelCluster head node that runs the Slurm exporter, the source is the exporter: its last scrape must hold the nodes' CPU totals. Elsewhere it is the Slurm snapshot, when it is less than 150 s old and holds node data, or slurmctld's native metrics, when one of their endpoints answered the last scrape.",
+      "description": "Current: a Slurm source supplies data. Missing: none does, and the Slurm panels read \"No data\". On a ParallelCluster head node that runs the Slurm exporter, the source is the exporter: its last scrape must hold the nodes' CPU totals. Elsewhere it is the Slurm snapshot, when it is less than 150 s old and holds node data, or slurmctld's native metrics, when one of their endpoints answered the last scrape. A stat below reads 0 only while the source of its own figure answered, and \"No data\" otherwise. So after slurmctld stops, the job counts can read \"No data\" while this stat still reads Current and the node and CPU counts keep the snapshot's last values, for up to about 3 minutes.",
       "gridPos": {
         "h": 3,
         "w": 24,
@@ -127,7 +127,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_node_count_per_state{state=~\"(alloc|mix|comp|boot).*\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
+          "expr": "sum(slurm_node_count_per_state{state=~\"(alloc|mix|comp|boot).*\"}) or sum(slurm_node_count_per_state) * 0",
           "instant": true
         }
       ],
@@ -170,7 +170,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_node_count_per_state{state=~\"(idle|plnd).*\",state!=\"idle~\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
+          "expr": "sum(slurm_node_count_per_state{state=~\"(idle|plnd).*\",state!=\"idle~\"}) or sum(slurm_node_count_per_state) * 0",
           "instant": true
         }
       ],
@@ -213,7 +213,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_node_count_per_state{state=\"idle~\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
+          "expr": "sum(slurm_node_count_per_state{state=\"idle~\"}) or sum(slurm_node_count_per_state) * 0",
           "instant": true
         }
       ],
@@ -256,7 +256,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_node_count_per_state{state=~\"(down|drain|drng|fail|failg|inval|unk).*\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
+          "expr": "sum(slurm_node_count_per_state{state=~\"(down|drain|drng|fail|failg|inval|unk).*\"}) or sum(slurm_node_count_per_state) * 0",
           "instant": true
         }
       ],
@@ -303,7 +303,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_node_count_per_state{state!~\"(alloc|mix|comp|boot|idle|plnd|down|drain|drng|fail|failg|inval|unk).*\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
+          "expr": "sum(slurm_node_count_per_state{state!~\"(alloc|mix|comp|boot|idle|plnd|down|drain|drng|fail|failg|inval|unk).*\"}) or sum(slurm_node_count_per_state) * 0",
           "instant": true
         }
       ],
@@ -525,7 +525,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_jobs_running) or sum(slurm_user_state_total{job=\"slurm_exporter\",state=\"RUNNING\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
+          "expr": "sum(slurm_jobs_running) or sum(slurm_user_state_total{job=\"slurm_exporter\",state=\"RUNNING\"}) or (vector(0) and on() (up{job=\"slurm_openmetrics_jobs\"} == 1 or slurm_cpus_total{job=\"slurm_exporter\"}))",
           "instant": true
         }
       ],
@@ -569,7 +569,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_jobs_pending) or sum(slurm_user_state_total{job=\"slurm_exporter\",state=\"PENDING\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
+          "expr": "sum(slurm_jobs_pending) or sum(slurm_user_state_total{job=\"slurm_exporter\",state=\"PENDING\"}) or (vector(0) and on() (up{job=\"slurm_openmetrics_jobs\"} == 1 or slurm_cpus_total{job=\"slurm_exporter\"}))",
           "instant": true
         }
       ],
@@ -621,7 +621,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_jobs_completed) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
+          "expr": "sum(slurm_jobs_completed) or (vector(0) and on() (up{job=\"slurm_openmetrics_jobs\"} == 1 or slurm_cpus_total{job=\"slurm_exporter\"}))",
           "instant": true
         }
       ],
@@ -665,7 +665,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_jobs_failed) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
+          "expr": "sum(slurm_jobs_failed) or (vector(0) and on() (up{job=\"slurm_openmetrics_jobs\"} == 1 or slurm_cpus_total{job=\"slurm_exporter\"}))",
           "instant": true
         }
       ],
@@ -810,17 +810,17 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slurm_jobs_running) or sum(slurm_user_state_total{job=\"slurm_exporter\",state=\"RUNNING\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
+          "expr": "sum(slurm_jobs_running) or sum(slurm_user_state_total{job=\"slurm_exporter\",state=\"RUNNING\"}) or (vector(0) and on() (up{job=\"slurm_openmetrics_jobs\"} == 1 or slurm_cpus_total{job=\"slurm_exporter\"}))",
           "legendFormat": "Running"
         },
         {
           "refId": "B",
-          "expr": "sum(slurm_jobs_pending) or sum(slurm_user_state_total{job=\"slurm_exporter\",state=\"PENDING\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
+          "expr": "sum(slurm_jobs_pending) or sum(slurm_user_state_total{job=\"slurm_exporter\",state=\"PENDING\"}) or (vector(0) and on() (up{job=\"slurm_openmetrics_jobs\"} == 1 or slurm_cpus_total{job=\"slurm_exporter\"}))",
           "legendFormat": "Pending"
         },
         {
           "refId": "C",
-          "expr": "sum(slurm_jobs_completing) or sum(slurm_user_state_total{job=\"slurm_exporter\",state=\"COMPLETING\"}) or (vector(0) and on() cluster:slurm_source:up{job=\"\"})",
+          "expr": "sum(slurm_jobs_completing) or sum(slurm_user_state_total{job=\"slurm_exporter\",state=\"COMPLETING\"}) or (vector(0) and on() (up{job=\"slurm_openmetrics_jobs\"} == 1 or slurm_cpus_total{job=\"slurm_exporter\"}))",
           "legendFormat": "Completing"
         }
       ],
