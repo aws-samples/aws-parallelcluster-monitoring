@@ -1,0 +1,193 @@
+evaluation_interval: 1m
+# The queries of the Storage dashboard (grafana/dashboards/storage.json) on
+# the series that the CloudWatch exporter serves, with the labels that
+# Prometheus gives them. The exporter serves gauges: each sample is one
+# CloudWatch datapoint, a Sum or an Average over the metric's period. It
+# serves no sample for a minute without a datapoint, and Prometheus then
+# marks the series stale. cost/tests/test_dashboard_fixes.py checks that
+# each query here is a panel's query.
+tests:
+  # A steady read of 100 MiB/s from an FSx for Lustre file system, and of
+  # 20 MiB/s from an EFS file system. Every minute has the same Sum, so a
+  # rate() of these gauges would read 0.
+  - interval: 1m
+    input_series:
+      - series: 'aws_fsx_data_read_bytes_sum{exported_job="aws_fsx",file_system_id="fs-lustre1",instance="localhost:9106",job="cloudwatch_exporter"}'
+        values: '6291456000x30'
+      - series: 'aws_fsx_data_write_bytes_sum{exported_job="aws_fsx",file_system_id="fs-lustre1",instance="localhost:9106",job="cloudwatch_exporter"}'
+        values: '0x30'
+      - series: 'aws_fsx_data_read_operations_sum{exported_job="aws_fsx",file_system_id="fs-lustre1",instance="localhost:9106",job="cloudwatch_exporter"}'
+        values: '6000x30'
+      - series: 'aws_fsx_data_write_operations_sum{exported_job="aws_fsx",file_system_id="fs-lustre1",instance="localhost:9106",job="cloudwatch_exporter"}'
+        values: '0x30'
+      - series: 'aws_fsx_metadata_operations_sum{exported_job="aws_fsx",file_system_id="fs-lustre1",instance="localhost:9106",job="cloudwatch_exporter"}'
+        values: '1200x30'
+      - series: 'aws_efs_data_read_iobytes_sum{exported_job="aws_efs",file_system_id="fs-efs1",instance="localhost:9106",job="cloudwatch_exporter"}'
+        values: '1258291200x30'
+      - series: 'aws_efs_metadata_iobytes_sum{exported_job="aws_efs",file_system_id="fs-efs1",instance="localhost:9106",job="cloudwatch_exporter"}'
+        values: '245760x30'
+      - series: 'aws_efs_permitted_throughput_average{exported_job="aws_efs",file_system_id="fs-efs1",instance="localhost:9106",job="cloudwatch_exporter"}'
+        values: '104857600x30'
+    promql_expr_test:
+      # FSx Throughput, read: 6291456000 bytes in a minute are 104857600 B/s.
+      - expr: sum by (file_system_id) (aws_fsx_data_read_bytes_sum) / 60
+        eval_time: 20m
+        exp_samples:
+          - labels: '{file_system_id="fs-lustre1"}'
+            value: 104857600
+      # FSx Throughput, write: FSx publishes a zero for an idle minute.
+      - expr: sum by (file_system_id) (aws_fsx_data_write_bytes_sum) / 60
+        eval_time: 20m
+        exp_samples:
+          - labels: '{file_system_id="fs-lustre1"}'
+            value: 0
+      # FSx IOPS, read: 6000 operations in a minute are 100 per second.
+      - expr: sum by (file_system_id) (aws_fsx_data_read_operations_sum) / 60
+        eval_time: 20m
+        exp_samples:
+          - labels: '{file_system_id="fs-lustre1"}'
+            value: 100
+      - expr: sum by (file_system_id) (aws_fsx_data_write_operations_sum) / 60
+        eval_time: 20m
+        exp_samples:
+          - labels: '{file_system_id="fs-lustre1"}'
+            value: 0
+      - expr: sum by (file_system_id) (aws_fsx_metadata_operations_sum) / 60
+        eval_time: 20m
+        exp_samples:
+          - labels: '{file_system_id="fs-lustre1"}'
+            value: 20
+      # EFS Throughput, read: 1258291200 bytes in a minute are 20971520 B/s.
+      - expr: (sum by (file_system_id) (aws_efs_data_read_iobytes_sum) / 60) or (sum by (file_system_id) (aws_efs_permitted_throughput_average) * 0)
+        eval_time: 20m
+        exp_samples:
+          - labels: '{file_system_id="fs-efs1"}'
+            value: 20971520
+      - expr: (sum by (file_system_id) (aws_efs_metadata_iobytes_sum) / 60) or (sum by (file_system_id) (aws_efs_permitted_throughput_average) * 0)
+        eval_time: 20m
+        exp_samples:
+          - labels: '{file_system_id="fs-efs1"}'
+            value: 4096
+      # EFS Throughput, write: CloudWatch has no datapoint without a write,
+      # and the panel reads 0 while the file system reports its permitted
+      # throughput.
+      - expr: (sum by (file_system_id) (aws_efs_data_write_iobytes_sum) / 60) or (sum by (file_system_id) (aws_efs_permitted_throughput_average) * 0)
+        eval_time: 20m
+        exp_samples:
+          - labels: '{file_system_id="fs-efs1"}'
+            value: 0
+  # An EFS file system: a read that stops for the minutes 10 to 14, and one
+  # write of 2148335616 bytes in minute 4. A second file system had a read
+  # until minute 5 and reports no permitted throughput, as a deleted file
+  # system: it gets no zero.
+  - interval: 1m
+    input_series:
+      - series: 'aws_efs_data_read_iobytes_sum{exported_job="aws_efs",file_system_id="fs-efs1",instance="localhost:9106",job="cloudwatch_exporter"}'
+        values: '1258291200x9 stale _x4 1258291200x15'
+      - series: 'aws_efs_data_write_iobytes_sum{exported_job="aws_efs",file_system_id="fs-efs1",instance="localhost:9106",job="cloudwatch_exporter"}'
+        values: '_x4 2148335616 stale'
+      - series: 'aws_efs_permitted_throughput_average{exported_job="aws_efs",file_system_id="fs-efs1",instance="localhost:9106",job="cloudwatch_exporter"}'
+        values: '104857600x30'
+      - series: 'aws_efs_data_read_iobytes_sum{exported_job="aws_efs",file_system_id="fs-efs2",instance="localhost:9106",job="cloudwatch_exporter"}'
+        values: '4096x5 stale'
+    promql_expr_test:
+      - expr: (sum by (file_system_id) (aws_efs_data_read_iobytes_sum) / 60) or (sum by (file_system_id) (aws_efs_permitted_throughput_average) * 0)
+        eval_time: 9m
+        exp_samples:
+          - labels: '{file_system_id="fs-efs1"}'
+            value: 20971520
+      # The first minute without a read, and one in the middle of the pause.
+      - expr: (sum by (file_system_id) (aws_efs_data_read_iobytes_sum) / 60) or (sum by (file_system_id) (aws_efs_permitted_throughput_average) * 0)
+        eval_time: 10m
+        exp_samples:
+          - labels: '{file_system_id="fs-efs1"}'
+            value: 0
+      - expr: (sum by (file_system_id) (aws_efs_data_read_iobytes_sum) / 60) or (sum by (file_system_id) (aws_efs_permitted_throughput_average) * 0)
+        eval_time: 12m
+        exp_samples:
+          - labels: '{file_system_id="fs-efs1"}'
+            value: 0
+      - expr: (sum by (file_system_id) (aws_efs_data_read_iobytes_sum) / 60) or (sum by (file_system_id) (aws_efs_permitted_throughput_average) * 0)
+        eval_time: 15m
+        exp_samples:
+          - labels: '{file_system_id="fs-efs1"}'
+            value: 20971520
+      # The write shows in its minute only: 2148335616 bytes are
+      # 35805593.6 B/s for one minute.
+      - expr: (sum by (file_system_id) (aws_efs_data_write_iobytes_sum) / 60) or (sum by (file_system_id) (aws_efs_permitted_throughput_average) * 0)
+        eval_time: 3m
+        exp_samples:
+          - labels: '{file_system_id="fs-efs1"}'
+            value: 0
+      - expr: (sum by (file_system_id) (aws_efs_data_write_iobytes_sum) / 60) or (sum by (file_system_id) (aws_efs_permitted_throughput_average) * 0)
+        eval_time: 4m
+        exp_samples:
+          - labels: '{file_system_id="fs-efs1"}'
+            value: 35805593.6
+      - expr: (sum by (file_system_id) (aws_efs_data_write_iobytes_sum) / 60) or (sum by (file_system_id) (aws_efs_permitted_throughput_average) * 0)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{file_system_id="fs-efs1"}'
+            value: 0
+  # Free capacity, connections and utilization. The exporter serves the
+  # utilization metrics for each file server or storage target, and the
+  # panels show the highest value of each file system.
+  - interval: 1m
+    input_series:
+      - series: 'aws_fsx_free_data_storage_capacity_sum{exported_job="aws_fsx",file_system_id="fs-lustre1",instance="localhost:9106",job="cloudwatch_exporter"}'
+        values: '2452356071424x10'
+      - series: 'aws_fsx_free_data_storage_capacity_sum{exported_job="aws_fsx",file_system_id="fs-lustre2",instance="localhost:9106",job="cloudwatch_exporter"}'
+        values: '1196386942976x10'
+      - series: 'aws_fsx_client_connections_sum{exported_job="aws_fsx",file_system_id="fs-lustre1",instance="localhost:9106",job="cloudwatch_exporter"}'
+        values: '2x10'
+      - series: 'aws_efs_client_connections_sum{exported_job="aws_efs",file_system_id="fs-efs1",instance="localhost:9106",job="cloudwatch_exporter"}'
+        values: '2x10'
+      - series: 'aws_fsx_cpuutilization_average{exported_job="aws_fsx",file_server="MDS0000",file_system_id="fs-lustre1",instance="localhost:9106",job="cloudwatch_exporter"}'
+        values: '1.8x10'
+      - series: 'aws_fsx_cpuutilization_average{exported_job="aws_fsx",file_server="MDS0001",file_system_id="fs-lustre1",instance="localhost:9106",job="cloudwatch_exporter"}'
+        values: '4x10'
+      - series: 'aws_fsx_file_server_disk_throughput_utilization_average{exported_job="aws_fsx",file_server="OSS0000",file_system_id="fs-lustre1",instance="localhost:9106",job="cloudwatch_exporter"}'
+        values: '35.8x10'
+      - series: 'aws_fsx_file_server_disk_throughput_utilization_average{exported_job="aws_fsx",file_server="OSS0002",file_system_id="fs-lustre1",instance="localhost:9106",job="cloudwatch_exporter"}'
+        values: '12.5x10'
+      - series: 'aws_fsx_disk_iops_utilization_average{exported_job="aws_fsx",file_system_id="fs-lustre1",instance="localhost:9106",job="cloudwatch_exporter",storage_target_id="MDT0000"}'
+        values: '0.5x10'
+      - series: 'aws_fsx_disk_iops_utilization_average{exported_job="aws_fsx",file_system_id="fs-lustre1",instance="localhost:9106",job="cloudwatch_exporter",storage_target_id="OST0000"}'
+        values: '5.9x10'
+      - series: 'aws_fsx_disk_iops_utilization_average{exported_job="aws_fsx",file_system_id="fs-lustre1",instance="localhost:9106",job="cloudwatch_exporter",storage_target_id="OST0001"}'
+        values: '5.1x10'
+    promql_expr_test:
+      # Free Capacity: the Sum over the storage targets of each file system.
+      - expr: sum by (file_system_id) (aws_fsx_free_data_storage_capacity_sum)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{file_system_id="fs-lustre1"}'
+            value: 2452356071424
+          - labels: '{file_system_id="fs-lustre2"}'
+            value: 1196386942976
+      - expr: sum by (file_system_id) (aws_fsx_client_connections_sum)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{file_system_id="fs-lustre1"}'
+            value: 2
+      - expr: sum by (file_system_id) (aws_efs_client_connections_sum)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{file_system_id="fs-efs1"}'
+            value: 2
+      # In percent already: no factor of 100.
+      - expr: max by (file_system_id) (aws_fsx_cpuutilization_average)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{file_system_id="fs-lustre1"}'
+            value: 4
+      - expr: max by (file_system_id) (aws_fsx_file_server_disk_throughput_utilization_average)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{file_system_id="fs-lustre1"}'
+            value: 35.8
+      - expr: max by (file_system_id) (aws_fsx_disk_iops_utilization_average)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{file_system_id="fs-lustre1"}'
+            value: 5.9

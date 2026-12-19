@@ -175,11 +175,3 @@ schema	grafana/dashboards/res-node-details.json	panels[16]	aliasColors,bars,dash
 unit	grafana/dashboards/res-node-details.json	panels[16]	timeseries
 schema	grafana/dashboards/res-node-list.json	panels[0]	showHeader,sort
 unit	grafana/dashboards/res-node-list.json	panels[0]	Value #D
-rate	grafana/dashboards/storage.json	panels[5]	rate(aws_fsx_data_read_bytes_sum)
-rate	grafana/dashboards/storage.json	panels[5]	rate(aws_fsx_data_write_bytes_sum)
-rate	grafana/dashboards/storage.json	panels[6]	rate(aws_fsx_data_read_operations_sum)
-rate	grafana/dashboards/storage.json	panels[6]	rate(aws_fsx_data_write_operations_sum)
-rate	grafana/dashboards/storage.json	panels[6]	rate(aws_fsx_metadata_operations_sum)
-rate	grafana/dashboards/storage.json	panels[14]	rate(aws_efs_data_read_iobytes_sum)
-rate	grafana/dashboards/storage.json	panels[14]	rate(aws_efs_data_write_iobytes_sum)
-rate	grafana/dashboards/storage.json	panels[14]	rate(aws_efs_metadata_iobytes_sum)
