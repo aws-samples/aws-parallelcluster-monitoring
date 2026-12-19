@@ -40,6 +40,10 @@ With another local port for SSM port forwarding, for example 9443, use
       --user-pool-id <pool-id> \
       --domain <some-unique-prefix>
   ```
+- HTTPS access from the head or login node to that domain: Grafana
+  exchanges the code of every sign-in there. On a cluster behind a proxy,
+  the proxy must allow the domain: see
+  [Network requirements](../README.md#network-requirements).
 
 ## Setup steps
 

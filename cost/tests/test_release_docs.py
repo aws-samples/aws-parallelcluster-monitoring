@@ -83,6 +83,8 @@ SNAPSHOT_UNIT = os.path.join(q.REPO, "systemd", "slurm-snapshot.service")
 AMI_COMPONENT = os.path.join(q.REPO, "parallelcluster-setup", "build-custom-ami-component.sh")
 OS_SCRIPTS = os.path.join(q.REPO, "installer", "os")
 COMPOSE_DIR = os.path.join(q.REPO, "compose")
+COGNITO_REFRESH = os.path.join(q.REPO, "custom-metrics", "refresh-grafana-cognito.sh")
+IAM_DIR = os.path.join(q.REPO, "iam")
 EFA_SCRIPT = os.path.join(q.REPO, "custom-metrics", "efa-metrics.sh")
 EFA_TIMER = os.path.join(q.REPO, "systemd", "efa-metrics.timer")
 MANAGED_POLICY = "AmazonSSMManagedInstanceCore"
@@ -1159,6 +1161,72 @@ class ProxyDocsTest(unittest.TestCase):
         self.assertIn("A node that also has a direct route pulls directly until a pull fails: from then on its "
                       "Docker daemon pulls through the proxy", rows[0])
         self.assertNotIn("keeps pulling directly", rows[0])
+
+    def test_grafana_as_a_whole_gets_the_proxy(self):
+        # compose/head.yml gives the grafana service the saved file as an
+        # environment file. So the proxy is in the environment of the whole
+        # Grafana process: of its CloudWatch data source, of its sign-in
+        # with Cognito SSO, and of its own requests to grafana.com.
+        head = read(HEAD_YML)
+        service = head[head.index("\n  grafana:\n"):head.index("\n  prometheus-node-exporter:\n")]
+        self.assertIn("\n      - '/etc/aws-parallelcluster-monitoring/proxy.env'\n", service)
+        comment = " ".join(line.strip().lstrip("# ") for line in service.split("\n") if line.strip().startswith("#"))
+        self.assertIn("It is in the environment of the whole Grafana process, so everything that Grafana sends out "
+                      "takes it", comment)
+        rows = [line for line in section(read(README), "Clusters behind a proxy").split("\n")
+                if line.startswith("| Grafana |")]
+        self.assertEqual(len(rows), 1)
+        for words in ("For everything that it sends out", "its CloudWatch data source (Cluster Logs)",
+                      "the sign-in's requests to the user pool's domain", "`grafana.com`",
+                      "Its queries to Prometheus stay direct"):
+            with self.subTest(words=words):
+                self.assertIn(words, rows[0])
+        self.assertEqual([line for line in section(read(README), "Clusters behind a proxy").split("\n")
+                          if line.startswith("| cloudwatch-exporter") and "Grafana" in line], [])
+        # With Cognito SSO, Grafana exchanges the sign-in's code and reads
+        # the user's profile at the user pool's domain.
+        cognito = read(COGNITO_REFRESH)
+        for setting in ('"GF_AUTH_GENERIC_OAUTH_TOKEN_URL=https://${auth_host}/oauth2/token"',
+                        '"GF_AUTH_GENERIC_OAUTH_API_URL=https://${auth_host}/oauth2/userInfo"'):
+            with self.subTest(setting=setting):
+                self.assertIn(setting, cognito)
+
+    def test_the_network_requirements_name_what_grafana_asks(self):
+        text = section(read(README), "Network requirements")
+        rows = [line for line in text.split("\n") if line.startswith("| Sign-in with [Cognito SSO]")]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("`<prefix>.auth.<region>.amazoncognito.com`", rows[0])
+        self.assertIn("Head and login nodes with Cognito SSO", rows[0])
+        guide = " ".join(section(read(os.path.join(q.REPO, "cognito", "README.md")), "Prerequisites").split())
+        self.assertIn("- HTTPS access from the head or login node to that domain: Grafana exchanges the code of every "
+                      "sign-in there. On a cluster behind a proxy, the proxy must allow the domain: see "
+                      "[Network requirements](../README.md#network-requirements).", guide)
+        # Two hosts that Grafana asks and that the stack doesn't need: the
+        # sentence after the table names them, so that a host in a proxy's
+        # log is either in the table or here.
+        words = paragraph(text, "Grafana also asks two hosts")
+        self.assertIn("an allow list can leave them out", words)
+        self.assertIn("`grafana.com`", words)
+        self.assertIn("`oam.<region>.amazonaws.com`", words)
+        # The node's role, as the docs give it, has no action of that
+        # service: the data source's question gets no yes on any node.
+        policies = [name for name in sorted(os.listdir(IAM_DIR)) if name.endswith(".json")]
+        self.assertGreater(len(policies), 0)
+        for name in policies:
+            with self.subTest(policy=name):
+                self.assertNotIn('"oam:', read(os.path.join(IAM_DIR, name)))
+
+    def test_the_upgrade_note_on_a_proxy_in_the_environment_names_grafana(self):
+        lines = release_notes().split("\n")
+        start = [i for i, line in enumerate(lines)
+                 if line.startswith("- **A node whose install environment names a proxy now saves it and uses")]
+        self.assertEqual(len(start), 1)
+        end = start[0] + 1
+        while end < len(lines) and (lines[end].startswith(" ") or not lines[end]):
+            end += 1
+        note = " ".join(" ".join(lines[start[0]:end]).split())
+        self.assertIn("Grafana takes the proxy for everything that it sends out", note)
+        self.assertIn("with Cognito SSO, the user pool's domain", note)
 
 
 class CommandBlocksTest(unittest.TestCase):
