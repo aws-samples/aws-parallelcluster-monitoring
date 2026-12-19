@@ -37,6 +37,10 @@
 #   crash-loop       holds the name of a container that doesn't stay up, as
 #                    when another process holds its port: Docker starts it
 #                    again and again. See inspect and logs.
+#   prometheus-memory
+#                    holds the memory limit of the prometheus container, in
+#                    bytes, as inspect prints it: 0 for a container without
+#                    a limit, as one that an earlier release started.
 #
 # Without fake-runtime, every call exits 127 until the OS bootstrap installs
 # the real CLI (/usr/bin/docker), so install.sh runs the bootstrap. Then:
@@ -68,7 +72,10 @@
 #                               once the stand-in runs: its PID for
 #                               {{.State.Pid}}, 0 for {{.RestartCount}},
 #                               running for {{.State.Status}}, and
-#                               running/0 for both. Before that, exit 1, as
+#                               running/0 for both. For
+#                               {{.HostConfig.Memory}}, what
+#                               prometheus-memory holds, and nothing
+#                               without that switch. Before that, exit 1, as
 #                               for a container that doesn't exist.
 #   inspect -f '{{.State.Running}}' <name>
 #                               true for node-exporter under
@@ -264,6 +271,7 @@ case "${1:-}" in
                 *" {{.State.Status}}/{{.RestartCount}} "*) echo running/0 ;;
                 *" {{.State.Status}} "*) echo running ;;
                 *" {{.RestartCount}} "*) echo 0 ;;
+                *" {{.HostConfig.Memory}} "*) cat "${S}/prometheus-memory" 2>/dev/null ;;
             esac
         fi ;;
     kill)

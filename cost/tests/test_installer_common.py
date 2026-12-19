@@ -2,6 +2,7 @@
 
   pick_os_script, detect_os     which OS script installs Docker
   prometheus_retention_size     the size cap on Prometheus data
+  prometheus_memory_limit       the memory limit of the prometheus container
   detect_slurm_metrics_source   native Slurm metrics or the Slurm exporter
   compose_up_compute, installing_component
                                 the component that a kept failure names
@@ -355,6 +356,288 @@ class RetentionSizeTest(CommonCase):
         self.assertIn("[monitoring-install][ERROR] Could not save the Prometheus retention size to %s\n"
                       % self.env_file, result.stderr)
         self.assertEqual(result.stdout, "")
+
+
+# docker inspect -f '{{.HostConfig.Memory}}' prometheus prints
+# $STUB/prometheus-memory: the memory limit of the running container in
+# bytes, 0 for a container without one. Without that file it fails, as for a
+# container that doesn't exist. Any other call fails too.
+DOCKER_MEMORY = r'''#!/bin/bash
+echo "docker $*" >> "${STUB}/docker.log"
+if [[ "$*" != "inspect -f {{.HostConfig.Memory}} prometheus" || ! -e "${STUB}/prometheus-memory" ]]; then
+    echo "Error: No such object: prometheus" >&2
+    exit 1
+fi
+cat "${STUB}/prometheus-memory"
+'''
+# Prometheus's own metrics: curl prints $STUB/metrics for
+# http://127.0.0.1:9090/metrics. Without that file, exit 7: nothing listens.
+CURL_METRICS = r'''#!/bin/bash
+echo "curl $*" >> "${STUB}/curl.log"
+[[ "${*: -1}" == http://127.0.0.1:9090/metrics && -e "${STUB}/metrics" ]] || exit 7
+cat "${STUB}/metrics"
+'''
+METRICS_CALL = "curl -fsS --max-time 5 http://127.0.0.1:9090/metrics"
+MEMORY_CALL = "docker inspect -f {{.HostConfig.Memory}} prometheus"
+# /proc/meminfo. An instance with 8 GiB has 8007680 kB: half of it is
+# 3910 MiB, the whole 7820 MiB, and 80% of the half 3279945728 bytes.
+MEMINFO = ("MemTotal:        %s kB\nMemFree:          412344 kB\nMemAvailable:    6021120 kB\n"
+           "Buffers:            2088 kB\nSwapTotal:             0 kB\n")
+EIGHT_GIB_KB = 8007680
+# What Prometheus serves about itself. It prints a large number as Go does:
+# 3.5e+09.
+METRICS = ("# HELP process_open_fds Number of open file descriptors.\n# TYPE process_open_fds gauge\n"
+           "process_open_fds 57\n"
+           "# HELP process_resident_memory_bytes Resident memory size in bytes.\n"
+           "# TYPE process_resident_memory_bytes gauge\nprocess_resident_memory_bytes %s\n"
+           "# HELP process_virtual_memory_bytes Virtual memory size in bytes.\n"
+           "# TYPE process_virtual_memory_bytes gauge\nprocess_virtual_memory_bytes 9.9e+10\n")
+MEMORY_RE = "^[1-9][0-9]{0,8}(MB|GB)$"
+INVALID_LIMIT = ("[monitoring-install][ERROR] Invalid Prometheus memory limit '%s': use a whole number followed by "
+                 "MB or GB, for example 6GB\n")
+# The warning of an upgrade that finds a Prometheus without a limit that
+# uses more than 80% of the default one: resident, default and whole memory
+# in MiB, and the file.
+WITHOUT_A_LIMIT = (
+    "[monitoring-install][WARN] Prometheus has run without a memory limit and uses %d MiB, more than 80%% of the "
+    "default limit of %d MiB (half of this node's memory). So that this run doesn't put it under a limit that "
+    "stops it, its limit is this node's whole memory, %d MiB, saved in %s: for Prometheus, nothing changes. To set "
+    "another limit, run post-install.sh with --prometheus-memory-limit=SIZE or install.sh with "
+    "PROMETHEUS_MEMORY_LIMIT=SIZE: see 'Prometheus memory use' in README.md\n")
+
+
+class MemoryLimitTest(CommonCase):
+    """prometheus_memory_limit, with MONITORING_ETC_DIR and /proc/meminfo in
+    the sandbox, and stubs of docker and curl."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.relocate(["installer/common.sh"], ["/proc/meminfo"])
+        self.box.stub("docker", DOCKER_MEMORY)
+        self.box.stub("curl", CURL_METRICS)
+        self.etc = os.path.join(self.box.dir, "etc")
+        self.env_file = os.path.join(self.etc, "prometheus-memory.env")
+        self.meminfo = self.box.path("/proc/meminfo")
+        self.box.write(self.meminfo, MEMINFO % EIGHT_GIB_KB)
+
+    def limit(self, options=(), **env):
+        return self.bash('MONITORING_ETC_DIR="$2"\nprometheus_memory_limit\n', self.etc, env=env,
+                         tree=self.box.tree, options=list(options))
+
+    def assert_limit(self, result, limit):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, limit + "\n")
+
+    def running(self, memory, resident=None):
+        """The prometheus container: its memory limit in bytes, and what
+        Prometheus reports as its resident memory (None: no answer)."""
+        self.state("prometheus-memory", "%s\n" % memory)
+        self.forget("metrics", "docker.log", "curl.log")
+        if resident is not None:
+            self.state("metrics", METRICS % resident)
+
+    def test_a_given_limit_is_printed_in_mib_and_saved(self):
+        # Neither the node's memory, Docker nor Prometheus is asked.
+        os.remove(self.meminfo)
+        self.running(0, "7e+09")
+        for given, limit in (("6GB", "6144m"), ("512MB", "512m"), ("1GB", "1024m"), ("3910MB", "3910m"),
+                             ("1MB", "1m"), ("999999999GB", "1023999998976m")):
+            with self.subTest(given=given):
+                result = self.limit(PROMETHEUS_MEMORY_LIMIT=given)
+                self.assert_limit(result, limit)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(q.read(self.env_file), "PROMETHEUS_MEMORY_LIMIT=%s\n" % given)
+                self.assertEqual(stat.S_IMODE(os.stat(self.env_file).st_mode), 0o644)
+                self.assertEqual(os.listdir(self.etc), ["prometheus-memory.env"])
+        self.assertEqual(stat.S_IMODE(os.stat(self.etc).st_mode), 0o755)
+        self.assertEqual(self.box.calls("docker") + self.box.calls("curl"), [])
+
+    def test_an_invalid_limit_dies_and_keeps_the_saved_one(self):
+        self.box.write(self.env_file, "PROMETHEUS_MEMORY_LIMIT=6GB\n")
+        for given in ("6G", "0GB", "1.5GB", "6gb", "GB", "6 GB", "-1GB", "6GB ", "06GB", "6TB", "6KB", "6B", "6GiB",
+                      "6144", "6144m", "1234567890MB", "6GB;id"):
+            with self.subTest(given=given):
+                result = self.limit(PROMETHEUS_MEMORY_LIMIT=given)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, INVALID_LIMIT % given)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(q.read(self.env_file), "PROMETHEUS_MEMORY_LIMIT=6GB\n")
+
+    def test_post_install_has_the_same_pattern(self):
+        # post-install.sh checks the option before it downloads the tree.
+        self.assertIn("    local re='%s'\n" % MEMORY_RE, function_text("installer/common.sh", "prometheus_memory_limit"))
+        self.assertEqual(q.read(POST_INSTALL).count("\nmemory_re='%s'\n" % MEMORY_RE), 1)
+
+    def test_the_saved_limit_is_used(self):
+        self.box.write(self.env_file, "PROMETHEUS_MEMORY_LIMIT=6GB\n")
+        os.remove(self.meminfo)
+        self.running(0, "7e+09")
+        result = self.limit()
+        self.assert_limit(result, "6144m")
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(self.box.calls("docker") + self.box.calls("curl"), [])
+
+    def test_a_given_limit_replaces_the_saved_one(self):
+        self.box.write(self.env_file, "PROMETHEUS_MEMORY_LIMIT=6GB\n")
+        self.assert_limit(self.limit(PROMETHEUS_MEMORY_LIMIT="4096MB"), "4096m")
+        self.assertEqual(q.read(self.env_file), "PROMETHEUS_MEMORY_LIMIT=4096MB\n")
+        self.assert_limit(self.limit(), "4096m")
+
+    def test_an_invalid_saved_line_warns_and_falls_back_to_the_default(self):
+        for text in ("PROMETHEUS_MEMORY_LIMIT=6G\n", "PROMETHEUS_MEMORY_LIMIT=\n", "# no limit\n", "",
+                     "PROMETHEUS_MEMORY_LIMIT=6144m\n", "PROMETHEUS_MEMORY_LIMIT=6GB\nPROMETHEUS_MEMORY_LIMIT=oops\n"):
+            with self.subTest(saved=text):
+                self.box.write(self.env_file, text)
+                result = self.limit()
+                self.assert_limit(result, "3910m")
+                self.assertEqual(result.stderr, "[monitoring-install][WARN] Ignoring %s: no valid "
+                                                "PROMETHEUS_MEMORY_LIMIT line\n" % self.env_file)
+                self.assertEqual(q.read(self.env_file), text)
+
+    def test_the_default_is_half_of_the_nodes_memory_in_whole_mib(self):
+        # A new node has no prometheus container: Prometheus is not asked.
+        for kb, limit in ((EIGHT_GIB_KB, "3910m"), (3924480, "1916m"), (16000000, "7812m"), (129108548, "63041m"),
+                          (4096, "2m"), (2047999, "999m")):
+            with self.subTest(kb=kb):
+                self.forget("docker.log")
+                self.box.write(self.meminfo, MEMINFO % kb)
+                result = self.limit()
+                self.assert_limit(result, limit)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(self.box.calls("docker"), [MEMORY_CALL])
+                self.assertEqual(self.box.calls("curl"), [])
+                # The default is computed at every run, and not saved.
+                self.assertFalse(os.path.exists(self.etc))
+
+    def test_memory_that_cannot_be_read_dies(self):
+        for label, text in (("no file", None), ("no MemTotal line", "MemFree:  412344 kB\n"),
+                            ("not a number", "MemTotal:  unknown kB\n"), ("zero", "MemTotal:  0 kB\n")):
+            with self.subTest(meminfo=label):
+                if text is None:
+                    os.remove(self.meminfo)
+                else:
+                    self.box.write(self.meminfo, text)
+                result = self.limit()
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "[monitoring-install][ERROR] Could not read this node's memory "
+                                                "(MemTotal) from %s\n" % self.meminfo)
+                self.assertEqual(result.stdout, "")
+
+    def test_a_prometheus_without_a_limit_that_uses_most_of_the_default_gets_the_whole_memory(self):
+        # An upgrade from a release that set no limit: half of the memory
+        # would stop a Prometheus that already uses that much.
+        self.running(0, "3.5e+09")
+        result = self.limit()
+        self.assert_limit(result, "7820m")
+        self.assertEqual(result.stderr, WITHOUT_A_LIMIT % (3337, 3910, 7820, self.env_file))
+        self.assertEqual(q.read(self.env_file), "PROMETHEUS_MEMORY_LIMIT=7820MB\n")
+        self.assertEqual(stat.S_IMODE(os.stat(self.env_file).st_mode), 0o644)
+        self.assertEqual(os.listdir(self.etc), ["prometheus-memory.env"])
+        self.assertEqual(self.box.calls("docker"), [MEMORY_CALL])
+        self.assertEqual(self.box.calls("curl"), [METRICS_CALL])
+
+    def test_later_runs_keep_that_limit(self):
+        self.running(0, "3.5e+09")
+        self.assert_limit(self.limit(), "7820m")
+        # The container that this run made has the limit, and Prometheus
+        # still uses as much.
+        self.running(7820 * 1048576, "3.5e+09")
+        result = self.limit()
+        self.assert_limit(result, "7820m")
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(self.box.calls("docker") + self.box.calls("curl"), [])
+
+    def test_above_80_percent_of_the_default_and_not_at_it(self):
+        # 80% of 3910 MiB is 3279945728 bytes.
+        for resident, limit in (("3279945729", "7820m"), ("3.279945729e+09", "7820m"), ("3279945728", "3910m"),
+                                ("3.279945728e+09", "3910m"), ("4.2e+09", "7820m"), ("9e+10", "7820m"),
+                                ("1.31072e+08", "3910m"), ("0", "3910m")):
+            with self.subTest(resident=resident):
+                if os.path.exists(self.env_file):
+                    os.remove(self.env_file)
+                self.running(0, resident)
+                result = self.limit()
+                self.assert_limit(result, limit)
+                self.assertEqual(os.path.exists(self.env_file), limit == "7820m")
+                self.assertEqual(result.stderr == "", limit == "3910m")
+                self.assertEqual(self.box.calls("curl"), [METRICS_CALL])
+
+    def test_a_container_with_a_limit_is_not_asked_for_its_memory(self):
+        # This release made it: the default applies, whatever it uses.
+        for memory in (3910 * 1048576, 7820 * 1048576, 1):
+            with self.subTest(memory=memory):
+                self.running(memory, "7e+09")
+                result = self.limit()
+                self.assert_limit(result, "3910m")
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(self.box.calls("curl"), [])
+                self.assertFalse(os.path.exists(self.etc))
+
+    def test_a_prometheus_that_does_not_say_what_it_uses_gets_the_default(self):
+        cases = (("no answer", None), ("no such series", METRICS.replace("process_resident_memory_bytes", "other")),
+                 ("not a number", METRICS % "NaN"), ("a negative number", METRICS % "-3.5e+09"),
+                 ("no value", METRICS % ""), ("an empty answer", ""))
+        for label, metrics in cases:
+            with self.subTest(prometheus=label):
+                self.running(0)
+                if metrics is not None:
+                    self.state("metrics", metrics)
+                result = self.limit()
+                self.assert_limit(result, "3910m")
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(self.box.calls("curl"), [METRICS_CALL])
+                self.assertFalse(os.path.exists(self.etc))
+
+    def test_only_the_answer_0_is_a_container_without_a_limit(self):
+        for answer in ("", "<no value>", "00", "0 0", "unlimited"):
+            with self.subTest(answer=answer):
+                self.running(answer, "7e+09")
+                result = self.limit()
+                self.assert_limit(result, "3910m")
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(self.box.calls("curl"), [])
+                self.assertFalse(os.path.exists(self.etc))
+
+    def test_a_given_and_a_saved_limit_win_over_the_running_prometheus(self):
+        self.running(0, "7e+09")
+        self.assert_limit(self.limit(PROMETHEUS_MEMORY_LIMIT="2GB"), "2048m")
+        self.assert_limit(self.limit(), "2048m")
+        self.assertEqual(self.box.calls("docker") + self.box.calls("curl"), [])
+
+    def test_a_limit_that_cannot_be_saved_dies(self):
+        # A file where the directory would be.
+        self.box.write(self.etc, "")
+        self.running(0, "3.5e+09")
+        for label, env in (("given", {"PROMETHEUS_MEMORY_LIMIT": "6GB"}), ("the whole memory", {})):
+            with self.subTest(limit=label):
+                result = self.limit(**env)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("[monitoring-install][ERROR] Could not save the Prometheus memory limit to %s\n"
+                              % self.env_file, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertNotIn("[WARN]", result.stderr)
+
+    def test_under_bash_x_the_metrics_are_not_in_the_trace(self):
+        # post-install.sh runs the installer under bash -x, and Prometheus
+        # serves thousands of lines about itself.
+        self.running(0, "3.5e+09")
+        result = self.limit(options=["-x"])
+        self.assert_limit(result, "7820m")
+        self.assertIn("[monitoring-install][WARN] Prometheus has run without a memory limit", result.stderr)
+        self.assertNotIn("process_open_fds", result.stderr)
+        self.assertNotIn("process_virtual_memory_bytes", result.stderr)
+
+    def test_compose_has_one_memory_limit_which_the_installer_sets(self):
+        # installer/install.sh finds the line by its key, so that a re-run
+        # in place sets the limit again: no other service may have one.
+        text = q.read(HEAD_YML)
+        self.assertEqual(re.findall(r"^ *mem_limit:.*$", text, re.M), ["    mem_limit: __PROMETHEUS_MEMORY_LIMIT__"])
+        service = re.search(r"^  prometheus:\n(?:    .*\n|\n)+", text, re.M).group(0)
+        self.assertIn("    mem_limit: __PROMETHEUS_MEMORY_LIMIT__\n", service)
+        self.assertNotIn("memswap_limit", text)
+        install = q.read(INSTALL_SH)
+        self.assertEqual(install.count('prometheus_memory="$(prometheus_memory_limit)"\n'), 1)
+        self.assertEqual(install.count("sed -i -E \"s|^( *mem_limit: ).*$|\\1${prometheus_memory}|\" "), 1)
 
 
 # slurmctld's metrics endpoint. Records the URL in $STUB/curl.log. The first

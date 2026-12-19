@@ -73,6 +73,16 @@
 #              direct. A proxy that needs a user name or a password is not
 #              supported: such an address, or any other value, exits 2
 #              before anything is downloaded.
+#   --prometheus-memory-limit=SIZE
+#              Head and login nodes: the most memory that Prometheus may
+#              use, for example 6GB (units MB and GB, read as powers of
+#              1024). It is saved in
+#              /etc/aws-parallelcluster-monitoring/prometheus-memory.env and
+#              kept by later runs. Default: half of the node's memory. At
+#              the limit Prometheus is stopped and started again, and the
+#              rest of the node keeps its memory. Any other value, here or
+#              in PROMETHEUS_MEMORY_LIMIT, exits 2 before anything is
+#              downloaded, on every node.
 #
 set -euo pipefail
 
@@ -120,8 +130,12 @@ while [[ $# -gt 0 ]]; do
         --proxy=?*)
             # Checked below. installer/install.sh saves it.
             proxy_arg="${arg#*=}" ;;
+        --prometheus-memory-limit=?*)
+            # Checked below, as the environment variable is;
+            # installer/install.sh saves it.
+            export PROMETHEUS_MEMORY_LIMIT="${arg#*=}" ;;
         -*)
-            echo "ERROR: unknown option '${arg}'. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only, --proxy=URL" >&2
+            echo "ERROR: unknown option '${arg}'. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE" >&2
             exit 2 ;;
         *)
             npos=$((npos + 1))
@@ -139,7 +153,7 @@ if [[ "${role_given}" == 1 ]]; then
         login|compute) export MONITORING_ROLE="${role}" ;;
         *)
             echo "ERROR: --role must be login or compute, not '${role}'" >&2
-            echo "Usage: post-install.sh [ref] [repo_slug] [options]. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only, --proxy=URL" >&2
+            echo "Usage: post-install.sh [ref] [repo_slug] [options]. Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, --offline, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE" >&2
             exit 2
             ;;
     esac
@@ -152,6 +166,14 @@ fi
 retention_re='^[1-9][0-9]*(B|KB|MB|GB|TB|PB|EB)$'
 if [[ -n "${PROMETHEUS_RETENTION_SIZE:-}" && ! "${PROMETHEUS_RETENTION_SIZE}" =~ ${retention_re} ]]; then
     echo "ERROR: Invalid Prometheus retention size '${PROMETHEUS_RETENTION_SIZE}': use a whole number followed by B, KB, MB, GB, TB, PB or EB, for example 20GB" >&2
+    exit 2
+fi
+# The memory limit of the prometheus container, from the option or the
+# environment, checked here for the same reason. Same pattern and message
+# as prometheus_memory_limit in installer/common.sh.
+memory_re='^[1-9][0-9]{0,8}(MB|GB)$'
+if [[ -n "${PROMETHEUS_MEMORY_LIMIT:-}" && ! "${PROMETHEUS_MEMORY_LIMIT}" =~ ${memory_re} ]]; then
+    echo "ERROR: Invalid Prometheus memory limit '${PROMETHEUS_MEMORY_LIMIT}': use a whole number followed by MB or GB, for example 6GB" >&2
     exit 2
 fi
 # --proxy=URL: the proxy of this run's downloads and of the installer, in

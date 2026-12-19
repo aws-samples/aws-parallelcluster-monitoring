@@ -14,9 +14,9 @@
 #                test file; promtool check rules on the dashboards' queries
 #   compose      docker compose config on the rendered compose files, and
 #                the head node's listen addresses, Grafana's Unix socket,
-#                Prometheus's configuration mount, credential-group grants,
-#                how the containers that call AWS get credentials, and the
-#                image pins
+#                Prometheus's configuration mount and memory limit,
+#                credential-group grants, how the containers that call AWS
+#                get credentials, and the image pins
 #   nginx        nginx -T on nginx/conf.d, and check-nginx-proxy.py on its
 #                output: every proxy_pass target is the listen address or
 #                the Unix socket of a service in the rendered compose/head.yml
@@ -43,6 +43,9 @@ CREDS_GID=990
 # The size cap on Prometheus data, as install.sh computes it for a 50 GiB
 # disk (a quarter, in MiB).
 PROMETHEUS_RETENTION_SIZE=12800MB
+# The memory limit of the prometheus container, as install.sh computes it
+# for a node with 8 GiB (half of its MemTotal, in MiB).
+PROMETHEUS_MEMORY_LIMIT=3910m
 # install.sh finds the size line by this anchor comment, which stays in the
 # rendered prometheus.yml so that the next run can set the cap again.
 RETENTION_LINE_RE='^( *size: )[^ ]+( +# __PROMETHEUS_RETENTION_SIZE__)$'
@@ -163,6 +166,7 @@ render_compose() {
     local -a compose
     read -r -a compose <<<"${COMPOSE:-docker compose}"
     sed -e "s|__MONITORING_HOME__|${MONITORING_HOME}|g" -e "s|__CREDS_GID__|${CREDS_GID}|g" \
+        -e "s|__PROMETHEUS_MEMORY_LIMIT__|${PROMETHEUS_MEMORY_LIMIT}|g" \
         "compose/$1.yml" > "${TMP}/$1.yml"
     no_placeholders "${TMP}/$1.yml"
     echo "== docker compose config: compose/$1.yml"
@@ -209,6 +213,13 @@ check_compose() {
     expect head "prometheus reads the install tree's prometheus directory, read-only" \
         '[.services.prometheus.volumes[] | select(.target | startswith("/etc/prometheus")) | {source, target, read_only}]
          == [{"source":"/opt/aws-parallelcluster-monitoring/prometheus","target":"/etc/prometheus","read_only":true}]'
+    # Without a limit Prometheus can take all of the node's memory, and the
+    # kernel then chooses what to stop. Compose gives the limit in bytes.
+    # install.sh sets it on the one mem_limit line of the file, so no other
+    # service has one.
+    expect head "the prometheus service, and only it, has a memory limit: ${PROMETHEUS_MEMORY_LIMIT%m} MiB" \
+        "[.services | to_entries[] | select(.value.mem_limit != null) | {(.key): .value.mem_limit}]
+         == [{\"prometheus\": \"$((${PROMETHEUS_MEMORY_LIMIT%m} * 1048576))\"}]"
     expect head "cloudwatch-exporter is published on 127.0.0.1:9106 only, off the host network" \
         '(.services["cloudwatch-exporter"].ports | map({host_ip, target, published})) == [{"host_ip":"127.0.0.1","target":9106,"published":"9106"}] and .services["cloudwatch-exporter"].network_mode == null'
     expect head "only cloudwatch-exporter, grafana and prometheus get the credentials group" \

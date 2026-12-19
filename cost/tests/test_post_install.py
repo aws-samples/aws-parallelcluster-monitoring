@@ -30,7 +30,7 @@ SLUG = "aws-samples/aws-parallelcluster-monitoring"
 ROOTS = ("/etc/parallelcluster", "/etc/aws-parallelcluster-monitoring", "/var/log", "/var/lib/prometheus", "/opt",
          "/home/ubuntu")
 OPTIONS = ("Options: --role login|compute, --compute-failure=continue, --prometheus-retention-size=SIZE, "
-           "--offline, --imds-root-only, --proxy=URL")
+           "--offline, --imds-root-only, --proxy=URL, --prometheus-memory-limit=SIZE")
 USAGE = "Usage: post-install.sh [ref] [repo_slug] [options]. " + OPTIONS
 RULE = "============================================================="
 LOGGER = "logger -t aws-parallelcluster-monitoring -p user.warning -- "
@@ -120,6 +120,7 @@ INSTALLER = r'''#!/bin/bash
 offline="${MONITORING_OFFLINE:-0}" role="${MONITORING_ROLE:-}" size="${PROMETHEUS_RETENTION_SIZE:-}"
 echo "stand-in installer: offline=${offline} role=${role} size=${size}"
 echo "imds-root-only: ${MONITORING_IMDS_ROOT_ONLY:-not set}"
+echo "memory: ${PROMETHEUS_MEMORY_LIMIT:-not set}"
 echo "proxy: HTTPS_PROXY=${HTTPS_PROXY-} https_proxy=${https_proxy-} HTTP_PROXY=${HTTP_PROXY-} http_proxy=${http_proxy-}"
 echo "no proxy: NO_PROXY=${NO_PROXY-} no_proxy=${no_proxy-} source=${MONITORING_PROXY_SOURCE-}"
 echo "other: EXTRA=${EXTRA-} INJECTED=${INJECTED-}"
@@ -351,7 +352,8 @@ class ArgumentsTest(PostInstallCase):
 
     def test_unknown_options_are_refused(self):
         for option in ("--bogus", "--compute-failure=maybe", "--compute-failure", "--prometheus-retention-size=",
-                       "--prometheus-retention-size", "--offline=yes", "-x"):
+                       "--prometheus-retention-size", "--offline=yes", "-x", "--prometheus-memory-limit=",
+                       "--prometheus-memory-limit", "--prometheus-memory=6GB"):
             for args in ((option, "localtest"), ("localtest", option)):
                 with self.subTest(args=args):
                     self.assert_refused(self.run_script(*args),
@@ -381,6 +383,41 @@ class ArgumentsTest(PostInstallCase):
 
     def test_an_empty_size_in_the_environment_is_no_size(self):
         self.assert_installed(self.run_script("localtest", PROMETHEUS_RETENTION_SIZE=""))
+
+    def test_a_valid_memory_limit_reaches_the_installer(self):
+        # installer/install.sh saves it, on head and login nodes.
+        for limit in ("6GB", "512MB", "1GB", "999999999MB"):
+            for label, result in (("option", self.run_script("localtest", "--prometheus-memory-limit=" + limit)),
+                                  ("environment", self.run_script("localtest", PROMETHEUS_MEMORY_LIMIT=limit))):
+                with self.subTest(limit=limit, given=label):
+                    self.assert_installed(result)
+                    self.assertIn("memory: %s\n" % limit, result.stdout)
+                    self.assertEqual(result.stderr, "")
+
+    def test_no_memory_limit_by_default(self):
+        result = self.run_script("localtest")
+        self.assert_installed(result)
+        self.assertIn("memory: not set\n", result.stdout)
+
+    def test_the_memory_option_wins_over_the_environment(self):
+        result = self.run_script("--prometheus-memory-limit=4GB", "localtest", PROMETHEUS_MEMORY_LIMIT="6GB")
+        self.assert_installed(result)
+        self.assertIn("memory: 4GB\n", result.stdout)
+
+    def test_an_invalid_memory_limit_is_refused_before_any_download(self):
+        for limit in ("6G", "0GB", "1.5GB", "6gb", "GB", "6 GB", "-1GB", "06GB", "6TB", "6KB", "6144m", "6144",
+                      "1234567890MB", "6GB;id"):
+            message = ("ERROR: Invalid Prometheus memory limit '%s': use a whole number followed by MB or GB, for "
+                       "example 6GB\n" % limit)
+            with self.subTest(option=limit):
+                self.assert_refused(self.run_script("localtest", "--prometheus-memory-limit=" + limit), message)
+            with self.subTest(environment=limit):
+                self.assert_refused(self.run_script("localtest", PROMETHEUS_MEMORY_LIMIT=limit), message)
+
+    def test_an_empty_memory_limit_in_the_environment_is_no_limit(self):
+        result = self.run_script("localtest", PROMETHEUS_MEMORY_LIMIT="")
+        self.assert_installed(result)
+        self.assertIn("memory: not set\n", result.stdout)
 
 
 class ResolveLatestTest(PostInstallCase):

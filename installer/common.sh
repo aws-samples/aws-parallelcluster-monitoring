@@ -951,6 +951,92 @@ prometheus_retention_size() {
 }
 
 # ---------------------------------------------------------------------------
+# Print the memory limit of the prometheus container (mem_limit in
+# compose/head.yml), as Compose takes it: <n>m, a number of MiB. Earlier
+# releases didn't bound Prometheus's memory: on a cluster with more series
+# than the node's memory holds, it took all of it, and the kernel then chose
+# what to stop, slurmctld and the users' sessions included. With a limit,
+# Prometheus sets its own Go memory limit to 90% of it and first collects
+# garbage harder. At the limit the kernel stops Prometheus inside its
+# container, Docker starts it again, and the rest of the node keeps its
+# memory. The first source that gives a value wins:
+#   1. PROMETHEUS_MEMORY_LIMIT (post-install.sh --prometheus-memory-limit):
+#      a whole number of MB or GB, read as powers of 1024, as the size cap
+#      is. It is validated and saved to
+#      ${MONITORING_ETC_DIR}/prometheus-memory.env, so later re-runs and
+#      upgrades keep it.
+#   2. The value an earlier run saved there.
+#   3. The default: half of the node's memory (MemTotal of /proc/meminfo),
+#      in whole MiB. The other half stays for the OS, slurmctld or the
+#      login users, Grafana and cloudwatch-exporter.
+# An upgrade never puts a running Prometheus under a limit that it already
+# exceeds. When the default applies, the prometheus container runs without
+# a limit (Docker's inspect gives 0, as for one that an earlier release
+# started) and Prometheus reports more resident memory than 80% of the
+# default, the limit is the node's whole memory. For Prometheus that
+# changes nothing. The value is saved, so that later runs keep it, and a
+# warning gives both numbers and the option. A container that has a limit,
+# and a Prometheus that doesn't answer, get the default.
+# Delete the file and re-run install.sh to go back to the default. Only the
+# limit goes to stdout: installer/install.sh takes it from there.
+# ---------------------------------------------------------------------------
+prometheus_memory_limit() {
+    # At most 9 digits: the number of GB is multiplied by 1024.
+    local re='^[1-9][0-9]{0,8}(MB|GB)$'
+    local env_file="${MONITORING_ETC_DIR}/prometheus-memory.env" given="" saved="" kb="" half whole current rss
+    if [[ -n "${PROMETHEUS_MEMORY_LIMIT:-}" ]]; then
+        [[ "${PROMETHEUS_MEMORY_LIMIT}" =~ ${re} ]] \
+            || die "Invalid Prometheus memory limit '${PROMETHEUS_MEMORY_LIMIT}': use a whole number followed by MB or GB, for example 6GB"
+        given="${PROMETHEUS_MEMORY_LIMIT}"
+        save_prometheus_memory_limit "${env_file}" "${given}"
+    elif [[ -r "${env_file}" ]]; then
+        saved="$(sed -n 's/^PROMETHEUS_MEMORY_LIMIT=//p' "${env_file}" | tail -n 1)" || saved=""
+        if [[ "${saved}" =~ ${re} ]]; then
+            given="${saved}"
+        else
+            warn "Ignoring ${env_file}: no valid PROMETHEUS_MEMORY_LIMIT line"
+        fi
+    fi
+    if [[ -n "${given}" ]]; then
+        case "${given}" in
+            *GB) echo "$((${given%GB} * 1024))m" ;;
+            *)   echo "${given%MB}m" ;;
+        esac
+        return 0
+    fi
+    kb="$(awk '$1 == "MemTotal:" { print $2; exit }' /proc/meminfo 2>/dev/null)" || kb=""
+    [[ "${kb}" =~ ^[1-9][0-9]*$ ]] || die "Could not read this node's memory (MemTotal) from /proc/meminfo"
+    half=$((kb / 2 / 1024)) whole=$((kb / 1024))
+    current="$(docker inspect -f '{{.HostConfig.Memory}}' prometheus 2>/dev/null)" || current=""
+    if [[ "${current}" == 0 ]]; then
+        # Prometheus's own metrics. It prints a large number as 3.5e+09.
+        # The answer goes straight into a here-string: a variable would
+        # copy its thousands of lines into the install trace.
+        rss="$(awk '$1 == "process_resident_memory_bytes" { printf "%.0f\n", $2; exit }' \
+            <<<"$(curl -fsS --max-time 5 http://127.0.0.1:9090/metrics 2>/dev/null)")" || rss=""
+        if [[ "${rss}" =~ ^[0-9]{1,15}$ ]] && (( rss * 10 > half * 1048576 * 8 )); then
+            save_prometheus_memory_limit "${env_file}" "${whole}MB"
+            warn "Prometheus has run without a memory limit and uses $((rss / 1048576)) MiB, more than 80% of the default limit of ${half} MiB (half of this node's memory). So that this run doesn't put it under a limit that stops it, its limit is this node's whole memory, ${whole} MiB, saved in ${env_file}: for Prometheus, nothing changes. To set another limit, run post-install.sh with --prometheus-memory-limit=SIZE or install.sh with PROMETHEUS_MEMORY_LIMIT=SIZE: see 'Prometheus memory use' in README.md"
+            echo "${whole}m"
+            return 0
+        fi
+    fi
+    echo "${half}m"
+}
+
+# save_prometheus_memory_limit <file> <limit>: keep a limit for later runs,
+# as PROMETHEUS_MEMORY_LIMIT=<limit>, through a temporary file. Dies when
+# the file can't be written.
+save_prometheus_memory_limit() {
+    if ! { install -d -m 0755 "${1%/*}" \
+            && printf 'PROMETHEUS_MEMORY_LIMIT=%s\n' "$2" > "$1.new" \
+            && chmod 0644 "$1.new" \
+            && mv -f "$1.new" "$1"; }; then
+        die "Could not save the Prometheus memory limit to $1"
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # The proxy of a cluster whose only way out is one:
 #   monitoring_proxy
 # installer/install.sh calls it first, before its first request. The proxy
