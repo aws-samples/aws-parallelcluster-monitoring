@@ -13,7 +13,22 @@
 #                                       (/w/state/canary)
 #   ssm put-parameter */admin-password  stores --value in
 #                                       /w/state/admin-password
-#   pcs get-cluster                     the slurmctld address 10.0.0.10
+#   pcs get-cluster                     the field of the SLURMCTLD endpoint that
+#                                       --query names, as a cluster with IPv4
+#                                       networking answers: 10.0.0.10 for
+#                                       privateIpAddress, None for
+#                                       ipv6Address. With the switch
+#                                       /w/state/slurmctld-address, which
+#                                       holds one word:
+#                                         ipv6   a cluster with IPv6
+#                                                networking: an empty
+#                                                privateIpAddress, and the
+#                                                ipv6Address 2001:db8::10
+#                                         empty  both fields are empty
+#                                         none   both are None, the AWS CLI's
+#                                                text for a field that isn't
+#                                                there, as before the cluster
+#                                                has its endpoints
 #   sts get-caller-identity             account 123456789012 and the role
 #                                       localtest, in the partition named in
 #                                       /w/state/partition (default: aws).
@@ -80,9 +95,22 @@ case "${svc} ${op}" in
         echo '{"Version": 1, "Tier": "Standard"}'
         ;;
     "pcs get-cluster")
-        # installer/platform/pcs.sh asks for the SLURMCTLD endpoint's private
-        # address.
-        echo "10.0.0.10"
+        # installer/platform/pcs.sh asks for the SLURMCTLD endpoint's
+        # privateIpAddress and, when that is no address, for its ipv6Address.
+        address="$(cat "${state}/slurmctld-address" 2>/dev/null)" || address=""
+        if [[ "${query}" == *.ipv6Address* ]]; then
+            case "${address}" in
+                ipv6)  echo "2001:db8::10" ;;
+                empty) echo "" ;;
+                *)     echo "None" ;;
+            esac
+        else
+            case "${address}" in
+                ipv6|empty) echo "" ;;
+                none)       echo "None" ;;
+                *)          echo "10.0.0.10" ;;
+            esac
+        fi
         ;;
     "sts get-caller-identity")
         if [[ -f "${state}/sts-down" ]]; then

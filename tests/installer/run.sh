@@ -24,8 +24,8 @@
 #   scenario  default | prebaked | res-twice | latest-redirect |
 #             latest-unresolvable | fail-late | fail-early | fail-dcgm |
 #             opts | retention | logs | credentials | slurm-metrics |
-#             download-retry | pull-retry | apt-lock | bake |
-#             offline-boot | baked-default | offline-no-marker |
+#             download-retry | pull-retry | apt-lock | pcs-address |
+#             bake | offline-boot | baked-default | offline-no-marker |
 #             offline-latest | offline-mismatch | offline-head |
 #             offline-runtime-down | offline-gpu-no-toolkit |
 #             offline-continue
