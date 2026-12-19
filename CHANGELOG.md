@@ -90,6 +90,7 @@ action.
   architectures, and whether a newer version is out.
 - **The docs' content:** external links, and the commands and version
   numbers that the docs give, apart from the Prometheus reload command.
+
 ## v3.4.4 — 2026-12-18
 
 Security fixes, and two bug fixes. Prometheus no longer keeps series under
