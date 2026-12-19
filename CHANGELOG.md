@@ -244,8 +244,10 @@ nothing.
     seen.
   - **GPU nodes must run this release.** A GPU compute node serves the new
     series after its next installer run: at the Upgrade above, or when the
-    node is replaced. Until then GPU Health reads 0 XID errors for that
-    node, whatever happened there.
+    node is replaced. Until then the node reports no XID errors, whatever
+    happened there. So the stat reads 0 only when every GPU of the fleet
+    serves the new series. While one doesn't, and no other GPU has an
+    error, it reads "Not all GPUs report" in place of 0.
   - **Check.** The command for GPU compute nodes under Verify.
 - **With Amazon RES discovery on, the GPUs of RES desktops counted as the
   cluster's.** Cluster Summary's Total GPUs and Avg GPU Util, GPU Node
@@ -253,10 +255,12 @@ nothing.
   series of every scraped node.
   - **Affected releases.** v2.10 to v3.4.4, on clusters with RES discovery
     on and desktops with GPUs.
-  - **The fix.** Cluster Summary's two figures, GPU Node List and GPU Node
-    Details show the GPUs of the cluster's compute nodes. GPU Health has a
-    selector, **Fleet**: Compute by default, and RES for the desktops. RES
-    Node List shows the desktops' GPUs, as before.
+  - **The fix.** Cluster Summary's two figures and GPU Node List show the
+    GPUs of the cluster's compute nodes. GPU Health and GPU Node Details
+    have a selector, **Fleet**: Compute by default, and RES for the
+    desktops. RES Node List shows the desktops' average GPU utilization, as
+    before, and a click on that figure offers the desktop's page on GPU
+    Node Details.
   - **Check.** Total GPUs equals the number of GPUs of the cluster's
     running GPU compute nodes.
 - **GPU Node Details opened on a terminated instance after a node was
@@ -342,7 +346,8 @@ nothing.
     the power of all GPUs together, the hottest GPU, and the average
     clocks, encoder and decoder utilization. The old stats had one value
     for each GPU, without a name. The row Each GPU has every GPU's values.
-    Its node selector lists the cluster's compute nodes only.
+    A new selector, **Fleet**, names whose nodes its node selector lists:
+    the cluster's compute nodes by default, or the RES desktops.
 - **Powered-down nodes are no longer idle nodes.** Dynamic nodes that
   Slurm has powered down (`idle~`) have no instance. Cluster Summary shows
   them in a new stat, **Powered down**, and in a series of their own in
@@ -366,7 +371,8 @@ nothing.
   were throttled, from 0 to 100 %, where they showed microseconds per
   second without a unit. Their titles end in "(share of time)". The error
   rates have a unit, and every panel has a description. The XID stat reads
-  "No GPUs" when the fleet has no GPU.
+  "No GPUs" when the fleet has no GPU, and "Not all GPUs report" in place of
+  0 while a GPU of the fleet serves no XID count.
 - **Cluster Logs opens on the last hour and doesn't refresh on its own.**
   It opened on the last 12 hours and refreshed every 30 seconds. Each logs
   panel in view runs one CloudWatch Logs Insights query per load, which
@@ -389,7 +395,9 @@ nothing.
   monitoring stack", and its description says that Prometheus scrapes no
   other login node. The dashboard keeps its name and its address.
 - **RES Node List and Login Node List** hide the columns without a heading,
-  as Compute Node List does.
+  as Compute Node List does. On RES Node List, a click on a desktop's GPU %
+  also offers **View GPU node details**, which opens the desktop on GPU
+  Node Details with Fleet set to RES.
 - **`slurm_cpus_per_state`**, with the states `idle`, `alloc` and `idle~`,
   counts each node once on AWS PCS and on ParallelCluster with native
   metrics, while the Slurm snapshot is available.
@@ -463,11 +471,15 @@ nothing.
   head node or the AWS PCS login node. Compute nodes without a GPU need
   nothing.
 - **GPU compute nodes count XID errors only once they run this release.**
-  Until then GPU Health reads 0 XID errors for them. Run the upgrade on
-  each static GPU node, or replace the node. A node that starts later
+  Until then they report no XID errors, and "GPUs with XID error (last 1h)"
+  on GPU Health reads "Not all GPUs report" where it would read 0. Replace
+  each static GPU node, or run the upgrade on it. A node that starts later
   installs the release that the cluster's configuration names: `latest`
   brings this one, and a pinned cluster needs its pin moved. A node that
-  boots offline from a custom AMI runs the release of its AMI.
+  boots offline from a custom AMI runs the release of its AMI. The same
+  holds for Amazon RES desktops with GPUs, which are the GPUs of the fleet
+  RES: a new desktop installs the release that its launch script names, and
+  a running desktop needs that script's command run again.
 - **Clusters pinned to an older tag** keep the issues above: earlier tags
   are not changed. Move the pin to vNEXT, in the Script URL and in Args (on
   AWS PCS, in the node lifecycle action or the user data), and run the
@@ -505,7 +517,9 @@ nothing.
   from the node table. The new table below it has them.
 - **The four rebuilt dashboards:**
   - bookmarks and links to the dashboards work as before, with `var-node`,
-    `var-node_instance_id`, `var-instance_id` and `var-gpu_node`;
+    `var-node_instance_id`, `var-instance_id` and `var-gpu_node`. A
+    bookmark of GPU Node Details for a RES desktop is the exception: it now
+    needs `var-fleet=RES`, as the next entry says;
   - every panel has a new title and no fixed number, so a link to a single
     panel (`viewPanel=<n>`) opens the dashboard and no panel;
   - the Mountpoint selector of Compute Node Details and RES Node Details
@@ -515,10 +529,12 @@ nothing.
   - the share of a file system in use is higher than the old graph showed,
     by the reserve of root, and Inodes in use is no longer the share that
     is free.
-- **GPU Health** opens on the cluster's compute nodes. Choose RES in its
-  Fleet selector, or add `var-fleet=RES` to its address, for the GPUs of
-  RES desktops. GPU Node List and the node selector of GPU Node Details no
-  longer list RES desktops: RES Node List does.
+- **GPU Health and GPU Node Details** open on the cluster's compute nodes.
+  Choose RES in their Fleet selector, or add `var-fleet=RES` to their
+  address, for the GPUs of RES desktops. Without it, GPU Node Details shows
+  no data for a desktop. GPU Node List no longer lists RES desktops: RES
+  Node List does, and a click on a desktop's GPU % there offers the
+  desktop's page on GPU Node Details.
 - **Series of the CloudWatch exporter that changed.** If you read them in
   your own dashboards or alerts:
   - `aws_fsx_free_data_storage_capacity_average` is gone.

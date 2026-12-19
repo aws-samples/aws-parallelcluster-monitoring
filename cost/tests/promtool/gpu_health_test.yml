@@ -9,7 +9,8 @@ evaluation_interval: 1m
 # counted in its window of 5 minutes. A GPU without an error in the window
 # has one series, with the value 0 and without the label xid. A GPU with
 # errors has one series for each XID code, with the label xid, for as long
-# as the errors are in the window.
+# as the errors are in the window. A GPU node that started its containers
+# with a release before this count serves no such series.
 tests:
   # The first XID error of a GPU, XID 31 at 10m: its series starts at 1,
   # stays for 5 minutes and goes. A series that starts at its value has no
@@ -31,32 +32,32 @@ tests:
     promql_expr_test:
       # GPUs with XID error (last 1h). Before the error: 0, although the RES
       # desktop's GPU has errors.
-      - expr: count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"}[1h])) > 0) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"}))
+      - expr: count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"}[1h])) > 0) or (vector(-1) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"} unless on(instance_id, gpu) DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"})) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"}))
         eval_time: 9m
         exp_samples:
           - labels: '{}'
             value: 0
       # At the series' first sample.
-      - expr: count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"}[1h])) > 0) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"}))
+      - expr: count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"}[1h])) > 0) or (vector(-1) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"} unless on(instance_id, gpu) DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"})) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"}))
         eval_time: 10m
         exp_samples:
           - labels: '{}'
             value: 1
       # An hour after the error.
-      - expr: count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"}[1h])) > 0) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"}))
+      - expr: count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"}[1h])) > 0) or (vector(-1) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"} unless on(instance_id, gpu) DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"})) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"}))
         eval_time: 70m
         exp_samples:
           - labels: '{}'
             value: 1
       # 66 minutes after the error: the hour and the window's 5 minutes
       # have passed.
-      - expr: count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"}[1h])) > 0) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"}))
+      - expr: count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"}[1h])) > 0) or (vector(-1) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"} unless on(instance_id, gpu) DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"})) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"}))
         eval_time: 76m
         exp_samples:
           - labels: '{}'
             value: 0
       # The same stat with Fleet set to RES.
-      - expr: count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name="RES"}[1h])) > 0) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="RES"}))
+      - expr: count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name="RES"}[1h])) > 0) or (vector(-1) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="RES"} unless on(instance_id, gpu) DCGM_EXP_XID_ERRORS_COUNT{instance_name="RES"})) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="RES"}))
         eval_time: 9m
         exp_samples:
           - labels: '{}'
@@ -119,7 +120,7 @@ tests:
       - series: 'DCGM_FI_DEV_GPU_UTIL_RATIO{gpu="1",hostname="gpu-st-g4dn12xl-1",instance="10.0.0.12:9400",instance_id="i-0123456789abcdef0",instance_name="Compute",job="ec2_instances",modelName="Tesla T4"}'
         values: '0.5x120'
     promql_expr_test:
-      - expr: count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"}[1h])) > 0) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"}))
+      - expr: count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"}[1h])) > 0) or (vector(-1) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"} unless on(instance_id, gpu) DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"})) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"}))
         eval_time: 30m
         exp_samples:
           - labels: '{}'
@@ -161,6 +162,51 @@ tests:
             value: 420000
           - labels: '{gpu="1",instance_id="i-0123456789abcdef0",xid="31"}'
             value: 300000
+  # A GPU node that started its containers with an older release serves no
+  # XID count: gpu-st-g4dnxl-2, until 40m, when it runs this release. While
+  # a GPU of the fleet serves no count and no other GPU has an error, the
+  # stat reads -1, which the panel shows as "Not all GPUs report": a 0 would
+  # say that this GPU had no error. An error on a GPU that serves the count
+  # shows as a number all the same: XID 31 on gpu-st-g4dnxl-1, in its window
+  # from 30m to 35m.
+  - interval: 30s
+    input_series:
+      - series: 'DCGM_FI_DEV_GPU_UTIL_RATIO{gpu="0",hostname="gpu-st-g4dnxl-1",instance="10.0.0.11:9400",instance_id="i-0123456789abcdef0",instance_name="Compute",job="ec2_instances",modelName="Tesla T4"}'
+        values: '0.5x300'
+      - series: 'DCGM_EXP_XID_ERRORS_COUNT{gpu="0",hostname="gpu-st-g4dnxl-1",instance="10.0.0.11:9400",instance_id="i-0123456789abcdef0",instance_name="Compute",job="ec2_instances",modelName="Tesla T4",window_size_in_ms="300000"}'
+        values: '0x59 stale _x10 0x200'
+      - series: 'DCGM_EXP_XID_ERRORS_COUNT{gpu="0",hostname="gpu-st-g4dnxl-1",instance="10.0.0.11:9400",instance_id="i-0123456789abcdef0",instance_name="Compute",job="ec2_instances",modelName="Tesla T4",window_size_in_ms="300000",xid="31"}'
+        values: '_x60 1x10 stale'
+      - series: 'DCGM_FI_DEV_GPU_UTIL_RATIO{gpu="0",hostname="gpu-st-g4dnxl-2",instance="10.0.0.12:9400",instance_id="i-0fedcba9876543210",instance_name="Compute",job="ec2_instances",modelName="Tesla T4"}'
+        values: '0.5x300'
+      - series: 'DCGM_EXP_XID_ERRORS_COUNT{gpu="0",hostname="gpu-st-g4dnxl-2",instance="10.0.0.12:9400",instance_id="i-0fedcba9876543210",instance_name="Compute",job="ec2_instances",modelName="Tesla T4",window_size_in_ms="300000"}'
+        values: '_x80 0x220'
+    promql_expr_test:
+      # One GPU serves no count, and the other has no error.
+      - expr: count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"}[1h])) > 0) or (vector(-1) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"} unless on(instance_id, gpu) DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"})) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"}))
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: -1
+      # The error on the GPU that serves the count, while the other still
+      # serves none.
+      - expr: count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"}[1h])) > 0) or (vector(-1) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"} unless on(instance_id, gpu) DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"})) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"}))
+        eval_time: 32m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      # Both GPUs serve the count, and the error is still in the last hour.
+      - expr: count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"}[1h])) > 0) or (vector(-1) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"} unless on(instance_id, gpu) DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"})) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"}))
+        eval_time: 45m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      # Both serve the count, and the error is more than an hour old.
+      - expr: count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"}[1h])) > 0) or (vector(-1) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"} unless on(instance_id, gpu) DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"})) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"}))
+        eval_time: 100m
+        exp_samples:
+          - labels: '{}'
+            value: 0
   # The cluster's GPU figures leave out the GPUs of RES desktops: a compute
   # node with two GPUs, at 25 % and 75 %, and a RES desktop with one GPU at
   # 100 %.
@@ -214,6 +260,6 @@ tests:
       - expr: avg(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"}) * 100
         eval_time: 5m
         exp_samples: []
-      - expr: count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"}[1h])) > 0) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"}))
+      - expr: count(max by (instance_id, gpu) (max_over_time(DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"}[1h])) > 0) or (vector(-1) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"} unless on(instance_id, gpu) DCGM_EXP_XID_ERRORS_COUNT{instance_name="Compute"})) or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"}))
         eval_time: 5m
         exp_samples: []

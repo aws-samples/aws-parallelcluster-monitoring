@@ -12,9 +12,10 @@ Sum or an Average over one period. promtool runs their queries
 (promtool/storage_queries_test.yml).
 
 And the GPU figures: GPU Health counts the XID errors that dcgm-exporter
-counted in its window, for one fleet, and the cluster's GPU figures leave out
-the GPUs of RES desktops. promtool runs their queries
-(promtool/gpu_health_test.yml)."""
+counted in its window, for one fleet, and says when a GPU of that fleet
+serves no count. The cluster's GPU figures leave out the GPUs of RES
+desktops, and GPU Node Details shows a node of the fleet that its Fleet
+variable names. promtool runs their queries (promtool/gpu_health_test.yml)."""
 import json
 import os
 import re
@@ -36,12 +37,17 @@ LIST_LINK = ('/grafana/d/compute-node-details/?var-node=${__data.fields["Node Na
 F10_RES_QUERY = ('query_result(sort_desc(max by (instance_id) (max_over_time('
                  'timestamp(node_uname_info{instance_name="RES",nodename="$node"})[$__range:15s]))))')
 F10_GPU_QUERY = ('query_result(sort_desc(max by (instance_id) (max_over_time('
-                 'timestamp(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute",hostname="$gpu_node"})'
+                 'timestamp(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="$fleet",hostname="$gpu_node"})'
                  '[$__range:15s]))))')
 GPU_LIST_LINK = ('/grafana/d/hpcsyl6zhqk/?var-gpu_node=${__data.fields.hostname}'
                  '&var-instance_id=${__data.fields["Instance ID"]}')
 RES_LIST_LINK = ('/grafana/d/res-node-details/?var-node=${__data.fields["Node Name"]}'
                  '&var-node_instance_id=${__data.fields["Instance ID"]}')
+# A desktop's GPU % on RES Node List also links to the desktop on GPU Node
+# Details, which lists the compute nodes unless its Fleet variable names
+# RES. Grafana shows a column's link and the row link in one menu.
+RES_GPU_LINK = ('/grafana/d/hpcsyl6zhqk/?var-fleet=RES&var-gpu_node=${__data.fields["Node Name"]}'
+                '&var-instance_id=${__data.fields["Instance ID"]}')
 # (dashboard, its tables, their row link, {field: the name that the link reads it by}).
 LISTS = (
     (("compute-node-list.json",), 2, LIST_LINK, {"nodename": "Node Name", "instance_id": "Instance ID"}),
@@ -57,7 +63,7 @@ REBUILT = {
     ("compute-node-details.json",): ("compute-node-details", "Compute Node Details", ["node", "node_instance_id"]),
     ("res-node-details.json",): ("res-node-details", "RES Node Details", ["node", "node_instance_id"]),
     ("pcluster", "head-node-details.json"): ("head-node-details", "HeadNode Details", ["instance_id"]),
-    ("gpu.json",): ("hpcsyl6zhqk", "GPU Node Details", ["gpu_node", "instance_id"]),
+    ("gpu.json",): ("hpcsyl6zhqk", "GPU Node Details", ["fleet", "gpu_node", "instance_id"]),
 }
 NODE_DASHBOARDS = [parts for parts in sorted(REBUILT) if parts != ("gpu.json",)]
 LINK_TITLES = ["Cluster Summary", "Slurm Detail", "Compute Node List", "GPU Node List", "GPU Health", "Cluster Costs",
@@ -121,10 +127,15 @@ FLEET = '{instance_name="$fleet"}'
 COMPUTE = '{instance_name="Compute"}'
 FLEET_QUERY = "label_values(DCGM_FI_DEV_GPU_UTIL_RATIO, instance_name)"
 XID_COUNT = "DCGM_EXP_XID_ERRORS_COUNT" + FLEET
-# A GPU counts once, whatever the number of its XID codes. The stat reads 0
-# while the fleet has GPUs, and has no value without them.
+# A GPU counts once, whatever the number of its XID codes. Without a GPU
+# that has an error, the stat reads -1 while a GPU of the fleet serves no
+# count, which the panel shows as a text, and 0 when every GPU serves it. It
+# has no value for a fleet without GPUs.
 XID_STAT = ("count(max by (instance_id, gpu) (max_over_time(" + XID_COUNT + "[1h])) > 0) "
+            "or (vector(-1) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO" + FLEET + " unless on(instance_id, gpu) "
+            + XID_COUNT + ")) "
             "or (vector(0) and on() count(DCGM_FI_DEV_GPU_UTIL_RATIO" + FLEET + "))")
+NOT_ALL_REPORT = "Not all GPUs report"
 XID_GRAPH = "sum by (instance_id, gpu, xid) (" + XID_COUNT + ") > 0"
 XID_TABLE = [
     "max by (instance_id, gpu, xid) (max_over_time(" + XID_COUNT + "[1h])) > 0",
@@ -264,14 +275,27 @@ class NewestInstanceTest(unittest.TestCase):
                 self.assertEqual((v["query"], v["definition"], v["regex"]), (query, query, F10_REGEX))
                 self.assertEqual((v["sort"], v["refresh"], v["type"], v["hide"]), (0, 2, "query", 2))
 
+    def test_gpu_node_details_reads_the_instances_of_its_fleet(self):
+        # A RES desktop can have the host name of a compute node. promtool
+        # runs the variable's query for both fleets.
+        with open(SWAP_PROMTOOL) as f:
+            tested = set(re.findall(r"^      - expr: (.*)$", f.read(), re.M))
+        self.assertTrue(F10_GPU_QUERY.startswith("query_result(") and F10_GPU_QUERY.endswith(")"))
+        inner = F10_GPU_QUERY[len("query_result("):-1]
+        for fleet in ("Compute", "RES"):
+            with self.subTest(fleet=fleet):
+                self.assertIn(inner.replace("$fleet", fleet).replace("$gpu_node", "gpu-dy-g4dnxl-1")
+                              .replace("$__range", "15m"), tested)
+
     def test_node_pickers_list_their_fleet(self):
         for parts, name, query in (
                 (("compute-node-details.json",), "node",
                  'label_values(node_uname_info{instance_name="Compute"}, nodename)'),
                 (("res-node-details.json",), "node",
                  'label_values(node_uname_info{instance_name="RES"}, nodename)'),
+                # GPU Node Details lists the nodes of the fleet that its Fleet variable names.
                 (("gpu.json",), "gpu_node",
-                 'label_values(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="Compute"}, hostname)')):
+                 'label_values(DCGM_FI_DEV_GPU_UTIL_RATIO{instance_name="$fleet"}, hostname)')):
             with self.subTest(dashboard="/".join(parts)):
                 v = variable(load(*parts), name)
                 self.assertEqual((v["query"], v["type"], v["hide"], v["multi"], v["includeAll"]),
@@ -420,6 +444,25 @@ class ListLinksTest(unittest.TestCase):
                             for prop in override["properties"]:
                                 self.assertFalse(prop["id"] == "custom.hidden" and prop["value"], override)
 
+    def test_a_desktops_gpu_figure_links_to_its_gpus(self):
+        # Each GPU of a RES desktop is on GPU Node Details. That dashboard
+        # lists the compute nodes by default, so the link names the fleet.
+        # The GPU % column has this link besides the row link.
+        table = panel(load("res-node-list.json"), "RES Desktops (click row for details)")
+        links = {o["matcher"]["options"]: [link["url"] for prop in o["properties"] if prop["id"] == "links"
+                                           for link in prop["value"]]
+                 for o in table["fieldConfig"]["overrides"] if o["matcher"]["id"] == "byName"}
+        self.assertEqual({name: urls for name, urls in links.items() if urls}, {"GPU %": [RES_GPU_LINK]})
+        # It reads the two fields of the row link, which the table keeps, and
+        # sets every variable of GPU Node Details.
+        for field in ('${__data.fields["Node Name"]}', '${__data.fields["Instance ID"]}'):
+            self.assertIn(field, RES_LIST_LINK)
+            self.assertIn(field, RES_GPU_LINK)
+        self.assertEqual(re.findall(r"var-([a-z_]+)=", RES_GPU_LINK), REBUILT[("gpu.json",)][2])
+        self.assertIn("GPU Node Details", table["description"])
+        # The list of GPU nodes has compute nodes only: its link leaves the fleet at its default.
+        self.assertEqual(re.findall(r"var-([a-z_]+)=", GPU_LIST_LINK), REBUILT[("gpu.json",)][2][1:])
+
 
 class ComputeNodeListTest(unittest.TestCase):
     """The node table has one row for each node, and the jobs have a table
@@ -539,11 +582,17 @@ class GpuTest(unittest.TestCase):
         self.assertNotIn(":/etc/dcgm-exporter", service)
 
     def test_fleet_variable_defaults_to_the_compute_nodes(self):
-        v = variable(self.health, "fleet")
-        self.assertEqual((v["type"], v["query"], v["definition"], v["label"]),
-                         ("query", FLEET_QUERY, FLEET_QUERY, "Fleet"))
-        self.assertEqual((v["current"]["value"], v["current"]["text"]), ("Compute", "Compute"))
-        self.assertEqual((v["multi"], v["includeAll"], v["refresh"], v["hide"]), (False, False, 1, 0))
+        # GPU Health and GPU Node Details: the same variable, first in the
+        # list, so that the variables after it can read it.
+        for name, dashboard in (("gpu-health.json", self.health), ("gpu.json", load("gpu.json"))):
+            with self.subTest(dashboard=name):
+                self.assertEqual(dashboard["templating"]["list"][0]["name"], "fleet")
+                v = variable(dashboard, "fleet")
+                self.assertEqual((v["type"], v["query"], v["definition"], v["label"]),
+                                 ("query", FLEET_QUERY, FLEET_QUERY, "Fleet"))
+                self.assertEqual((v["current"]["value"], v["current"]["text"]), ("Compute", "Compute"))
+                self.assertEqual((v["multi"], v["includeAll"], v["refresh"], v["hide"]), (False, False, 1, 0))
+        self.assertEqual(variable(load("gpu.json"), "fleet"), variable(self.health, "fleet"))
 
     def test_every_gpu_health_query_selects_the_fleet(self):
         exprs = queries(self.health)
@@ -631,6 +680,33 @@ class GpuTest(unittest.TestCase):
                                     ("gpu-health.json", "GPUs with row-remap failure"): None,
                                     ("ParallelCluster.json", "Total GPUs"): None,
                                     ("ParallelCluster.json", "Avg GPU Util"): "No GPUs"})
+
+    def test_xid_stat_shows_no_0_for_gpus_that_serve_no_count(self):
+        # A GPU node on an older release serves no XID count. A 0 for the
+        # fleet would say that its GPUs had no error. The query returns -1
+        # then, before the 0, and the panel shows a text for it.
+        stat = panel(self.health, "GPUs with XID error (last 1h)")
+        branches = XID_STAT.split(" or ")
+        self.assertEqual(len(branches), 3)
+        self.assertTrue(branches[1].startswith("(vector(-1) and on() count("))
+        self.assertIn(" unless on(instance_id, gpu) " + XID_COUNT, branches[1])
+        self.assertTrue(branches[2].startswith("(vector(0) and on() count("))
+        defaults = stat["fieldConfig"]["defaults"]
+        self.assertEqual(defaults["mappings"],
+                         [{"type": "value",
+                           "options": {"-1": {"text": NOT_ALL_REPORT, "color": "orange", "index": 0}}}])
+        # An error still shows as a number on red, and no GPU on green.
+        self.assertEqual(defaults["thresholds"]["steps"],
+                         [{"color": "green", "value": None}, {"color": "red", "value": 1}])
+        self.assertIn(NOT_ALL_REPORT, stat["description"])
+        # promtool runs the three cases: a GPU that serves no count, every
+        # GPU serving it, and an error on a GPU that serves it.
+        with open(GPU_QUERIES) as f:
+            cases = f.read()
+        values = re.findall(r"^      - expr: %s\n        eval_time: \S+\n        exp_samples:\n"
+                            r"          - labels: '\{\}'\n            value: (-?[0-9]+)$"
+                            % re.escape(XID_STAT.replace("$fleet", "Compute")), cases, re.M)
+        self.assertTrue({"-1", "0", "1"} <= set(values), values)
 
     def test_the_promtool_cases_run_the_panels_queries(self):
         with open(GPU_QUERIES) as f:

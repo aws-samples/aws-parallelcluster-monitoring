@@ -35,10 +35,10 @@ cluster for rightsizing.
 | **Slurm Detail** | Both | Per-partition / per-user / per-account breakdown, account usage, queue health, scheduler RPC stats |
 | **Compute Node List** | Both | Fleet table with CPU/Mem/Disk/Network gauges, Queue column, the number of jobs and users on each node, click-through; a second table lists the jobs on each node |
 | **Compute Node Details** | Both | Per-node deep-dive, with a unit on every panel (CPU, memory, disk, file systems, network, EFA bandwidth/RDMA/retransmits/errors) |
-| **RES Node List** | RES | Amazon RES desktop fleet: Project, Desktop, instance type, CPU/Mem/GPU/Disk gauges, network, uptime — click-through to details |
+| **RES Node List** | RES | Amazon RES desktop fleet: Project, Desktop, instance type, CPU/Mem/GPU/Disk gauges, network, uptime — click-through to details, and from a desktop's GPU % to its GPUs on GPU Node Details |
 | **RES Node Details** | RES | Per-desktop deep-dive, with the panels of Compute Node Details (CPU, memory, disk, file systems, network) |
 | **GPU Node List** | Both | GPU fleet table: model, utilization, temp, power, memory — click-through by hostname |
-| **GPU Node Details** | Both | One GPU node, with a unit on every panel: overview figures, each GPU's utilization, memory, temperature, power, clocks, PCIe and NVLink traffic + Compute Pipeline activity (SM, tensor, FP64/32/16) + the host's CPU/mem/disk/net |
+| **GPU Node Details** | Both | One GPU node of the fleet chosen with the Fleet selector (the cluster's compute nodes by default, or Amazon RES desktops), with a unit on every panel: overview figures, each GPU's utilization, memory, temperature, power, clocks, PCIe and NVLink traffic + Compute Pipeline activity (SM, tensor, FP64/32/16) + the host's CPU/mem/disk/net |
 | **GPU Health** | Both | GPU faults of one fleet, chosen with the Fleet selector (the cluster's compute nodes by default, or Amazon RES desktops): XID errors, throttling, ECC, NVLink + PCIe errors, retired pages |
 | **HeadNode Details** | ParallelCluster | Head node deep-dive, with the panels of Compute Node Details without EFA |
 | **Login Node List** | PCS | The login node that runs the monitoring stack, with click-through to node details. Prometheus scrapes no other login node, so none is listed |
@@ -1221,7 +1221,10 @@ command over SSM.
 Open **RES Node List** in Grafana. Each row links to **RES Node Details**.
 The Project column comes from the RES `res:Project` tag and Desktop from the
 instance `Name` tag; the GPU% column populates on GPU desktops so idle-GPU
-rightsizing candidates stand out.
+rightsizing candidates stand out. A click on a desktop's GPU % also offers
+**View GPU node details**: it opens **GPU Node Details** for that desktop,
+with its Fleet selector on RES, which shows each GPU of the desktop. **GPU
+Health** shows the desktops' GPU faults when its Fleet selector is on RES.
 
 ## Supported platforms
 
