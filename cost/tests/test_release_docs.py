@@ -23,7 +23,8 @@
     configuration.
   - The newest section of the CHANGELOG, the release that the snippets
     name, prints the commands that the README prints, byte for byte, and
-    what it says of its Verify commands follows from the configuration.
+    what it says of its Verify and Check commands follows from the
+    configuration and the scripts.
 """
 import glob
 import json
@@ -605,14 +606,22 @@ sudo sed -i 's/^gpgcheck=0/gpgcheck=1/' /etc/yum.repos.d/docker-ce.repo"""
 OLD_IMAGES = ("sudo docker image ls --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}} {{.ID}} {{.Size}}' "
               "| grep -E '^(prom/(prometheus|pushgateway|cloudwatch-exporter)|grafana/grafana|"
               "quay.io/prometheus/node-exporter|nginx|nvcr.io/nvidia/k8s/dcgm-exporter):'")
+# The checks of the entries that have no Verify command.
+INSTALLED_RELEASE = "grep -m 1 '^## v' /opt/aws-parallelcluster-monitoring/CHANGELOG.md"
+REPLACED_IMAGES = (r"sudo grep -E '^\[monitoring-install\] (Removed|Kept) image ' "
+                   "/var/log/parallelcluster-monitoring-install.log")
+PROVISIONING_ERRORS = "sudo docker logs grafana 2>&1 | grep -c 'provisioning files from directory'"
+PCS_SETTINGS_CHECK = """aws pcs get-cluster --region <region> --cluster-identifier <cluster-id> \\
+    --query 'cluster.slurmConfiguration.slurmCustomSettings' --output table"""
 
 
 class NextReleaseNotesTest(unittest.TestCase):
     """The notes of the release after v3.4.4: the section right above
     v3.4.4's. They print the upgrade with the release's own version, and
     the commands that the README also prints are the same there. What they
-    say of the pinned versions is checked while that release is the newest
-    one: after it, the tree's pins belong to a later release."""
+    say of the pinned versions and of the CHANGELOG's first release heading
+    is checked while that release is the newest one: after it, the tree's
+    pins and that heading belong to a later release."""
 
     def setUp(self):
         lines = read(CHANGELOG).split("\n")
@@ -632,7 +641,7 @@ class NextReleaseNotesTest(unittest.TestCase):
 
     def while_newest(self):
         if newest_section()[0] != self.version():
-            self.skipTest("the tree's pins are those of a later release than %s" % self.version())
+            self.skipTest("the tree is that of a later release than %s" % self.version())
 
     def test_the_heading(self):
         self.version()
@@ -646,8 +655,9 @@ class NextReleaseNotesTest(unittest.TestCase):
         self.assertEqual(self.blocks, [
             upgrade, upgrade + " --pushgateway=on", VERIFY_NEXT,
             HEAD_POLICY_UPDATE, LOGIN_POLICY, LOGIN_ROLE_CLEANUP, ROLE_CHECK,
-            PUSHGATEWAY_SWITCH, GPGCHECK, PASSWORD_DELETE,
-            PCS_SETTINGS, PASSWORD_PC, PASSWORD_PCS, OLD_IMAGES])
+            PUSHGATEWAY_SWITCH, INSTALLED_RELEASE, GPGCHECK, PASSWORD_DELETE,
+            REPLACED_IMAGES, PROVISIONING_ERRORS, PCS_SETTINGS, PCS_SETTINGS_CHECK,
+            PASSWORD_PC, PASSWORD_PCS, OLD_IMAGES])
 
     def test_the_blocks_that_the_readme_also_prints_are_the_same(self):
         for block in (LOGIN_POLICY, PUSHGATEWAY_SWITCH, PASSWORD_DELETE, PCS_SETTINGS, PASSWORD_PC, PASSWORD_PCS):
@@ -739,6 +749,51 @@ class NextReleaseNotesTest(unittest.TestCase):
         # The condition key of the Deny in both policies.
         for name in ("monitoring-head-node-policy.json", "monitoring-login-node-policy.json"):
             self.assertIn('"ssm:Overwrite": "true"', read(os.path.join(q.REPO, "iam", name)))
+
+    def test_the_installed_release_is_the_first_release_heading_of_the_changelog(self):
+        # post-install.sh unpacks the release's tree, this file included,
+        # where the check reads it.
+        pattern, path = re.search(r"^grep -m 1 '([^']+)' (\S+)$", INSTALLED_RELEASE).groups()
+        post_install = read(POST_INSTALL)
+        self.assertIn('MONITORING_DIR_NAME="aws-parallelcluster-monitoring"', post_install)
+        self.assertIn('MONITORING_HOME="/opt/${MONITORING_DIR_NAME}"', post_install)
+        self.assertIn('tar xzf "${TARBALL}" -C "${MONITORING_HOME}" --strip-components 1', post_install)
+        self.assertEqual(path, "/opt/aws-parallelcluster-monitoring/CHANGELOG.md")
+        self.assertIn("`## %s` and its date on a node that installed this release" % self.version(), self.prose)
+        self.while_newest()
+        self.assertEqual([line for line in read(CHANGELOG).split("\n") if re.search(pattern, line)][0], self.heading)
+
+    def test_the_checks_under_fixed_name_what_the_stack_writes(self):
+        # The replaced images: the two lines that remove_replaced_image
+        # logs, with log's prefix, in the install log. That log also holds
+        # the trace of the same calls, whose lines start with +.
+        common = read(COMMON_SH)
+        pattern, path = re.search(r"^sudo grep -E '([^']+)' (\S+)$", REPLACED_IMAGES).groups()
+        self.assertIn('LOG_FILE="%s"' % path, read(POST_INSTALL))
+        self.assertIn("log()  { printf '[monitoring-install] %s\\n' \"$*\"; }", common)
+        for line in ("Removed image ${ref}, which this release no longer runs",
+                     "Kept image ${ref}: in use or already removed"):
+            with self.subTest(line=line):
+                self.assertIn('log "%s"' % line, common)
+                self.assertRegex("[monitoring-install] " + line, pattern)
+                self.assertNotRegex("+ log '%s'" % line, pattern)
+                self.assertIn("`[monitoring-install] %s`" % line.replace("${ref}", "<reference>"), self.prose)
+        # Grafana's two messages: the check counts both, in the log of the
+        # container that compose/head.yml names grafana.
+        self.assertIn("    container_name: grafana\n", read(os.path.join(q.REPO, "compose", "head.yml")))
+        counted = re.search(r"grep -c '([^']+)'$", PROVISIONING_ERRORS).group(1)
+        for message in ("Failed to read plugin provisioning files from directory",
+                        "can't read alerting provisioning files from directory"):
+            with self.subTest(message=message):
+                self.assertIn(counted, message)
+                self.assertIn("`%s`" % message, self.prose)
+        # The settings check reads the list that the settings command
+        # reads, of the same cluster.
+        for part in ("aws pcs get-cluster --region <region> --cluster-identifier <cluster-id> \\\n",
+                     "--query 'cluster.slurmConfiguration.slurmCustomSettings' --output "):
+            with self.subTest(part=part):
+                self.assertIn(part, PCS_SETTINGS)
+                self.assertIn(part, PCS_SETTINGS_CHECK)
 
     def test_the_section_has_the_subsections_of_a_release(self):
         # "Tests and CI" comes with the tests' own notes, when the section

@@ -399,6 +399,16 @@ Compute nodes need nothing.
     groups' lifecycle action or user data. The README's note
     "The version in these snippets" says how to upgrade a pinned cluster,
     and why the AWS PCS login node is upgraded in place.
+  - **Check**, on any node:
+
+    ```bash
+    grep -m 1 '^## v' /opt/aws-parallelcluster-monitoring/CHANGELOG.md
+    ```
+
+    It prints the first release heading of the CHANGELOG that the node's
+    last install or upgrade unpacked: `## vNEXT` and its date on a node
+    that installed this release. On a pinned cluster, a node that boots
+    after a newer release is out prints the same heading.
 - **Downloads that root runs had no integrity check.**
   - **The Docker Compose binary.** On Amazon Linux 2 and 2023 the
     installer downloads the Compose plugin from GitHub and runs it as
@@ -554,55 +564,107 @@ Compute nodes need nothing.
     prints `map[max-file:3 max-size:10m]` for every container.
 - **An upgrade left the replaced images on the disk.** Docker Compose
   pulls the images that a new release names and keeps the old ones, for
-  good. The installer now removes the images that the node's containers
-  ran before the run and that the release no longer names, once the new
-  containers run. It uses `docker image rm` without force and never
-  prunes, so it leaves an image that a container uses, and every image
-  that isn't the stack's. The install log names each one:
-  `Removed image <reference>, which this release no longer runs`, or
-  `Kept image <reference>: in use or already removed`. Images that
-  upgrades before this release left stay: see Upgrade notes.
+  good.
+  - **Affected releases.** Every release up to v3.4.4, on nodes that are
+    upgraded in place: no release removed an image, so each upgrade that
+    changed one left the old one behind.
+  - **The fix.** The installer removes the images that the node's
+    containers ran before the run and that the release no longer names,
+    once the new containers run. It uses `docker image rm` without force
+    and never prunes, so it leaves an image that a container uses, and
+    every image that isn't the stack's. Images that upgrades before this
+    release left stay: see Upgrade notes.
+  - **Check**, after the upgrade, on the head or login node:
+
+    ```bash
+    sudo grep -E '^\[monitoring-install\] (Removed|Kept) image ' /var/log/parallelcluster-monitoring-install.log
+    ```
+
+    It prints what the upgrade did with each replaced image:
+    `[monitoring-install] Removed image <reference>, which this release no longer runs`,
+    or
+    `[monitoring-install] Kept image <reference>: in use or already removed`
+    when Docker removed nothing. It prints nothing after a run that
+    replaced no image.
 - **Grafana logged two errors at every start.** `Failed to read plugin
   provisioning files from directory` and `can't read alerting provisioning
-  files from directory`: the two directories didn't exist. They exist now,
-  each with a README, and the errors are gone. They never affected a
-  dashboard.
+  files from directory`: Grafana looks for a `plugins` and an `alerting`
+  directory next to the stack's dashboards and data sources, and neither
+  existed. The errors never affected a dashboard.
+  - **Affected releases.** v2.0 to v3.4.4. Grafana 11.2.2, 13.0.2 and
+    13.3.2, the three versions that these releases run, each log both
+    lines.
+  - **The fix.** Both directories exist, each with a README and no
+    provisioning file.
+  - **Check**, on the head or login node:
+
+    ```bash
+    sudo docker logs grafana 2>&1 | grep -c 'provisioning files from directory'
+    ```
+
+    It prints `0`. On an earlier release it prints `2` for each start of
+    the container.
 - **The README's AWS PCS command for Slurm's metrics removed the cluster's
   other Slurm settings.** `aws pcs update-cluster` replaces the whole list
   of custom settings, and the command passed only the two that the stack
-  needs: a cluster with `MinJobAge` set lost it. The command now reads the
-  cluster's settings first and keeps them. If you ran the earlier command
-  on a cluster with other custom settings, set them again:
+  needs: a cluster with `MinJobAge` set lost it.
+  - **Affected releases.** The README of v2.1 to v3.4.4, which is every
+    release with AWS PCS support. A cluster is affected when it had other
+    custom Slurm settings at the time the command ran.
+  - **The fix.** The README's command reads the cluster's settings first
+    and sends them back with the two:
 
-  ```bash
-  settings="$(aws pcs get-cluster --region <region> --cluster-identifier <cluster-id> \
-          --query 'cluster.slurmConfiguration.slurmCustomSettings' --output json |
-      jq -c '(. // []) as $all
-          | ([$all[] | select(.parameterName == "CommunicationParameters") | .parameterValue | split(",")[]]
-             + ["enable_http"] | unique | join(",")) as $communication
-          | [$all[] | select(.parameterName != "MetricsType" and .parameterName != "CommunicationParameters")]
-            + [{parameterName: "MetricsType", parameterValue: "metrics/openmetrics"},
-               {parameterName: "CommunicationParameters", parameterValue: $communication}]')"
-  aws pcs update-cluster --region <region> --cluster-identifier <cluster-id> \
-      --slurm-configuration "{\"slurmCustomSettings\": ${settings}}"
-  ```
+    ```bash
+    settings="$(aws pcs get-cluster --region <region> --cluster-identifier <cluster-id> \
+            --query 'cluster.slurmConfiguration.slurmCustomSettings' --output json |
+        jq -c '(. // []) as $all
+            | ([$all[] | select(.parameterName == "CommunicationParameters") | .parameterValue | split(",")[]]
+               + ["enable_http"] | unique | join(",")) as $communication
+            | [$all[] | select(.parameterName != "MetricsType" and .parameterName != "CommunicationParameters")]
+              + [{parameterName: "MetricsType", parameterValue: "metrics/openmetrics"},
+                 {parameterName: "CommunicationParameters", parameterValue: $communication}]')"
+    aws pcs update-cluster --region <region> --cluster-identifier <cluster-id> \
+        --slurm-configuration "{\"slurmCustomSettings\": ${settings}}"
+    ```
 
+  - **If you ran the earlier command** on a cluster with other custom
+    settings, the cluster no longer has them, and this command can't
+    bring them back. Set them again, and then run this command: an
+    `update-cluster` call that names only your own settings removes the
+    stack's two.
+  - **Check:**
+
+    ```bash
+    aws pcs get-cluster --region <region> --cluster-identifier <cluster-id> \
+        --query 'cluster.slurmConfiguration.slurmCustomSettings' --output table
+    ```
+
+    It lists the cluster's custom Slurm settings, each name once:
+    `MetricsType` with `metrics/openmetrics`, `CommunicationParameters`
+    with `enable_http` among its values, and every other setting of the
+    cluster, such as `MinJobAge`.
 - **The README's command for the admin password failed on AWS PCS.** It
   named the cluster's name, and the installer names the parameter by the
-  cluster's ID, so the command answered `ParameterNotFound`. The README now
-  prints one command per platform:
+  cluster's ID, so the command answered `ParameterNotFound`.
+  - **Affected releases.** The README of v2.1 to v3.4.4, on AWS PCS only:
+    the installer has named the parameter by the cluster's ID since v2.1,
+    its first release for AWS PCS. On ParallelCluster the command worked.
+  - **The fix.** The README prints one command per platform:
 
-  ```bash
-  aws ssm get-parameter --region <region> \
-      --name /parallelcluster/<cluster-name>/grafana/admin-password \
-      --with-decryption --query Parameter.Value --output text
-  ```
+    ```bash
+    aws ssm get-parameter --region <region> \
+        --name /parallelcluster/<cluster-name>/grafana/admin-password \
+        --with-decryption --query Parameter.Value --output text
+    ```
 
-  ```bash
-  aws ssm get-parameter --region <region> \
-      --name /pcs/<cluster-id>/grafana/admin-password \
-      --with-decryption --query Parameter.Value --output text
-  ```
+    ```bash
+    aws ssm get-parameter --region <region> \
+        --name /pcs/<cluster-id>/grafana/admin-password \
+        --with-decryption --query Parameter.Value --output text
+    ```
+
+  - **Check:** with the ID of an AWS PCS cluster (`pcs_...`), the second
+    command prints the password.
 
 ### Changed
 
