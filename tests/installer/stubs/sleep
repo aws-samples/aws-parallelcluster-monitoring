@@ -5,5 +5,15 @@
 #
 # Stub sleep of the installer harness: records "sleep <args>" in
 # /w/state/sleep-calls and returns at once, so that retry loops don't wait.
+#
+# Switch (a file in /w/state):
+#   real-sleep  after the record, sleep as asked: for a run that waits for
+#               something that takes time, such as a lock that another
+#               process holds
 echo "sleep $*" >> /w/state/sleep-calls
+if [[ -f /w/state/real-sleep ]]; then
+    for d in /usr/bin /bin; do
+        [[ -x "${d}/sleep" ]] && exec "${d}/sleep" "$@"
+    done
+fi
 exit 0

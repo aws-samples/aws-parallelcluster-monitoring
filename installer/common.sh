@@ -83,9 +83,7 @@ pick_os_script() {
     case "${OS_ID}:${OS_VERSION_ID}" in
         amzn:2)            echo "${dir}/alinux2.sh" ;;
         amzn:2023)         echo "${dir}/alinux2023.sh" ;;
-        ubuntu:22.04)      echo "${dir}/ubuntu22.sh" ;;
-        ubuntu:24.04)      echo "${dir}/ubuntu24.sh" ;;
-        ubuntu:26.04)      echo "${dir}/ubuntu26.sh" ;;
+        ubuntu:22.04|ubuntu:24.04|ubuntu:26.04) echo "${dir}/ubuntu.sh" ;;
         rhel:9*|rocky:9*|almalinux:9*|centos:9*) echo "${dir}/rhel9.sh" ;;
         rhel:10*|rocky:10*|almalinux:10*|centos:10*) echo "${dir}/rhel10.sh" ;;
         *) echo "" ;;
@@ -184,6 +182,48 @@ download() {
     done
     echo "ERROR: could not download ${url} after 4 attempts: ${DOWNLOAD_ERROR}" >&2
     return 1
+}
+
+# ---------------------------------------------------------------------------
+# apt-get that waits while another apt or dpkg process holds a lock:
+#   apt_get <arguments...>
+# Every apt-get call of the installer goes through it. On a node booted from
+# an image that is more than a day old, unattended-upgrades or apt-daily can
+# run in the first minutes after boot, and plain apt-get then fails at once
+# with exit status 100 and "Could not get lock":
+#   - DPkg::Lock::Timeout=600 makes apt-get install wait for the lock of
+#     dpkg, which an upgrade holds for minutes;
+#   - apt-get update doesn't wait for the lock of the package lists
+#     (/var/lib/apt/lists/lock), whatever that timeout. So while apt-get
+#     reports that it could not get a lock, the command is run again every
+#     10 s, with a line before each wait, for up to 10 minutes.
+# Any other failure returns at once. apt-get's exit status is returned, and
+# its messages go to stderr when it ends. It runs without a prompt
+# (DEBIAN_FRONTEND=noninteractive).
+# ---------------------------------------------------------------------------
+apt_get() {
+    local err rc lock start=${SECONDS} waited=0
+    err="$(mktemp)"
+    while :; do
+        rc=0
+        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 "$@" 2> "${err}" || rc=$?
+        cat "${err}" >&2
+        lock="$(grep -m 1 'Could not get lock' "${err}")" || lock=""
+        if [[ "${rc}" == 0 || -z "${lock}" ]]; then
+            break
+        fi
+        # 10 minutes by the clock, which an apt-get install that waited for
+        # the lock of dpkg has used up, or 60 waits.
+        if (( SECONDS - start >= 600 || waited >= 600 )); then
+            warn "apt-get $1: another apt or dpkg process still holds a lock after 10 minutes"
+            break
+        fi
+        log "apt-get $1: another apt or dpkg process holds a lock (${lock#E: }); trying again in 10 s"
+        sleep 10
+        waited=$((waited + 10))
+    done
+    rm -f "${err}"
+    return "${rc}"
 }
 
 # ---------------------------------------------------------------------------
@@ -399,16 +439,16 @@ ensure_jq_and_bc() {
         return 0
     fi
     log "Fast path: installing missing head/login tools: ${missing[*]}"
-    # DPkg::Lock::Timeout makes apt-get install wait for the dpkg lock instead
-    # of failing: unattended-upgrades can hold it in the first minutes after
-    # boot, when a node lifecycle action runs on an AMI with Docker baked in.
+    # apt_get waits for the apt and dpkg locks instead of failing:
+    # unattended-upgrades can hold them in the first minutes after boot,
+    # when a node lifecycle action runs on an AMI with Docker baked in.
     if [[ "${OS_ID}" == "ubuntu" ]]; then
-        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 update || true
+        apt_get update || true
     fi
     for tool in "${missing[@]}"; do
         case "${OS_ID}:${OS_VERSION_ID}" in
             amzn:2)   yum -y install "${tool}" ;;
-            ubuntu:*) DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y "${tool}" ;;
+            ubuntu:*) apt_get install -y "${tool}" ;;
             *)        dnf -y install "${tool}" ;;
         esac || warn "could not install ${tool}"
     done
@@ -644,11 +684,9 @@ require_python3() {
     local check='import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)'
     /usr/bin/python3 -c "${check}" 2>/dev/null && return 0
     log "Installing python3 for the cost collector"
-    # DPkg::Lock::Timeout: see ensure_jq_and_bc.
     case "${OS_ID}:${OS_VERSION_ID}" in
         amzn:2)   yum -y install python3 ;;
-        ubuntu:*) { apt-get -o DPkg::Lock::Timeout=600 update || true; } \
-                      && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y python3 ;;
+        ubuntu:*) { apt_get update || true; } && apt_get install -y python3 ;;
         *)        dnf -y install python3 ;;
     esac || true
     /usr/bin/python3 -c "${check}" 2>/dev/null \

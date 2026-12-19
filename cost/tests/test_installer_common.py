@@ -12,6 +12,7 @@
                                 the services that the installer disables
   install_slurm_exporter        the checksum of the download that root runs
   download                      a download that fails first, or keeps failing
+  apt_get                       apt-get while another process holds a lock
   xtrace_suspend, xtrace_restore
                                 what keeps secrets out of the install trace
 
@@ -86,8 +87,8 @@ class OsScriptTest(CommonCase):
 
     def test_supported(self):
         cases = (("amzn", "2", "alinux2.sh"), ("amzn", "2023", "alinux2023.sh"),
-                 ("ubuntu", "22.04", "ubuntu22.sh"), ("ubuntu", "24.04", "ubuntu24.sh"),
-                 ("ubuntu", "26.04", "ubuntu26.sh"),
+                 ("ubuntu", "22.04", "ubuntu.sh"), ("ubuntu", "24.04", "ubuntu.sh"),
+                 ("ubuntu", "26.04", "ubuntu.sh"),
                  ("rhel", "9.4", "rhel9.sh"), ("rhel", "9.9", "rhel9.sh"), ("rocky", "9.6", "rhel9.sh"),
                  ("almalinux", "9.5", "rhel9.sh"), ("centos", "9", "rhel9.sh"),
                  ("rhel", "10.0", "rhel10.sh"), ("rhel", "10.3", "rhel10.sh"), ("rocky", "10.1", "rhel10.sh"),
@@ -102,6 +103,10 @@ class OsScriptTest(CommonCase):
             ("amzn", "2"), ("amzn", "2023"), ("ubuntu", "22.04"), ("ubuntu", "24.04"), ("ubuntu", "26.04"),
             ("rhel", "9.4"), ("rhel", "10.0"))}
         self.assertEqual(picked, set(os.listdir(OS_DIR)))
+
+    def test_one_script_for_every_ubuntu(self):
+        # Three copies had diverged: a fix for the apt locks reached one.
+        self.assertEqual([name for name in sorted(os.listdir(OS_DIR)) if name.startswith("ubuntu")], ["ubuntu.sh"])
 
     def test_not_supported(self):
         for os_id, version in (("rhel", "8.10"), ("rocky", "8.9"), ("ubuntu", "20.04"), ("ubuntu", "22.10"),
@@ -120,7 +125,7 @@ OS_RELEASE = {
                           'VERSION_ID="2023"\nPLATFORM_ID="platform:al2023"\n', "amzn 2023", "alinux2023.sh"),
     "Ubuntu 24.04": ('PRETTY_NAME="Ubuntu 24.04.1 LTS"\nNAME="Ubuntu"\nVERSION_ID="24.04"\n'
                      'VERSION="24.04.1 LTS (Noble Numbat)"\nVERSION_CODENAME=noble\nID=ubuntu\nID_LIKE=debian\n',
-                     "ubuntu 24.04", "ubuntu24.sh"),
+                     "ubuntu 24.04", "ubuntu.sh"),
     "RHEL 9.4": ('NAME="Red Hat Enterprise Linux"\nVERSION="9.4 (Plow)"\nID="rhel"\nID_LIKE="fedora"\n'
                  'VERSION_ID="9.4"\nPLATFORM_ID="platform:el9"\n', "rhel 9.4", "rhel9.sh"),
     "Rocky Linux 10.0": ('NAME="Rocky Linux"\nVERSION="10.0 (Red Quartz)"\nID="rocky"\n'
@@ -997,6 +1002,8 @@ finish 0 200
 '''
 NO_ANSWER = "curl: (%d) no answer from the server (stub)"
 HTTP_ERROR = "curl: (22) The requested URL returned error: %d"
+# The scripts of the installer that install packages on Ubuntu.
+APT_FILES = ("installer/common.sh", "installer/os/ubuntu.sh")
 # The files that hold a copy of download: post-install.sh and the AMI build
 # component run before the tree, and with it installer/common.sh, exists.
 DOWNLOAD_COPIES = ("installer/common.sh", "post-install.sh", "parallelcluster-setup/build-custom-ami-component.sh")
@@ -1135,6 +1142,123 @@ class DownloadFileTest(CommonCase):
         for rel in DOWNLOAD_COPIES[1:]:
             with self.subTest(file=rel):
                 self.assertEqual(function_text(rel, "download"), text)
+
+
+# apt-get: records its arguments and DEBIAN_FRONTEND in $STUB/apt-get.log.
+# The first N calls print $STUB/apt-error on stderr and exit with the
+# status E, when $STUB/apt-failures holds "<N> <E>". Then it exits 0.
+APT_GET = r'''#!/bin/bash
+echo "apt-get $* [DEBIAN_FRONTEND=${DEBIAN_FRONTEND:-}]" >> "${STUB}/apt-get.log"
+n=0 status=100
+if [[ -e "${STUB}/apt-failures" ]]; then read -r n status < "${STUB}/apt-failures"; fi
+echo "Reading package lists..."
+if [[ "$(wc -l < "${STUB}/apt-get.log")" -le "${n}" ]]; then
+    cat "${STUB}/apt-error" >&2
+    exit "${status}"
+fi
+echo "Building dependency tree..."
+'''
+# What apt-get prints when another process holds the lock of the package
+# lists, which apt-get update needs, and the lock of dpkg.
+LISTS_LOCK = ("E: Could not get lock /var/lib/apt/lists/lock. It is held by process 1174 (apt-get)\n"
+              "E: Unable to lock directory /var/lib/apt/lists/\n")
+DPKG_LOCK = ("E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 1611 (unattended-upgr)\n"
+             "E: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), is another process using "
+             "it?\n")
+APT_OUT = "Reading package lists...\n"
+APT_DONE = APT_OUT + "Building dependency tree...\n"
+
+
+def apt_wait_line(command, lock):
+    """What apt_get logs before it waits and tries again."""
+    return ("[monitoring-install] apt-get %s: another apt or dpkg process holds a lock (%s); trying again in 10 s\n"
+            % (command, lock.split("\n")[0][len("E: "):]))
+
+
+class AptGetTest(CommonCase):
+    """apt_get <arguments...>, with stubs of apt-get and sleep."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.stub("apt-get", APT_GET)
+        self.box.record("sleep")
+
+    def apt_get(self, *args, **failing):
+        """failing: failures, error and status of the first apt-get calls.
+        Returns (exit status, stdout without the status line, stderr)."""
+        self.forget("apt-get.log", "sleep.log", "apt-failures", "apt-error")
+        if failing:
+            self.state("apt-failures", "%d %d\n" % (failing["failures"], failing.get("status", 100)))
+            self.state("apt-error", failing["error"])
+        result = self.bash('shift\nstatus=0\napt_get "$@" || status=$?\necho "status=${status}"\n', *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        m = re.search(r"^status=(\d+)\n\Z", result.stdout, re.M)
+        self.assertIsNotNone(m, result.stdout)
+        # The file that held apt-get's messages is gone.
+        self.assertEqual(os.listdir(self.box.tmp), [])
+        return int(m.group(1)), result.stdout[:m.start()], result.stderr
+
+    def calls(self):
+        return self.box.calls("apt-get")
+
+    def test_it_waits_for_the_dpkg_lock_and_asks_nothing(self):
+        # DPkg::Lock::Timeout makes apt-get install wait for dpkg's lock.
+        self.assertEqual(self.apt_get("install", "-y", "docker-ce", "jq"), (0, APT_DONE, ""))
+        self.assertEqual(self.calls(), ["apt-get -o DPkg::Lock::Timeout=600 install -y docker-ce jq "
+                                        "[DEBIAN_FRONTEND=noninteractive]"])
+        self.assertEqual(self.box.calls("sleep"), [])
+
+    def test_update_waits_for_the_lock_of_the_package_lists(self):
+        # apt-get update doesn't wait for it, whatever the timeout: it fails
+        # at once, twice here, and the third call gets the lock.
+        status, out, err = self.apt_get("update", failures=2, error=LISTS_LOCK)
+        self.assertEqual(status, 0)
+        self.assertEqual(out, (APT_OUT + apt_wait_line("update", LISTS_LOCK)) * 2 + APT_DONE)
+        self.assertEqual(err, LISTS_LOCK * 2)
+        self.assertEqual(self.calls(), ["apt-get -o DPkg::Lock::Timeout=600 update "
+                                        "[DEBIAN_FRONTEND=noninteractive]"] * 3)
+        self.assertEqual(self.box.calls("sleep"), ["sleep 10", "sleep 10"])
+
+    def test_install_is_tried_again_when_its_own_wait_ended(self):
+        status, out, err = self.apt_get("install", "-y", "jq", failures=1, error=DPKG_LOCK)
+        self.assertEqual((status, err), (0, DPKG_LOCK))
+        self.assertEqual(out, APT_OUT + apt_wait_line("install", DPKG_LOCK) + APT_DONE)
+        self.assertEqual(len(self.calls()), 2)
+        self.assertEqual(self.box.calls("sleep"), ["sleep 10"])
+
+    def test_another_error_returns_at_once(self):
+        for error, status in (("E: Unable to locate package nosuchpackage\n", 100),
+                              ("E: Failed to fetch http://archive.ubuntu.com/ubuntu/dists/noble/InRelease\n", 100),
+                              ("E: Sub-process /usr/bin/dpkg returned an error code (1)\n", 1)):
+            with self.subTest(error=error):
+                self.assertEqual(self.apt_get("install", "-y", "nosuchpackage", failures=9, error=error, status=status),
+                                 (status, APT_OUT, error))
+                self.assertEqual(len(self.calls()), 1)
+                self.assertEqual(self.box.calls("sleep"), [])
+
+    def test_a_lock_that_is_held_for_10_minutes_returns_the_error(self):
+        status, out, err = self.apt_get("update", failures=999, error=LISTS_LOCK)
+        self.assertEqual(status, 100)
+        # 60 waits of 10 s, then one last call.
+        self.assertEqual(len(self.calls()), 61)
+        self.assertEqual(self.box.calls("sleep"), ["sleep 10"] * 60)
+        self.assertEqual(out, (APT_OUT + apt_wait_line("update", LISTS_LOCK)) * 60 + APT_OUT)
+        self.assertEqual(err, LISTS_LOCK * 61 + "[monitoring-install][WARN] apt-get update: another apt or dpkg "
+                                                "process still holds a lock after 10 minutes\n")
+
+    def test_no_script_of_the_installer_calls_apt_get_itself(self):
+        # Each call that did was a boot that failed while another apt
+        # process ran. apt_get's own call is the one in the function.
+        for rel in APT_FILES:
+            with self.subTest(file=rel):
+                text = q.read(os.path.join(q.REPO, rel))
+                if rel == "installer/common.sh":
+                    text = text.replace(function_text(rel, "apt_get"), "")
+                code = [line for line in text.split("\n") if not line.lstrip().startswith("#")]
+                self.assertEqual([line for line in code if re.search(r"(^|[^\w-])apt-get\b", line)], [])
+                if rel.startswith("installer/os/ubuntu"):
+                    self.assertEqual(len([line for line in code if re.match(r"apt_get (update|install) ", line + " ")]),
+                                     4)
 
 
 # docker compose version --short prints $STUB/compose-version, or fails
