@@ -268,8 +268,11 @@ services:
       # The image reads /config/config.yml. A directory, not the file alone:
       # the container then sees the file that the installer's tar replaces,
       # where a single-file mount keeps the old file. The changed volume
-      # also makes Compose recreate this container once, at the upgrade to
-      # the first release with this mount.
+      # also made Compose recreate this container once, at the upgrade to
+      # the first release with this mount, which is how that release's
+      # config.yml took effect. The exporter reads the file when it starts,
+      # and nothing restarts it at an upgrade: a later release that changes
+      # config.yml alone must also restart this container.
       - '__MONITORING_HOME__/cloudwatch-exporter:/config:ro'
       - '/run/prometheus-ec2-creds:/run/prometheus-ec2-creds:ro'
       - '/etc/aws-parallelcluster-monitoring/aws:/etc/aws-parallelcluster-monitoring/aws:ro'

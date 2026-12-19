@@ -17,6 +17,12 @@
 //
 // The admin password is read from Parameter Store with the AWS CLI into
 // memory. It is never printed and never written to a file.
+//
+// The script sends that password to https://localhost:<port> and doesn't
+// check the server's certificate, because nginx's is self-signed. So
+// whatever listens on that port gets the password. --port must be the
+// local port of your own SSM port forward, and that port forward must be
+// open when the script runs.
 "use strict";
 
 const { execFileSync } = require("child_process");
@@ -31,7 +37,10 @@ the monitoring stack.
 
   --port <local port>          The local port of an SSM port forward to port
                                443 of the head or login node. connect.sh
-                               prints the command that opens it.
+                               prints the command that opens it. The script
+                               sends the admin password to this port without
+                               checking the certificate: it must be your own
+                               port forward, and open.
   --password-parameter <name>  The Parameter Store name of the Grafana admin
                                password, such as
                                /parallelcluster/<cluster-name>/grafana/admin-password.

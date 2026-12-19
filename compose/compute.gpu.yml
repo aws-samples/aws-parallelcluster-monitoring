@@ -73,7 +73,11 @@ services:
     # would hide the files that the image keeps there. When a release
     # changes this command or this mount, Compose recreates nvidia-dcgm at
     # the installer's next run on the node, and dcgm-exporter then reads
-    # the new counters file.
+    # the new counters file. dcgm-exporter reads the file only when it
+    # starts. A release that changes counters.csv alone takes effect at
+    # the installer's next run only because the installer restarts Docker
+    # on a GPU node at every run (installer/install.sh): without that
+    # restart, such a release must restart this container.
     command:
       - "-f"
       - "/etc/aws-parallelcluster-monitoring/dcgm/counters.csv"

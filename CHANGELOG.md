@@ -14,13 +14,17 @@ and GPU Node Details opened on a terminated instance after a node was
 replaced. Compute Node Details, RES Node Details, HeadNode Details and GPU
 Node Details are rebuilt: every panel has a unit, where 67 panels showed raw
 numbers. A `Name` tag in a ParallelCluster cluster's `Tags` no longer hides
-the head node from Cluster Costs and from the rules. The stack also asks
-less of Amazon CloudWatch: the Cluster Logs dashboard no longer refreshes on
+the head node from Cluster Costs and from the rules. The stack's requests to
+Amazon CloudWatch change: the Cluster Logs dashboard no longer refreshes on
 its own, and the Storage dashboard's exporter lists the metrics every 10
-minutes instead of every minute. Upgrade every ParallelCluster head node and
-AWS PCS login node. GPU compute nodes count XID errors once they run this
-release: upgrade them too, or replace them. Other compute nodes need
-nothing.
+minutes instead of every minute. The exporter now also asks for the
+utilization of each file server and storage target of an FSx for Lustre file
+system, so it sends fewer requests than v3.4.4 where these file systems are
+small, and more where they are large: see the Upgrade notes. Upgrade every
+ParallelCluster head node and AWS PCS login node. GPU compute nodes count
+XID errors once they run this release: replace them, or upgrade them too.
+The upgrade restarts Docker on a GPU compute node, so drain the node first.
+Other compute nodes need nothing.
 
 ### Fixed
 
@@ -38,10 +42,17 @@ nothing.
   container and no other. Grafana loads the new dashboards under their old
   addresses, Prometheus reloads its configuration and its rules, and the
   Slurm snapshot writes its new series at its next run, within a minute. As
-  on every run, nginx gets a new self-signed certificate. On a GPU compute
-  node, it recreates the nvidia-dcgm container and no other. From v3.4.3 or
+  on every run, nginx gets a new self-signed certificate. From v3.4.3 or
   earlier, the Upgrade notes of the releases in between apply too. `latest`
   resolves to vNEXT once it is released.
+
+  On a GPU compute node, the installer restarts Docker, as at every run
+  there, and Compose then recreates the nvidia-dcgm container and no other.
+  The restart of Docker stops every container on the node. node-exporter
+  and nvidia-dcgm start again by themselves. A container that a job started
+  with `docker run` stops, and doesn't start again. So drain the node before
+  the upgrade, or run it while no job uses Docker on the node, or replace
+  the node instead.
 - **Verify**, after the upgrade, on the head or login node:
 
   ```bash
@@ -379,15 +390,25 @@ nothing.
   scans the cluster's whole log group over the time range: a visible tab
   ran 8 to 14 scans a minute. Its last panel is "All streams of the
   cluster's log group". The panels and their queries are unchanged.
-- **The CloudWatch exporter sends fewer requests.** It lists the metrics
-  every 10 minutes, with 17 `ListMetrics` requests, where it sent 18 every
-  minute. It asks for three EFS storage classes, where it asked for six,
-  and no longer for `TotalIOBytes`, which no panel reads. It now also asks
-  for the utilization of each file server and storage target of an FSx for
-  Lustre file system: one request a minute for each. In one Region with
-  seven file systems, v3.4.4 sent 75 requests a minute. The README's
+- **The CloudWatch exporter sends other requests: fewer to list the metrics
+  and for EFS, more for FSx for Lustre.** It lists the metrics every 10
+  minutes, with 17 `ListMetrics` requests, where it sent 18 every minute.
+  For an EFS file system it asks for three storage classes, where it asked
+  for six, and no longer for `TotalIOBytes`, which no panel reads: up to 9
+  requests a minute, where it sent up to 13. For an FSx for Lustre file
+  system it now also asks for the utilization of each file server and
+  storage target, with one request a minute for each. These requests give
+  the four utilization panels their data. Up to v3.4.4 the exporter asked
+  for these metrics by file system, found none and sent no such request. So
+  the total depends on the size of the Region's FSx for Lustre file
+  systems. The exporter sends fewer requests than v3.4.4 while these file
+  systems have fewer than about 16 file servers and storage targets
+  together, plus up to 4 for each EFS file system, and more beyond that. A
+  Persistent 2 file system of 2.4 TiB has 5. In one Region with seven file
+  systems, v3.4.4 sent 75 requests a minute. The README's
   [What the stack costs in CloudWatch](README.md#what-the-stack-costs-in-cloudwatch)
-  gives the requests for each file system.
+  gives the requests for each file system, an example for a large one, and
+  the way to leave the utilization metrics out.
 - **Storage.** Besides the figures under Fixed: FSx IOPS has the unit
   IOPS, and a new text panel at the top, About these figures, moves the
   other panels down.
@@ -450,7 +471,8 @@ nothing.
   - a new section,
     [What the stack costs in CloudWatch](README.md#what-the-stack-costs-in-cloudwatch),
     gives the Logs Insights scans of Cluster Logs and the requests of the
-    CloudWatch exporter, and how to measure both;
+    CloudWatch exporter, how to measure both, and how to leave out the
+    exporter's utilization requests;
   - the native Slurm metrics section says which job panels read 0 with the
     Slurm exporter: Jobs Completed, Jobs Failed and Failed (recent);
   - the AWS PCS quickstart says that only the login node that runs the
@@ -480,15 +502,23 @@ nothing.
   holds for Amazon RES desktops with GPUs, which are the GPUs of the fleet
   RES: a new desktop installs the release that its launch script names, and
   a running desktop needs that script's command run again.
+- **The upgrade restarts Docker on a GPU compute node,** as every run of
+  the installer does there. Every container on the node stops.
+  node-exporter and nvidia-dcgm start again by themselves, and a container
+  that a job started with `docker run` doesn't. Before you run the upgrade
+  on a GPU compute node, drain it, or make sure that no job uses Docker on
+  it. Or replace the node instead of upgrading it. On a RES desktop with a
+  GPU, the installer restarts Docker in the same way.
 - **Clusters pinned to an older tag** keep the issues above: earlier tags
   are not changed. Move the pin to vNEXT, in the Script URL and in Args (on
   AWS PCS, in the node lifecycle action or the user data), and run the
   upgrade on the running head or login node.
 - **The upgrade recreates the cloudwatch-exporter container** on a head or
   login node, because its configuration is now mounted as a directory, and
-  no other container from v3.4.4. On a GPU compute node it recreates the
-  nvidia-dcgm container, because its counters file is now mounted as a
-  directory, and no other. From v3.4.3 or earlier, the Upgrade notes of the
+  no other container from v3.4.4. On a GPU compute node Compose recreates
+  the nvidia-dcgm container, because its counters file is now mounted as a
+  directory, and no other. The restart of Docker, above, also stops and
+  starts node-exporter. From v3.4.3 or earlier, the Upgrade notes of the
   releases in between apply too.
 - **For up to a minute after the upgrade,** on AWS PCS and on
   ParallelCluster with native metrics, CPUs Allocated, CPUs Idle and CPU
@@ -554,6 +584,23 @@ nothing.
 - **The Storage dashboard still lists every FSx for Lustre and EFS file
   system of the Region** that has CloudWatch data, the file systems of
   other clusters included, and the exporter still asks for all of them.
+- **The CloudWatch exporter's requests change, and with large FSx for
+  Lustre file systems it sends more than v3.4.4.** For each monitoring node
+  and minute, `ListMetrics` went from 18 requests to 1.7, and each EFS file
+  system from up to 13 requests to up to 9. Each FSx for Lustre file system
+  went from 7 requests to 7 plus one for each of its file servers and
+  storage targets, which the four utilization panels need. So the exporter
+  sends more requests than v3.4.4 once the Region's FSx for Lustre file
+  systems have more than about 16 file servers and storage targets
+  together, plus up to 4 for each EFS file system. A Persistent 2 file
+  system of 2.4 TiB has 5. A file system of 96 TiB with one object storage
+  server for each 2.4 TiB, and two storage targets for each server, has
+  more than 120: more than 5 million requests in 30 days for each
+  monitoring node, for its utilization metrics alone. CloudWatch bills each
+  request. The README's
+  [What the stack costs in CloudWatch](README.md#what-the-stack-costs-in-cloudwatch)
+  says how to measure the requests, and how to leave the three utilization
+  metrics out when they cost more than the four panels are worth to you.
 - **A change of `cloudwatch-exporter/config.yml` needs a restart of the
   container:** the exporter reads the file when it starts.
 - **On ParallelCluster, `instance_name` comes from the tag

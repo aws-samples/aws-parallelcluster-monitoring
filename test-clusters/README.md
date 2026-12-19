@@ -96,7 +96,9 @@ binary when it finds none.
    the GPU node, and pending jobs.
 2. Open the SSM port forward that `connect.sh` prints, and leave it open.
    Its local port is 8443 for the ParallelCluster cluster and 8444 for the
-   AWS PCS cluster.
+   AWS PCS cluster. The script sends the Grafana admin password to that
+   port, so check that the port forward is yours and open before the next
+   step.
 3. From the top of the checkout, run the script with that port and with the
    name of the password's parameter, which `connect.sh` also prints:
 
@@ -116,6 +118,12 @@ What the script does:
   the AWS CLI. It never prints the password and never writes it to a file.
   It signs in with a POST to `/grafana/login`, and accepts nginx's
   self-signed certificate.
+- **It sends the admin password to `https://localhost:<port>` without
+  checking the certificate.** Whatever listens on that local port gets the
+  password. With your SSM port forward open, that is nginx on the node.
+  Without it, on a workstation that others use, it is the process that took
+  the port. So give `--port` only the port of your own port forward, while
+  it is open.
 - **It opens each page in headless Chrome,** 1920 px wide. The Grafana pages
   are in kiosk mode, without Grafana's menus. Each dashboard gets a fixed
   time range that ends when the script starts, and its image ends below its

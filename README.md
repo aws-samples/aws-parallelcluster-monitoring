@@ -1093,9 +1093,28 @@ For example, a Region with one FSx for Lustre file system that has one
 metadata server, one object storage server and three storage targets, and one
 EFS file system in use, makes 12 + 9 = 21 `GetMetricStatistics` requests a
 minute and 1.7 `ListMetrics` requests a minute. That is about 980,000
-requests in 30 days for each monitoring node. Up to v3.4.4 the exporter sent
-18 `ListMetrics` requests every minute, and asked for one more EFS metric and
-three more EFS storage classes.
+requests in 30 days for each monitoring node. A Persistent 2 file system of
+2.4 TiB is such a file system: its three storage targets are one metadata
+target and two object storage targets.
+
+Up to v3.4.4 the exporter sent no request for file servers and storage
+targets, and the Storage dashboard's four utilization panels had no data. It
+sent 18 `ListMetrics` requests every minute, and asked for one more EFS
+metric and three more EFS storage classes. So the exporter now sends fewer
+requests than v3.4.4 where the Region's FSx for Lustre file systems are
+small, and more where they are large: more once these file systems have more
+than about 16 file servers and storage targets together, plus up to 4 for
+each EFS file system.
+
+These requests grow with the size of a file system. FSx for Lustre gives a
+Persistent 2 file system without EFA one object storage server for each
+2.4 TiB of storage
+([IP addresses for file systems](https://docs.aws.amazon.com/fsx/latest/LustreGuide/using-fsx-lustre.html#ip-addesses-for-fs)
+in the FSx for Lustre User Guide). With two object storage targets for each
+server, as the file system above has, a file system of 96 TiB has 40 object
+storage servers and 80 object storage targets, besides its metadata servers
+and targets. That is more than 120 requests a minute for its utilization
+metrics: more than 5 million requests in 30 days for each monitoring node.
 
 To measure the requests, read the exporter's own counter on the head or
 login node, twice, 10 minutes apart:
@@ -1109,6 +1128,25 @@ request and namespace, such as
 `cloudwatch_requests_total{action="getMetricStatistics",namespace="AWS/FSx",} 189.0`.
 The difference between the two readings is the number of requests in 10
 minutes.
+
+To leave the utilization requests out, when they cost more than the four
+utilization panels are worth to you, take the three utilization metrics out
+of the exporter's configuration on the head or login node. In
+`/opt/aws-parallelcluster-monitoring/cloudwatch-exporter/config.yml`, delete
+the entries whose `aws_metric_name` is `DiskIopsUtilization`,
+`FileServerDiskThroughputUtilization` and `CPUUtilization`: each entry goes
+from its `- aws_namespace: AWS/FSx` line to the blank line after it. Then
+restart the exporter, which reads the file only when it starts:
+
+```bash
+sudo docker restart cloudwatch-exporter
+```
+
+CPU Utilization, Disk IOPS Util %, FSx Disk Throughput Utilization % and FSx
+CPU Utilization % then read "No data". The other panels don't change. An
+upgrade puts the release's file back, and doesn't restart the exporter. So
+the exporter keeps your configuration until it next starts, and then reads
+the release's file. Make the change again after each upgrade.
 
 ### Prices
 
