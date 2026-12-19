@@ -159,9 +159,9 @@ Scheduling:
 > one release, `vNEXT`, in two places: in the address of `post-install.sh`
 > and as its argument. The script and the tree that it installs then come
 > from that release, and every node installs it at every boot. A release
-> tag can't be moved and a published release can't be changed, so the
-> version always means the same code. A cluster stays on its release until
-> you move it to a newer one:
+> tag can't be moved, and the tag and the files of a release are locked
+> when it is published, so the version always means the same code. A
+> cluster stays on its release until you move it to a newer one:
 >
 > - **The head or login node.** Run the upgrade command that the newer
 >   release's section of [CHANGELOG.md](CHANGELOG.md) prints, on the node.

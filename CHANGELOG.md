@@ -381,12 +381,19 @@ Compute nodes need nothing.
   latest release held at that moment. Whoever could push to `main`, move a
   tag or edit a release changed it for every cluster created from the docs,
   without a change on the cluster's side.
-  - **Affected.** Clusters created from the docs of v2.6.1 to v3.4.4. The
-    docs of v2.0 to v2.6 named a release tag.
+  - **Affected.** Clusters created from the docs of v2.6.1 to v3.4.4.
+    Clusters created from the docs of v0.9 and earlier installed from the
+    `main` branch too: v0.8-beta and v0.9 named `…/main/post-install.sh`
+    as the script, and v0.1-alpha to v0.8-beta installed the tree of the
+    `main` branch, which the head node downloaded once, when the cluster
+    was created. The README of v2.0 to v2.6 named a release tag, while the
+    example configuration of v2.0 and v2.1,
+    `parallelcluster-setup/pcluster.yaml`, named `…/main/post-install.sh`.
   - **The fix,** in two parts.
     - On GitHub, since 2026-12-18: a tag whose name starts with `v` can't
-      be moved or deleted, a published release can't be changed, and
-      `main` only takes commits whose CI checks passed.
+      be moved or deleted, the tag and the files of a release are locked
+      when it is published, and `main` only takes commits whose CI checks
+      passed.
     - In the docs: every snippet names this release, in the address of
       `post-install.sh` and as its argument. A node then installs the same
       code at every boot. `latest` stays documented as the other choice,
@@ -414,8 +421,11 @@ Compute nodes need nothing.
     installer downloads the Compose plugin from GitHub and runs it as
     root. Nothing checked the file. The installer now compares it with the
     SHA-256 of the pinned version, v5.8.1, for x86_64 and aarch64, and
-    stops the install on a mismatch. Affected: v2.0 to v3.4.4. A node that
-    already has a working Compose plugin keeps it.
+    stops the install on a mismatch. Affected: every release up to
+    v3.4.4. v2.0 to v3.4.4 downloaded the plugin on Amazon Linux 2 and
+    2023, and v0.9 and earlier downloaded the `docker-compose` 1.27.4
+    binary the same way, on every node. A node that already has a working
+    Compose plugin keeps it.
   - **The container images.** Five of the seven images named a version
     and no digest, so a tag that is pushed again would bring other content
     under the same name. Every image now names its version and the digest
@@ -494,8 +504,10 @@ Compute nodes need nothing.
     in the install, with its arguments. It now goes only to
     `/var/log/parallelcluster-monitoring-install.log`, which only root can
     read. Standard output has the installer's messages, and a failed
-    install prints the last 80 lines of those. Affected: every release up
-    to v3.4.4.
+    install prints the last 80 lines of those. Affected: v2.0 to v3.4.4.
+    In v0.3-beta to v0.9 the trace went to the file
+    `/tmp/monitoring-setup.log` on the node, and v0.1-alpha and v0.2-beta
+    ran without one.
   - **The new admin password was a command-line argument.** At the first
     install the installer passed the password to the AWS CLI as an
     argument, which every local account can read in the process list while
