@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: MIT-0
 #
 # Checks on every push to main, on every pull request and every week: lint,
-# the configuration files, the dashboards and the Markdown links, the unit
+# the configuration files, the dashboards (their links, and their panels'
+# units, schema, metric sources and rates) and the Markdown links, the unit
 # tests, and the installer, run in OS containers that have no network. They
 # need no AWS account and no secrets. Each step runs one command from the
 # repository root, so a check can be repeated locally with the same command;
@@ -137,6 +138,8 @@ jobs:
         run: python3 .github/ci/check-dashboards.py
       - name: Markdown links
         run: python3 .github/ci/check-markdown-links.py
+      - name: Dashboard panels (units, schema, metric sources, rate on counters)
+        run: python3 .github/ci/check-dashboard-panels.py
 
   cost-unit-tests:
     name: Cost collector unit tests (Python ${{ matrix.python }})

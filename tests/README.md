@@ -9,6 +9,7 @@ the command that CI uses. None needs an AWS account or a secret.
 | [Installer harness](#installer-harness) | `tests/installer/matrix.sh pr` | An x86_64 Linux host with Docker |
 | [Configuration files](#configuration-files-dashboards-and-links) | `.github/ci/check-configs.sh prometheus compose nginx cloudwatch` | Docker with the Compose plugin |
 | [Dashboards and links](#configuration-files-dashboards-and-links) | `python3 .github/ci/check-dashboards.py`, `python3 .github/ci/check-markdown-links.py` | Python 3 |
+| [Dashboard panels](#configuration-files-dashboards-and-links) | `python3 .github/ci/check-dashboard-panels.py` | Python 3 |
 | [Lint](#lint) | shellcheck, yamllint and actionlint | The three tools |
 | [Pinned versions](#pinned-versions) | `python3 .github/ci/check-pins.py images`, `python3 .github/ci/check-pins.py upstream` | Docker with buildx, git, and the network |
 
@@ -177,6 +178,7 @@ rm -r "${XDG_CACHE_HOME:-$HOME/.cache}/aws-parallelcluster-monitoring-tests"
 .github/ci/check-configs.sh prometheus compose nginx cloudwatch
 python3 .github/ci/check-dashboards.py
 python3 .github/ci/check-markdown-links.py
+python3 .github/ci/check-dashboard-panels.py
 ```
 
 `check-configs.sh` renders the Prometheus, Compose, nginx and
@@ -184,6 +186,29 @@ cloudwatch-exporter configurations as the installer does and checks each
 with the image that `compose/head.yml` pins for it. Its header lists the
 checks. It needs Docker with the Compose plugin; `COMPOSE=<path>` names
 another Compose binary.
+
+`check-dashboard-panels.py` reads every panel of the dashboards and fails
+on five kinds of mistake:
+
+- **import**: the metadata of a dashboard imported from grafana.com
+  (`gnetId`, `__inputs`, `__requires`);
+- **schema**: a panel key of an old Grafana schema, such as `yaxes` or
+  `styles`;
+- **unit**: a stat, gauge, bar gauge, time series or pie chart panel, or a
+  table's value column, without a unit (counts use `none`);
+- **source**: a metric name that nothing in this repository produces. The
+  producers are the recording rules, the Slurm snapshot and the cost
+  collector, node_exporter, the DCGM counters, the CloudWatch exporter's
+  metrics, Prometheus's own series, and the lists of the Slurm exporter's
+  and of Slurm's own names in `.github/ci/metric-names/`;
+- **rate**: `rate()`, `irate()` or `increase()` over a series that isn't a
+  counter.
+
+Its baseline, `.github/ci/check-dashboard-panels.baseline`, lists the
+violations that the dashboards had when the check was added, one per line.
+The check fails on a violation that the baseline doesn't list and on a line
+that no longer occurs, so a fix deletes the lines of what it fixes.
+`--no-baseline` reports every violation.
 
 ## Lint
 

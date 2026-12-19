@@ -1,0 +1,51 @@
+# The metric names that prometheus-slurm-exporter 1.8.0 serves with the
+# flags of prometheus-slurm-exporter/slurm_exporter.service. They were read
+# from the exporter's /metrics on a ParallelCluster 3.16.3 head node with
+# Amazon Linux 2023, Slurm 25.11.8 and running jobs.
+# .github/ci/check-dashboard-panels.py takes these names as produced.
+# Read them again, and rename the file, when installer/common.sh changes the
+# exporter's version or when the unit's flags change.
+slurm_account_job_state_cpu_alloc
+slurm_account_job_state_mem_alloc
+slurm_account_job_state_total
+slurm_backfill_cycle_count
+slurm_backfill_cycle_counter
+slurm_backfill_job_count
+slurm_backfill_last_depth
+slurm_backfill_last_depth_try_sched
+slurm_cpu_load
+slurm_cpus_idle
+slurm_cpus_per_state
+slurm_cpus_total
+slurm_daemon_thread_count
+slurm_dbd_agent_queue_size
+slurm_diag_scrape_duration
+slurm_diag_scrape_error
+slurm_feature_cpu_alloc
+slurm_feature_mem_alloc
+slurm_feature_total
+slurm_job_scrape_duration
+slurm_mem_alloc
+slurm_mem_free
+slurm_mem_real
+slurm_node_count_per_state
+slurm_node_scrape_duration
+slurm_node_scrape_error
+slurm_partition_alloc_cpus
+slurm_partition_cpu_load
+slurm_partition_free_mem
+slurm_partition_idle_cpus
+slurm_partition_job_state_total
+slurm_partition_node_count
+slurm_partition_real_mem
+slurm_partition_total_cpus
+slurm_partition_weight
+slurm_pending_reason_total
+slurm_rpc_msg_type_avg_time
+slurm_rpc_msg_type_count
+slurm_rpc_msg_type_total_time
+slurm_rpc_user_count
+slurm_rpc_user_total_time
+slurm_user_cpu_alloc
+slurm_user_mem_alloc
+slurm_user_state_total
