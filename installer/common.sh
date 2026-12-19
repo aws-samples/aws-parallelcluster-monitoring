@@ -1436,6 +1436,77 @@ installing_component() {
 }
 
 # ---------------------------------------------------------------------------
+# Print the version of the tree that this node installed: installed_ref.
+# The first of:
+#   1. ${MONITORING_HOME}/.installed-ref, which post-install.sh writes after
+#      it extracted the tree: the release tag, or the branch of an install
+#      from a branch.
+#   2. MONITORING_REF of ${MONITORING_HOME}/.ami-bake, the marker of a tree
+#      that parallelcluster-setup/build-ami.sh baked into a custom AMI, on a
+#      node that boots with --offline. post-install.sh keeps only one of the
+#      two: a download removes the marker, and --offline the recorded ref.
+#   3. unknown, for a tree that was put there in another way.
+# The version becomes a label value in a file that node_exporter reads, so
+# only letters, digits and . _ / @ + - count, 128 at most: anything else is
+# unknown, with a warning.
+# ---------------------------------------------------------------------------
+installed_ref() {
+    local recorded="${MONITORING_HOME}/.installed-ref" marker="${MONITORING_HOME}/.ami-bake" source ref=""
+    local re='^[A-Za-z0-9._/@+-]{1,128}$'
+    if [[ -r "${recorded}" ]]; then
+        source="${recorded}"
+        IFS= read -r ref < "${recorded}" || true
+    elif [[ -r "${marker}" ]]; then
+        source="${marker}"
+        ref="$(sed -n 's/^MONITORING_REF=//p' "${marker}" | head -n 1)" || ref=""
+    else
+        echo unknown
+        return 0
+    fi
+    if [[ ! "${ref}" =~ ${re} ]]; then
+        warn "${source} names no version (letters, digits and . _ / @ + -, 128 characters at most): this node reports the version unknown"
+        ref=unknown
+    fi
+    echo "${ref}"
+}
+
+# ---------------------------------------------------------------------------
+# Export the version that this node installed, for Prometheus:
+#   write_version_metric
+# installer/install.sh calls it at the end of every install that succeeds,
+# on every node. It writes
+#   aws_parallelcluster_monitoring_info{version="<installed_ref>"} 1
+# to VERSION_TEXTFILE, in the directory that node_exporter's textfile
+# collector reads, next to the collectors' files: through a temporary file,
+# which node_exporter doesn't read, and with mode 0644, because
+# node_exporter runs as nobody. The Monitoring Health dashboard shows the
+# versions, and the MonitoringVersionSkew alert
+# (prometheus/rules/monitoring-health.yml) lists the compute nodes that are
+# not on the version of the head or login node, or that report none, as a
+# node of a release before this metric does.
+# The stack works without the file, so a failure is a warning.
+# ---------------------------------------------------------------------------
+readonly VERSION_TEXTFILE=/var/lib/prometheus/node-exporter/monitoring_version.prom
+write_version_metric() {
+    local ref tmp=""
+    ref="$(installed_ref)"
+    if mkdir -p "${VERSION_TEXTFILE%/*}" \
+        && tmp="$(mktemp "${VERSION_TEXTFILE}.XXXXXX")" \
+        && printf '%s\n' \
+            "# HELP aws_parallelcluster_monitoring_info The version of aws-parallelcluster-monitoring that this node installed: a release tag, or the branch of an install from a branch." \
+            "# TYPE aws_parallelcluster_monitoring_info gauge" \
+            "aws_parallelcluster_monitoring_info{version=\"${ref}\"} 1" > "${tmp}" \
+        && chmod 0644 "${tmp}" \
+        && mv -f "${tmp}" "${VERSION_TEXTFILE}"; then
+        log "Monitoring version of this node: ${ref} (${VERSION_TEXTFILE}, for Prometheus)"
+        return 0
+    fi
+    if [[ -n "${tmp}" ]]; then rm -f "${tmp}"; fi
+    warn "Could not write ${VERSION_TEXTFILE}: Prometheus doesn't get the monitoring version of this node, and the MonitoringVersionSkew alert lists a compute node without one"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
 # Print the registry that Docker pulls an image from:
 #   image_registry <image>
 # The part before the first "/" when it is a host name (it has a "." or a

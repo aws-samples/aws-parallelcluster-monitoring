@@ -557,6 +557,10 @@ use_baked_tree() {
 
 if [[ "${OFFLINE}" == 1 ]]; then
     use_baked_tree || exit 1
+    # The tree is the one that the AMI build baked, and the bake marker
+    # names its version: a ref that an earlier download recorded is not
+    # this tree's.
+    rm -f "${MONITORING_HOME}/.installed-ref"
     # installer/install.sh then downloads nothing, installs no package and
     # pulls no image.
     export MONITORING_OFFLINE=1
@@ -579,6 +583,10 @@ else
     rm -f "${MONITORING_HOME}/.ami-bake"
     tar xzf "${TARBALL}" -C "${MONITORING_HOME}" --strip-components 1
     rm -f "${TARBALL}"
+    # The version of the tree that is there now: the tag, or the branch of
+    # an install from a branch. installer/install.sh exports it for
+    # Prometheus (write_version_metric in installer/common.sh).
+    printf '%s\n' "${REF}" > "${MONITORING_HOME}/.installed-ref"
 fi
 
 chown -R "${CLUSTER_USER}:${CLUSTER_USER}" "${MONITORING_HOME}"

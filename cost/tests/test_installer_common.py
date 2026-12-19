@@ -22,6 +22,9 @@
                                 one: its sources, the saved file, NO_PROXY
   docker_proxy_fallback         the Docker daemon gets the proxy when a pull
                                 fails without it
+  installed_ref, write_version_metric
+                                the version that a node installed, for
+                                Prometheus
   xtrace_suspend, xtrace_restore
                                 what keeps secrets out of the install trace
 
@@ -2728,6 +2731,146 @@ class ProxyConsumersTest(unittest.TestCase):
 
     def test_post_install_reads_the_same_file(self):
         self.assertEqual(q.read(POST_INSTALL).count("    load_saved_proxy %s\n" % self.file), 1)
+
+
+VERSION_METRIC = "aws_parallelcluster_monitoring_info"
+VERSION_HEAD = ("# HELP aws_parallelcluster_monitoring_info The version of aws-parallelcluster-monitoring that this "
+                "node installed: a release tag, or the branch of an install from a branch.\n"
+                "# TYPE aws_parallelcluster_monitoring_info gauge\n")
+NO_VERSION = ("[monitoring-install][WARN] %s names no version (letters, digits and . _ / @ + -, 128 characters at "
+              "most): this node reports the version unknown\n")
+SLUG = "aws-samples/aws-parallelcluster-monitoring"
+
+
+class VersionMetricTest(CommonCase):
+    """installed_ref and write_version_metric, with MONITORING_HOME and
+    node_exporter's textfile directory in the sandbox."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.relocate(["installer/common.sh"], ["/var/lib/prometheus"])
+        self.home = os.path.join(self.box.dir, "home")
+        os.mkdir(self.home)
+        self.recorded = os.path.join(self.home, ".installed-ref")
+        self.marker = os.path.join(self.home, ".ami-bake")
+        self.textfiles = self.box.path("/var/lib/prometheus/node-exporter")
+        self.prom = os.path.join(self.textfiles, "monitoring_version.prom")
+
+    def ref(self):
+        return self.bash('MONITORING_HOME="$2"\ninstalled_ref\n', self.home, tree=self.box.tree)
+
+    def write(self):
+        return self.bash('MONITORING_HOME="$2"\nwrite_version_metric\necho "rc=$?"\n', self.home,
+                         tree=self.box.tree)
+
+    def bake(self, ref="v9.9"):
+        self.box.write(self.marker, "MONITORING_REF=%s\nMONITORING_REPO_SLUG=%s\n" % (ref, SLUG))
+
+    def sample(self, version):
+        return VERSION_HEAD + '%s{version="%s"} 1\n' % (VERSION_METRIC, version)
+
+    def test_the_ref_that_post_install_recorded(self):
+        for ref in ("v9.9", "main", "feature/gpu-options", "v9.9-rc.1", "release_9.9+build.7", "user@fix", "a",
+                    "x" * 128):
+            with self.subTest(ref=ref):
+                self.box.write(self.recorded, ref + "\n")
+                result = self.ref()
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, ref + "\n", ""))
+
+    def test_without_it_the_bake_marker_names_the_version(self):
+        # A node that boots from a custom AMI with --offline.
+        self.bake("v9.9")
+        result = self.ref()
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "v9.9\n", ""))
+
+    def test_the_recorded_ref_wins_over_the_marker(self):
+        self.bake("v9.9")
+        self.box.write(self.recorded, "v10.0\n")
+        self.assertEqual(self.ref().stdout, "v10.0\n")
+
+    def test_a_tree_that_post_install_did_not_install_is_unknown(self):
+        result = self.ref()
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "unknown\n", ""))
+
+    def test_a_value_that_is_no_version_is_unknown_with_a_warning(self):
+        cases = ((self.recorded, ""), (self.recorded, "\n"), (self.recorded, "v1 beta\n"),
+                 (self.recorded, 'v1"} 1\n'), (self.recorded, "v1\\\n"), (self.recorded, "x" * 129 + "\n"),
+                 (self.recorded, "v1;id\n"), (self.recorded, "$(id)\n"), (self.recorded, "\nv1\n"),
+                 (self.marker, "MONITORING_REF=\n"), (self.marker, "MONITORING_REF=a b\n"),
+                 (self.marker, "MONITORING_REPO_SLUG=%s\n" % SLUG), (self.marker, ""))
+        for path, text in cases:
+            with self.subTest(file=os.path.basename(path), text=text):
+                for other in (self.recorded, self.marker):
+                    if os.path.exists(other):
+                        os.remove(other)
+                self.box.write(path, text)
+                result = self.ref()
+                self.assertEqual((result.returncode, result.stdout), (0, "unknown\n"))
+                self.assertEqual(result.stderr, NO_VERSION % path)
+
+    def test_only_the_first_line_of_each_file_counts(self):
+        self.box.write(self.recorded, "v1\nv2\n")
+        self.assertEqual(self.ref().stdout, "v1\n")
+        os.remove(self.recorded)
+        self.box.write(self.marker, "MONITORING_REPO_SLUG=%s\nMONITORING_REF=v3\nMONITORING_REF=v4\n" % SLUG)
+        self.assertEqual(self.ref().stdout, "v3\n")
+
+    def test_the_metric_is_written_for_node_exporter(self):
+        self.box.write(self.recorded, "v9.9\n")
+        result = self.write()
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(result.stdout, "[monitoring-install] Monitoring version of this node: v9.9 (%s, for "
+                                        "Prometheus)\nrc=0\n" % self.prom)
+        self.assertEqual(q.read(self.prom), self.sample("v9.9"))
+        # node_exporter runs as nobody, and reads only *.prom files.
+        self.assertEqual(stat.S_IMODE(os.stat(self.prom).st_mode), 0o644)
+        self.assertEqual(os.listdir(self.textfiles), ["monitoring_version.prom"])
+
+    def test_it_replaces_the_file_of_an_earlier_install_and_no_other(self):
+        self.box.write(self.prom, self.sample("v9.8"), 0o600)
+        other = self.box.write(os.path.join(self.textfiles, "efa.prom"), "node_amazonefa_rx_bytes 1\n")
+        self.box.write(self.recorded, "v9.9\n")
+        self.assertEqual(self.write().returncode, 0)
+        self.assertEqual(q.read(self.prom), self.sample("v9.9"))
+        self.assertEqual(stat.S_IMODE(os.stat(self.prom).st_mode), 0o644)
+        self.assertEqual(q.read(other), "node_amazonefa_rx_bytes 1\n")
+        self.assertEqual(sorted(os.listdir(self.textfiles)), ["efa.prom", "monitoring_version.prom"])
+
+    def test_the_version_of_the_bake_marker_and_unknown_are_written_too(self):
+        self.assertEqual(self.write().stdout.split("\n")[-2], "rc=0")
+        self.assertEqual(q.read(self.prom), self.sample("unknown"))
+        self.bake("v9.9")
+        self.write()
+        self.assertEqual(q.read(self.prom), self.sample("v9.9"))
+
+    def test_a_value_that_is_no_version_never_reaches_the_file(self):
+        # A quote would end the label, and a newline would start a series.
+        self.box.write(self.recorded, 'v1"} 1\nup{job="ec2_instances\n')
+        result = self.write()
+        self.assertEqual(result.stderr, NO_VERSION % self.recorded)
+        self.assertEqual(q.read(self.prom), self.sample("unknown"))
+
+    def test_a_file_that_cannot_be_written_is_a_warning(self):
+        # The stack works without it. A file where the directory would be.
+        self.box.write(self.recorded, "v9.9\n")
+        self.box.write(self.textfiles, "")
+        result = self.write()
+        self.assertEqual(result.stdout, "rc=0\n")
+        self.assertIn("[monitoring-install][WARN] Could not write %s: Prometheus doesn't get the monitoring version "
+                      "of this node, and the MonitoringVersionSkew alert lists a compute node without one\n"
+                      % self.prom, result.stderr)
+
+    def test_the_file_is_in_the_directory_of_the_other_textfiles(self):
+        common = q.read(COMMON_SH)
+        files = dict(re.findall(r"^readonly (VERSION_TEXTFILE|INSTALL_FAILURE_TEXTFILE)=(\S+)$", common, re.M))
+        self.assertEqual(files["VERSION_TEXTFILE"], "/var/lib/prometheus/node-exporter/monitoring_version.prom")
+        self.assertEqual(os.path.dirname(files["VERSION_TEXTFILE"]),
+                         os.path.dirname(files["INSTALL_FAILURE_TEXTFILE"]))
+
+    def test_install_sh_writes_it_last_on_every_node(self):
+        # After the case of the node types, right before Done.
+        self.assertTrue(q.read(INSTALL_SH).endswith('\nwrite_version_metric\nlog "Done."\n'))
+        self.assertEqual(q.read(INSTALL_SH).count("write_version_metric"), 1)
 
 
 TRACED = r'''
