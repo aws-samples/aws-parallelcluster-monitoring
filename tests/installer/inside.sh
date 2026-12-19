@@ -558,6 +558,8 @@ role_checks() {
                 has_line "docker compose -f ${TREE}/compose/head.yml -p monitoring-head up -d" "${S}/docker-calls"
             stack_checks
             check "[${node_type}] compose config -q on compose/head.yml" compose_config "${TREE}/compose/head.yml"
+            check "[${node_type}] the tree has grafana/plugins and grafana/alerting, which Grafana reads at every start" \
+                test -d "${TREE}/grafana/plugins" -a -d "${TREE}/grafana/alerting"
             check "[${node_type}] log has 'Prometheus loaded the cluster_cost recording rules'" \
                 has_text 'Prometheus loaded the cluster_cost recording rules' "${LOG}"
             check "[${node_type}] systemctl-calls has 'enable --now cluster-cost.timer'" \

@@ -6,8 +6,9 @@ of a service in compose/head.yml. These tests run its scan and its table of
 listen addresses on strings and dicts, without Docker. They also run the
 installer's reload_nginx with bash and a stub docker, and check the
 directory of Grafana's socket, which the check can't see, how the installer
-creates it, the mode of nginx's TLS key, and the image pins of
-compose/*.yml: an exact version and a digest for every image.
+creates it, the mode of nginx's TLS key, the image pins of compose/*.yml
+(an exact version and a digest for every image), and the settings that keep
+Grafana from contacting grafana.com on its own.
 """
 import copy
 import glob
@@ -644,6 +645,69 @@ class ImagePinTest(unittest.TestCase):
                       "nginx:1.30.9-alpine@sha256:" + "f" * 64):
             with self.subTest(image=image):
                 self.assertIsNotNone(EXACT_IMAGE_RE.fullmatch(image))
+
+
+# The apps that Grafana downloads at its first start, next to Metrics
+# Drilldown, unless they are disabled.
+OTHER_APPS = ["grafana-advisor-app", "grafana-exploretraces-app", "grafana-lokiexplore-app", "grafana-pyroscope-app"]
+PREINSTALL_RE = re.compile(r"grafana-metricsdrilldown-app@\d+\.\d+\.\d+")
+
+
+def grafana_environment():
+    """{name: value} of the grafana service's environment in compose/head.yml."""
+    return dict(re.findall(r"^      - '([A-Z0-9_]+)=([^']*)'$", service_block(q.read(HEAD_YML), "grafana"), re.M))
+
+
+class GrafanaSettingsTest(unittest.TestCase):
+    """What Grafana does on its own unless compose/head.yml says otherwise:
+    it reports its usage to stats.grafana.org, asks grafana.com for newer
+    versions every 10 minutes, downloads five app plugins at whatever
+    version is current, sends its session cookie without the Secure
+    attribute, and logs two errors at every start because two provisioning
+    directories are missing."""
+
+    def setUp(self):
+        self.env = grafana_environment()
+
+    def test_no_usage_report_and_no_update_check(self):
+        for name in ("GF_ANALYTICS_REPORTING_ENABLED", "GF_ANALYTICS_CHECK_FOR_UPDATES",
+                     "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES", "GF_PLUGINS_PREINSTALL_AUTO_UPDATE"):
+            with self.subTest(setting=name):
+                self.assertEqual(self.env.get(name), "false")
+
+    def test_one_app_is_preinstalled_at_a_fixed_version(self):
+        self.assertIsNotNone(PREINSTALL_RE.fullmatch(self.env.get("GF_PLUGINS_PREINSTALL", "")),
+                             self.env.get("GF_PLUGINS_PREINSTALL"))
+        for value in ("", "grafana-metricsdrilldown-app", "grafana-metricsdrilldown-app@latest",
+                      "grafana-metricsdrilldown-app@3.4", "grafana-metricsdrilldown-app@3.4.0,grafana-pyroscope-app",
+                      "grafana-pyroscope-app@3.2.2"):
+            with self.subTest(value=value):
+                self.assertIsNone(PREINSTALL_RE.fullmatch(value))
+
+    def test_the_four_other_apps_are_not_loaded(self):
+        self.assertEqual(self.env.get("GF_PLUGINS_DISABLE_PLUGINS", "").split(","), OTHER_APPS)
+        self.assertNotIn(self.env["GF_PLUGINS_PREINSTALL"].split("@")[0], OTHER_APPS)
+
+    def test_the_session_cookie_is_secure(self):
+        self.assertEqual(self.env.get("GF_SECURITY_COOKIE_SECURE"), "true")
+        # Which holds only while nginx serves Grafana over HTTPS alone: the
+        # port 80 server redirects, and proxies nothing.
+        servers = re.findall(r"^server \{\n(.*?)^\}", q.read(NGINX_CONF), re.M | re.S)
+        self.assertEqual(len(servers), 2)
+        self.assertIn("listen 80 default_server;", servers[0])
+        self.assertIn("return 301 https://$host$request_uri;", servers[0])
+        self.assertNotIn("proxy_pass", servers[0])
+        self.assertIn("listen 443 ssl;", servers[1])
+        self.assertIn("location /grafana/ {", servers[1])
+
+    def test_the_two_provisioning_directories_exist(self):
+        # Grafana's provisioning directory is the tree's grafana directory.
+        self.assertIn("      - '__MONITORING_HOME__/grafana:/etc/grafana/provisioning'\n",
+                      service_block(q.read(HEAD_YML), "grafana"))
+        for name in ("plugins", "alerting"):
+            with self.subTest(directory=name):
+                # Only a file that Grafana doesn't read as provisioning.
+                self.assertEqual(os.listdir(os.path.join(q.REPO, "grafana", name)), ["README.md"])
 
 
 class ReloadNginxTest(unittest.TestCase):

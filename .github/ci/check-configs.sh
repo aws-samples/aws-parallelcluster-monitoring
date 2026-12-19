@@ -14,6 +14,7 @@
 #                test file; promtool check rules on the dashboards' queries
 #   compose      docker compose config on the rendered compose files, and
 #                the head node's listen addresses, Grafana's Unix socket,
+#                its outbound connections, apps and session cookie,
 #                Prometheus's configuration mount, credential-group grants,
 #                how the containers that call AWS get credentials, and the
 #                image pins
@@ -204,6 +205,25 @@ check_compose() {
     # shellcheck disable=SC2016  # the $ are the entrypoint's, for jq to compare
     expect head "grafana removes a stale socket, then starts as its image does" \
         '.services.grafana.entrypoint == ["/bin/sh","-c","rm -f \"$${GF_SERVER_SOCKET:?}\" && exec /run.sh \"$$@\"","grafana-entrypoint"]'
+    # Unless these settings say otherwise, Grafana reports its usage to
+    # stats.grafana.org, asks grafana.com for newer versions every 10
+    # minutes, and downloads five app plugins at whatever version is
+    # current. nginx serves Grafana over HTTPS only, so its session cookie
+    # is Secure.
+    expect head "grafana sends no usage report" \
+        '.services.grafana.environment.GF_ANALYTICS_REPORTING_ENABLED == "false"'
+    expect head "grafana checks for no newer Grafana version" \
+        '.services.grafana.environment.GF_ANALYTICS_CHECK_FOR_UPDATES == "false"'
+    expect head "grafana checks for no newer plugin version" \
+        '.services.grafana.environment.GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES == "false"'
+    expect head "grafana doesn't update the plugins that its image bundles" \
+        '.services.grafana.environment.GF_PLUGINS_PREINSTALL_AUTO_UPDATE == "false"'
+    expect head "grafana preinstalls one app, Metrics Drilldown, at a fixed version" \
+        '.services.grafana.environment.GF_PLUGINS_PREINSTALL | test("^grafana-metricsdrilldown-app@[0-9]+\\.[0-9]+\\.[0-9]+$")'
+    expect head "grafana loads none of the four other apps" \
+        '.services.grafana.environment.GF_PLUGINS_DISABLE_PLUGINS == "grafana-advisor-app,grafana-exploretraces-app,grafana-lokiexplore-app,grafana-pyroscope-app"'
+    expect head "grafana's session cookie is Secure" \
+        '.services.grafana.environment.GF_SECURITY_COOKIE_SECURE == "true"'
     # A directory, not prometheus.yml alone: the installer's reload must see
     # the files that tar and sed -i replace.
     expect head "prometheus reads the install tree's prometheus directory, read-only" \

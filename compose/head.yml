@@ -112,10 +112,31 @@ services:
       # can read both files in /run/grafana-secrets/ anyway.
       - 'GF_PLUGINS_FORWARD_HOST_ENV_VARS=cloudwatch'
       # Run the plugins that the image bundles. By default Grafana updates
-      # them from grafana.com when it starts (CloudWatch 12.11.3 to 12.11.5,
-      # for example), so the plugin that reads the AWS credentials would
-      # change without a new image pin.
+      # them from grafana.com when it starts (with Grafana 13.3.2, CloudWatch
+      # 12.11.3 to 12.11.5), so the plugin that reads the AWS credentials
+      # would change without a new image pin.
       - 'GF_PLUGINS_PREINSTALL_AUTO_UPDATE=false'
+      # By default Grafana also downloads five app plugins from grafana.com
+      # at its first start, at whatever version is current that day. No
+      # dashboard of the stack uses them. Only Metrics Drilldown stays, the
+      # Drilldown view of the Prometheus data, at a fixed version: Grafana
+      # downloads that version once, into the grafana-data volume, and moves
+      # a volume that holds another version to it. Bump it with the image.
+      - 'GF_PLUGINS_PREINSTALL=grafana-metricsdrilldown-app@3.4.0'
+      # The four other apps. A volume from an earlier release keeps their
+      # files, and Grafana doesn't load them.
+      - 'GF_PLUGINS_DISABLE_PLUGINS=grafana-advisor-app,grafana-exploretraces-app,grafana-lokiexplore-app,grafana-pyroscope-app'
+      # No usage report to stats.grafana.org, and no check on grafana.com
+      # for newer versions of Grafana and of the plugins, which Grafana runs
+      # every 10 minutes by default. After the one download above, Grafana
+      # opens no connection of its own to the internet.
+      - 'GF_ANALYTICS_REPORTING_ENABLED=false'
+      - 'GF_ANALYTICS_CHECK_FOR_UPDATES=false'
+      - 'GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false'
+      # nginx serves Grafana over HTTPS only (port 80 redirects), so the
+      # session cookie gets the Secure attribute: the browser then sends it
+      # over no plain HTTP connection.
+      - 'GF_SECURITY_COOKIE_SECURE=true'
     env_file:
       # Written by refresh-grafana-cognito.sh at install and at every boot,
       # from the optional Cognito parameter in SSM: GF_SERVER_ROOT_URL, the
