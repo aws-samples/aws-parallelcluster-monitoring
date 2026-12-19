@@ -16,6 +16,8 @@
   install_slurm_exporter        the checksum of the download that root runs
   download                      a download that fails first, or keeps failing
   apt_get                       apt-get while another process holds a lock
+  install_nvidia_container_toolkit
+                                the toolkit of a GPU node, once
   xtrace_suspend, xtrace_restore
                                 what keeps secrets out of the install trace
 
@@ -1374,8 +1376,9 @@ finish 0 200
 '''
 NO_ANSWER = "curl: (%d) no answer from the server (stub)"
 HTTP_ERROR = "curl: (22) The requested URL returned error: %d"
-# The scripts of the installer that install packages on Ubuntu.
-APT_FILES = ("installer/common.sh", "installer/os/ubuntu.sh")
+# The scripts that install packages on Ubuntu.
+APT_FILES = ("installer/common.sh", "installer/os/ubuntu.sh", "installer/install.sh",
+             "parallelcluster-setup/build-custom-ami-component.sh")
 # The files that hold a copy of download: post-install.sh and the AMI build
 # component run before the tree, and with it installer/common.sh, exists.
 DOWNLOAD_COPIES = ("installer/common.sh", "post-install.sh", "parallelcluster-setup/build-custom-ami-component.sh")
@@ -1631,6 +1634,128 @@ class AptGetTest(CommonCase):
                 if rel.startswith("installer/os/ubuntu"):
                     self.assertEqual(len([line for line in code if re.match(r"apt_get (update|install) ", line + " ")]),
                                      4)
+
+
+# nvidia-ctk, on a node that has the NVIDIA Container Toolkit.
+NVIDIA_CTK = '#!/bin/bash\necho "NVIDIA Container Toolkit CLI version 1.18.2"\necho "commit: stub"\n'
+# A package manager that fails: records its arguments, and exits 1.
+FAILING = '#!/bin/bash\necho "${0##*/} $*" >> "${STUB}/${0##*/}.log"\nexit 1\n'
+NVIDIA = "https://nvidia.github.io/libnvidia-container"
+TOOLKIT_INSTALL = "[monitoring-install] Installing nvidia-container-toolkit\n"
+
+
+class NvidiaToolkitTest(CommonCase):
+    """install_nvidia_container_toolkit, with stubs of curl, the package
+    managers and sleep. Its repository files go to a temp root."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.relocate(["installer/common.sh"], ["/etc/yum.repos.d", "/usr/share/keyrings",
+                                                    "/etc/apt/sources.list.d"])
+        self.box.stub("curl", CURL_SERVER)
+        self.box.stub("apt-get", APT_GET)
+        self.box.record("sleep", "dnf", "yum")
+        self.state("download", "deb https://nvidia.github.io/libnvidia-container/stable/deb/$(ARCH) /\n")
+        self.repo = self.box.path("/etc/yum.repos.d/nvidia-container-toolkit.repo")
+        self.keyring = self.box.path("/usr/share/keyrings/nvidia-container-toolkit-keyring.asc")
+        self.list = self.box.path("/etc/apt/sources.list.d/nvidia-container-toolkit.list")
+        for path in (self.repo, self.keyring, self.list):
+            os.makedirs(os.path.dirname(path))
+
+    def install(self, os_id):
+        result = self.bash('OS_ID="$2"\ninstall_nvidia_container_toolkit\n', os_id, tree=self.box.tree)
+        self.assertEqual(os.listdir(self.box.tmp), [])
+        return result
+
+    def package_calls(self):
+        return self.box.calls("dnf") + self.box.calls("yum") + self.box.calls("apt-get")
+
+    def needs_a_node_without_the_toolkit(self):
+        result = self.box.run(["bash", "-c", "command -v nvidia-ctk"])
+        if result.returncode == 0:
+            self.skipTest("this machine has nvidia-ctk: %s" % result.stdout.strip())
+
+    def test_a_node_that_has_the_toolkit_installs_nothing(self):
+        # A GPU AMI, or an earlier boot: no download and no package manager,
+        # on any operating system, and the node keeps the version it has.
+        self.box.stub("nvidia-ctk", NVIDIA_CTK)
+        for os_id in ("amzn", "rhel", "rocky", "ubuntu"):
+            with self.subTest(os=os_id):
+                result = self.install(os_id)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertEqual(result.stdout, "[monitoring-install] nvidia-container-toolkit is already installed "
+                                                "(NVIDIA Container Toolkit CLI version 1.18.2): not installing it "
+                                                "again\n")
+                self.assertEqual(self.box.calls("curl") + self.package_calls(), [])
+
+    def test_enterprise_linux_and_amazon_linux(self):
+        self.needs_a_node_without_the_toolkit()
+        for os_id in ("amzn", "rhel", "rocky", "almalinux", "centos"):
+            with self.subTest(os=os_id):
+                self.forget("curl.log", "dnf.log")
+                result = self.install(os_id)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, TOOLKIT_INSTALL, ""))
+                self.assertEqual(self.box.calls("curl"), [NVIDIA + "/stable/rpm/nvidia-container-toolkit.repo rc=0"])
+                self.assertEqual(q.read(self.repo), q.read(os.path.join(self.box.state, "download")))
+                self.assertEqual(self.package_calls(), ["dnf -y install nvidia-container-toolkit"])
+
+    def test_yum_where_dnf_fails(self):
+        # Amazon Linux 2 has no dnf.
+        self.needs_a_node_without_the_toolkit()
+        self.box.stub("dnf", FAILING)
+        result = self.install("amzn")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.package_calls(), ["dnf -y install nvidia-container-toolkit",
+                                                "yum -y install nvidia-container-toolkit"])
+
+    def test_ubuntu(self):
+        self.needs_a_node_without_the_toolkit()
+        result = self.install("ubuntu")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(self.box.calls("curl"), [NVIDIA + "/gpgkey rc=0",
+                                                  NVIDIA + "/stable/deb/nvidia-container-toolkit.list rc=0"])
+        self.assertEqual(q.read(self.keyring), q.read(os.path.join(self.box.state, "download")))
+        # NVIDIA's list, with the key that signs it.
+        self.assertEqual(q.read(self.list), "deb [signed-by=%s] https://nvidia.github.io/libnvidia-container/stable/"
+                                            "deb/$(ARCH) /\n" % self.keyring)
+        # Both calls wait for the apt and dpkg locks (apt_get).
+        self.assertEqual(self.package_calls(), [
+            "apt-get -o DPkg::Lock::Timeout=600 update [DEBIAN_FRONTEND=noninteractive]",
+            "apt-get -o DPkg::Lock::Timeout=600 install -y nvidia-container-toolkit [DEBIAN_FRONTEND=noninteractive]"])
+
+    def test_ubuntu_waits_for_the_lock_of_the_package_lists(self):
+        self.needs_a_node_without_the_toolkit()
+        self.state("apt-failures", "1 100\n")
+        self.state("apt-error", LISTS_LOCK)
+        result = self.install("ubuntu")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(apt_wait_line("update", LISTS_LOCK), result.stdout)
+        self.assertEqual(self.box.calls("sleep"), ["sleep 10"])
+        self.assertEqual(len(self.package_calls()), 3)
+
+    def test_a_download_that_keeps_failing_dies_before_any_package_manager(self):
+        self.needs_a_node_without_the_toolkit()
+        self.state("failing", "99 7 000\n")
+        for os_id, url in (("amzn", NVIDIA + "/stable/rpm/nvidia-container-toolkit.repo"),
+                           ("ubuntu", NVIDIA + "/gpgkey")):
+            with self.subTest(os=os_id):
+                self.forget("curl.log")
+                result = self.install(os_id)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr.split("\n")[-3:], [
+                    "ERROR: could not download %s after 4 attempts: %s" % (url, NO_ANSWER % 7),
+                    "[monitoring-install][ERROR] Could not download %s for the NVIDIA Container Toolkit: %s"
+                    % (url, NO_ANSWER % 7), ""])
+                self.assertEqual(self.package_calls(), [])
+                self.assertEqual([path for path in (self.repo, self.keyring, self.list) if os.path.exists(path)], [])
+
+    def test_another_operating_system_is_skipped_with_a_warning(self):
+        self.needs_a_node_without_the_toolkit()
+        result = self.install("sles")
+        self.assertEqual((result.returncode, result.stdout), (0, ""))
+        self.assertEqual(result.stderr, "[monitoring-install][WARN] No NVIDIA toolkit install path for OS 'sles', "
+                                        "skipping\n")
+        self.assertEqual(self.box.calls("curl") + self.package_calls(), [])
 
 
 # docker compose version --short prints $STUB/compose-version, or fails

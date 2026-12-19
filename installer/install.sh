@@ -419,28 +419,10 @@ case "${PLATFORM_NODE_TYPE}" in
                     || die "Offline mode: the NVIDIA Container Toolkit isn't installed on this GPU node. Use an AMI built with parallelcluster-setup/build-ami.sh --type gpu"
                 log "NVIDIA GPU detected — offline mode: using the NVIDIA Container Toolkit in the AMI"
             else
-                log "NVIDIA GPU detected — installing nvidia-container-toolkit"
-                # Replaces deprecated nvidia-docker2.
-                case "${OS_ID}" in
-                    amzn|rhel|rocky|almalinux|centos)
-                        curl -fsSL https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo \
-                            -o /etc/yum.repos.d/nvidia-container-toolkit.repo
-                        (dnf -y install nvidia-container-toolkit 2>/dev/null) \
-                            || yum -y install nvidia-container-toolkit
-                        ;;
-                    ubuntu|debian)
-                        curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
-                            -o /usr/share/keyrings/nvidia-container-toolkit-keyring.asc
-                        curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
-                            | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.asc] https://#g' \
-                            > /etc/apt/sources.list.d/nvidia-container-toolkit.list
-                        # Wait for the apt and dpkg locks instead of failing:
-                        # unattended-upgrades can hold them in the first minutes
-                        # after boot (apt-daily-upgrade.timer is Persistent).
-                        apt-get -o DPkg::Lock::Timeout=600 update
-                        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y nvidia-container-toolkit
-                        ;;
-                esac
+                # Installed unless the node has it, from a GPU AMI or an
+                # earlier boot: then no download and no package manager.
+                log "NVIDIA GPU detected"
+                install_nvidia_container_toolkit
             fi
             # Both modes: register the NVIDIA runtime and restart Docker to
             # load it. Both are local.
