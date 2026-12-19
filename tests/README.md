@@ -197,7 +197,7 @@ CI pins the versions: shellcheck and actionlint in
 
 | Workflow | When | What |
 |---|---|---|
-| [ci.yml](../.github/workflows/ci.yml) | Every push to `main` and every pull request | Lint; the configuration files; the dashboards and links; the unit tests on Python 3.7, on Python 3.14 and in an Amazon Linux 2 image, which has bash 4.2 and gawk 4.0; the installer harness, set `pr` |
+| [ci.yml](../.github/workflows/ci.yml) | Every push to `main` and every pull request | Lint; the configuration files; the dashboards and links; the unit tests on Python 3.7, 3.14 and 3.15 and in an Amazon Linux 2 image, which has bash 4.2 and gawk 4.0; the installer harness, set `pr` |
 | [installer-full.yml](../.github/workflows/installer-full.yml) | Every Monday, on demand, and on pushes to `main` and pull requests that change the installer, the AMI build component or the harness | The installer harness, set `full`; the lookup and the download of the latest release from GitHub, with `post-install.sh`'s own functions |
 
 A weekly run that fails without a change in this repository shows that

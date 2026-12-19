@@ -299,7 +299,7 @@ installer() {
 # save_config <label>: keeps the rendered prometheus.yml for run.sh's promtool.
 save_config() {
     mkdir -p /w/rendered
-    [[ -d /w/rendered/rules ]] || cp -r "${TREE}/prometheus/rules" /w/rendered/rules
+    [[ -d /w/rendered/rules ]] || cp -R "${TREE}/prometheus/rules" /w/rendered/rules
     cp -f "${TREE}/prometheus/prometheus.yml" "/w/rendered/$1.yml"
 }
 

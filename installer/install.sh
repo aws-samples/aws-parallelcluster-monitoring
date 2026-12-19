@@ -113,7 +113,7 @@ case "${PLATFORM_NODE_TYPE}" in
         chown "${PLATFORM_USER}:${PLATFORM_USER}" -R "${MONITORING_HOME}"
         chmod +x "${MONITORING_HOME}/custom-metrics/"*
 
-        cp -rp "${MONITORING_HOME}/custom-metrics/"* /usr/local/bin/
+        cp -Rp "${MONITORING_HOME}/custom-metrics/"* /usr/local/bin/
 
         # The cost collector runs from a systemd timer (install_cost_collector,
         # below). Remove the cron entry and script of older releases. This must
