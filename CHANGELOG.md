@@ -268,11 +268,25 @@ Compute nodes need nothing.
     - A new template, `iam/monitoring-login-node-policy.json`, is the
       login node's policy on AWS PCS: the AWS PCS actions on the cluster
       only, the same reads and the same three parameter statements, and
-      what the SSM agent needs, so that the role needs no
-      `AmazonSSMManagedInstanceCore`.
+      what the SSM agent needs for Session Manager, port forwarding and
+      Run Command. A role that has `AmazonSSMManagedInstanceCore` for
+      those three no longer needs it. Step 2 below says what else the
+      managed policy allows.
     - `iam/render-policy.sh --platform pcs <cluster-id> <region>` renders
       it. Without the option the script renders the head node's policy, as
       before. See [iam/README.md](iam/README.md).
+  - **What the role can no longer do.** With the new policy, the node's
+    role can't give either parameter a new value and can't create the
+    Cognito parameter. Change the admin password and write the Cognito
+    parameter with credentials of your own, as v3.4.4's notes and
+    [cognito/README.md](cognito/README.md) do. The policy no longer
+    allows `kms:Decrypt`, which a Cognito parameter under a customer
+    managed key needs: see the end of this entry. On ParallelCluster the
+    log actions no longer reach the log groups of other clusters whose
+    names start with this cluster's name. On AWS PCS the rendered policy
+    names the cluster and its Region: a policy written from the README's
+    list may also have allowed the AWS PCS actions on other clusters, and
+    the EC2 and CloudWatch reads in other Regions.
   - **Existing clusters.** Do this without waiting for the upgrade: the
     installer of every release since v2.0 creates the password without
     overwriting, so the new policies work with the release that a node
@@ -295,7 +309,11 @@ Compute nodes need nothing.
        bucket too, as when you created the policy. A head node that still
        has the five AWS-managed policies of the earlier quick start gets
        the rendered policy in their place: create it as the README's
-       quickstart says, and change the cluster configuration.
+       quickstart says, and change the cluster configuration. The stack
+       uses none of the other rights of those five. Whatever else used
+       them with the head node's role loses them:
+       [iam/README.md](iam/README.md#what-the-policy-does-not-grant)
+       lists what the rendered policy doesn't grant.
     2. On AWS PCS, create the login node's policy and attach it to the
        login node's role. Use the cluster's ID (`pcs_...`), not its name:
 
@@ -308,7 +326,20 @@ Compute nodes need nothing.
        ```
 
        Then take away what the role had before: the policy that holds the
-       README's old list, and `AmazonSSMManagedInstanceCore`:
+       README's old list, and `AmazonSSMManagedInstanceCore`. With the
+       rendered policy alone, Session Manager, port forwarding and Run
+       Command work on the login node. Other Systems Manager features,
+       such as State Manager, Patch Manager and Inventory, need actions of
+       the managed policy that the rendered policy doesn't have: a login
+       node that uses them loses them when the managed policy goes. If
+       your login node uses one, first give the role those actions in a
+       policy of your own, without `ssm:GetParameter` and
+       `ssm:GetParameters`. Those two are the reason to detach the managed
+       policy: it allows them on every parameter of the account, to every
+       account on the login node.
+       [iam/README.md](iam/README.md#aws-pcs-login-nodes) names the
+       actions. This project has not validated those features with such a
+       policy. The commands:
 
        ```bash
        aws iam delete-role-policy --role-name <login-node-role> --policy-name <old-policy-name>
@@ -318,9 +349,7 @@ Compute nodes need nothing.
 
        The first command removes an inline policy. If the old list is a
        managed policy, detach it with `aws iam detach-role-policy`
-       instead. The login node keeps running through the change, and
-       Session Manager keeps working: the rendered policy has what the
-       SSM agent needs.
+       instead. The login node keeps running through the change.
     3. Check the role with the IAM policy simulator, with
        `parallelcluster/<cluster-name>` or `pcs/<cluster-id>` for
        `<platform>/<cluster>`:
@@ -840,7 +869,13 @@ Compute nodes need nothing.
   working with this release. The new ones take rights away: see the
   Security entry on the node's role for the commands. With a customer
   managed key on the Cognito parameter, add `kms:Decrypt` on that key
-  first.
+  first. On AWS PCS, the login node's role then has the rendered policy
+  and no `AmazonSSMManagedInstanceCore`, as on a new cluster. With the
+  rendered policy alone, Session Manager, port forwarding and Run Command
+  work on the login node. Other Systems Manager features, such as State
+  Manager, Patch Manager and Inventory, need actions of the managed policy
+  that the rendered policy doesn't have: a login node that uses them gets
+  those actions in a policy of your own, as step 2 of that entry says.
 - **The docs' snippets name a release.** A cluster created from them
   installs that release at every boot, until you change the version. A
   cluster created with `main` and `latest` keeps following the newest

@@ -142,8 +142,10 @@ Others can read the parameter too, and the client secret with it:
   `AmazonSSMManagedInstanceCore`.** That policy allows `ssm:GetParameter`
   on every parameter, and a job can use its compute node's role. Give
   compute nodes the policy of
-  [iam/README.md](../iam/README.md#compute-nodes) instead, which denies
-  this parameter.
+  [iam/README.md](../iam/README.md#compute-nodes) instead, which allows
+  Session Manager and Run Command and denies this parameter. A queue or
+  node group that needs the managed policy for other Systems Manager
+  features gets both policies: the deny still holds.
 - **On AWS PCS, every account on a login node.** It can use the login
   node's role, and so read the parameter. With the policy that
   `iam/render-policy.sh --platform pcs` renders, it can't replace it; with

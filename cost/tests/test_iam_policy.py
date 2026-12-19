@@ -22,6 +22,7 @@ the cluster alone.
 import collections
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -31,6 +32,7 @@ from . import test_iam_policies as policies
 from . import test_queries as q
 
 SCRIPT = os.path.join(q.REPO, "iam", "render-policy.sh")
+IAM_README = os.path.join(q.REPO, "iam", "README.md")
 ACCOUNT = "123456789012"
 PARTITIONS = (("us-east-1", "aws"), ("eu-central-1", "aws"), ("us-gov-west-1", "aws-us-gov"),
               ("us-gov-east-1", "aws-us-gov"), ("cn-north-1", "aws-cn"), ("cn-northwest-1", "aws-cn"))
@@ -450,11 +452,11 @@ class ClusterScopeTest(RenderCase):
         self.assertNotIn("pcs:", q.read(HEAD.template))
 
     def test_the_login_node_gets_the_agents_actions_and_the_head_node_does_not(self):
-        # The login node's role needs no AmazonSSMManagedInstanceCore, which
-        # allows reading every parameter of the account: every account on a
-        # login node can use the node's role. The head node's role keeps the
-        # managed policy (the README): there, Imds.Secured limits who can
-        # use the role.
+        # For Session Manager and Run Command, the login node's role needs
+        # no AmazonSSMManagedInstanceCore, which allows reading every
+        # parameter of the account: every account on a login node can use
+        # the node's role. The head node's role keeps the managed policy
+        # (the README): there, Imds.Secured limits who can use the role.
         login = json.loads(q.read(LOGIN.template))["Statement"][-1]
         self.assertEqual(login, {"Sid": "SsmAgentSessionManagerAndRunCommand", "Effect": "Allow",
                                  "Action": policies.AGENT_ACTIONS, "Resource": "*"})
@@ -467,6 +469,23 @@ class ClusterScopeTest(RenderCase):
             for action in ("ssm:GetParameters", "ssm:GetParametersByPath", "ssm:GetParameterHistory",
                            "ssm:DescribeParameters"):
                 self.assertNotIn('"%s"' % action, q.read(platform.template))
+
+    def test_the_guide_names_what_else_the_managed_policy_allows(self):
+        # AmazonSSMManagedInstanceCore allows more than the agent's actions
+        # for Session Manager and Run Command: the two parameter reads,
+        # which the guide keeps off a login node's role, and twelve actions
+        # that other Systems Manager features need, such as State Manager,
+        # Patch Manager and Inventory. The guide names the twelve for a
+        # login node that uses such a feature.
+        reads = ["ssm:GetParameter", "ssm:GetParameters"]
+        others = [a for a in policies.MANAGED_ACTIONS if a not in policies.AGENT_ACTIONS + reads]
+        self.assertEqual((len(policies.MANAGED_ACTIONS), len(policies.AGENT_ACTIONS), len(others)), (25, 11, 12))
+        section = q.read(IAM_README).split("\n## AWS PCS login nodes\n", 1)[1].split("\n## ", 1)[0]
+        paragraphs = [p for p in section.split("\n\n") if p.startswith("**Other Systems Manager features")]
+        self.assertEqual(len(paragraphs), 1)
+        self.assertEqual(sorted(re.findall(r"`(ssm:\w+)`", paragraphs[0])), sorted(others + reads))
+        self.assertIn("the eleven actions of", paragraphs[0])
+        self.assertIn("allows twelve more", paragraphs[0])
 
 
 if __name__ == "__main__":

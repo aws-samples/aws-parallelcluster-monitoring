@@ -130,10 +130,21 @@ aws iam create-policy-version \
 A managed policy keeps at most five versions. If yours has five, delete an
 old non-default version first with `aws iam delete-policy-version`.
 
+Against the policy of v3.4.4 and earlier, the new document takes three
+things away from the role: a new value for a Grafana parameter and the
+creation of the Cognito parameter, `kms:Decrypt`, and the log groups of
+other clusters whose names start with this cluster's name.
+[What the policy does NOT grant](#what-the-policy-does-not-grant) says what
+to do in place of the first, and the paragraphs on AWS KMS above it what a
+Cognito config under a customer managed key needs.
+
 Then in your `pcluster.yaml`, put the ARN you just got on the HeadNode,
 next to `AmazonSSMManagedInstanceCore`. They are the only two policies that
 the HeadNode needs for monitoring. If it has the five AWS-managed policies
-of the earlier quick start, remove them:
+of the earlier quick start, remove them. The stack uses none of their other
+rights, and whatever else used them with the HeadNode's role loses them:
+[What the policy does NOT grant](#what-the-policy-does-not-grant) lists
+what the HeadNode's policy leaves out. The HeadNode then has:
 
 ```yaml
 HeadNode:
@@ -178,9 +189,11 @@ ParallelCluster generates the policy for it: `s3:Get*` and `s3:List*` on
 ## AWS PCS login nodes
 
 `monitoring-login-node-policy.json` is the policy for the role of the login
-node's instance profile. It is all that this role needs: what the
-monitoring stack calls, what AWS PCS requires of every node group's role,
-and what the SSM agent needs for Session Manager.
+node's instance profile. It holds what the monitoring stack calls, what
+AWS PCS requires of every node group's role, and what the SSM agent needs
+for Session Manager, port forwarding and Run Command. For those, the role
+needs no other policy. A login node that uses other Systems Manager
+features needs more: see below.
 
 | Sid | Actions and what calls them | Resource scope |
 |---|---|---|
@@ -203,11 +216,36 @@ service answers every local process there, and AWS PCS has no setting like
 ParallelCluster's `Imds.Secured`. The managed policy allows
 `ssm:GetParameter` and `ssm:GetParameters` on every parameter of the
 account, so with it every account on the login node could read them all.
-The rendered policy brings the agent's permissions without that. With the
-rendered policy alone, an account on the login node can still read the
-cluster's Grafana admin password and Cognito config, and so sign in to
-Grafana as admin. It can't replace or delete them, and it can't read any
-other parameter.
+The rendered policy brings the agent's permissions for Session Manager,
+port forwarding and Run Command without that. With the rendered policy
+alone, those three work on the login node, and an account on the login
+node can still read the cluster's Grafana admin password and Cognito
+config, and so sign in to Grafana as admin. It can't replace or delete
+them, and it can't read any other parameter.
+
+**Other Systems Manager features on the login node,** such as State
+Manager, Patch Manager and Inventory, need actions of the managed policy
+that the rendered policy doesn't have. Next to the eleven actions of
+`SsmAgentSessionManagerAndRunCommand` and to the two parameter reads,
+`AmazonSSMManagedInstanceCore` (version 2) allows twelve more, all on `*`:
+`ssm:DescribeAssociation`, `ssm:ListAssociations`,
+`ssm:ListInstanceAssociations`, `ssm:UpdateAssociationStatus`,
+`ssm:UpdateInstanceAssociationStatus`, `ssm:GetDocument`,
+`ssm:DescribeDocument`, `ssm:GetManifest`, `ssm:PutConfigurePackageResult`,
+`ssm:PutInventory`, `ssm:PutComplianceItems` and
+`ssm:GetDeployablePatchSnapshotForInstance`. Its
+[reference page](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonSSMManagedInstanceCore.html)
+has the policy in full. A login node that uses such a feature gets those
+actions in a policy of your own, without `ssm:GetParameter` and
+`ssm:GetParameters`. It doesn't get the managed policy next to the
+rendered one, as a queue does (see [Compute nodes](#compute-nodes)). On a
+queue, the compute nodes' policy denies the Grafana parameters of every
+cluster, and that Deny holds against the managed policy's reads too. The
+login node's policy has no such Deny, because the login node reads its own
+cluster's Grafana parameters: with the managed policy, every account on
+the login node could read every parameter of the account, the Grafana
+parameters of other clusters included. This project has not validated
+those features with such a policy.
 
 Render the policy with the cluster's **ID** (`pcs_...`), not its name: the
 ID is what the cluster's ARN and the names of its Grafana parameters hold,
@@ -232,7 +270,8 @@ v3.4.4 keeps working: they hold everything that the stack calls. To move
 such a role to the rendered policy, attach the rendered policy first, then
 remove the policy that holds the old list, and detach
 `AmazonSSMManagedInstanceCore`. The `vNEXT` section of
-[CHANGELOG.md](../CHANGELOG.md) gives the commands.
+[CHANGELOG.md](../CHANGELOG.md) gives the commands, and says what a login
+node that uses other Systems Manager features needs first.
 
 ## Compute nodes
 
