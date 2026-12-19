@@ -167,26 +167,11 @@ verify_docker
 # 2. Pre-pull the compute-node image(s). `docker compose pull` reads the pinned
 #    tags straight from the compose files, so this stays in sync automatically.
 if has_nvidia_gpu; then
-    log "NVIDIA GPU detected - installing NVIDIA Container Toolkit"
-    # Mirrors installer/install.sh's compute branch (replaces nvidia-docker2).
-    case "${OS_ID}" in
-        amzn|rhel|rocky|almalinux|centos)
-            curl -fsSL https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo \
-                -o /etc/yum.repos.d/nvidia-container-toolkit.repo
-            (dnf -y install nvidia-container-toolkit 2>/dev/null) \
-                || yum -y install nvidia-container-toolkit
-            ;;
-        ubuntu|debian)
-            curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
-                -o /usr/share/keyrings/nvidia-container-toolkit-keyring.asc
-            curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
-                | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.asc] https://#g' \
-                > /etc/apt/sources.list.d/nvidia-container-toolkit.list
-            apt-get update
-            DEBIAN_FRONTEND=noninteractive apt-get install -y nvidia-container-toolkit
-            ;;
-        *) warn "No NVIDIA toolkit install path for OS '${OS_ID}', skipping" ;;
-    esac
+    log "NVIDIA GPU detected"
+    # The function that installer/install.sh calls at boot: it installs the
+    # toolkit unless the image has it, with retries for its downloads, and
+    # on Ubuntu it waits for the apt and dpkg locks.
+    install_nvidia_container_toolkit
     # NOTE: we deliberately do NOT run `nvidia-ctk runtime configure` or restart
     # Docker here. Configuring the nvidia runtime and restarting the daemon on
     # the build instance — where the GPU driver may not be active yet — can

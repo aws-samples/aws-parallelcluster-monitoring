@@ -55,7 +55,9 @@
 #   default              Any role. First boot with the real OS bootstrap
 #                        (dnf, yum or apt-get, Docker, the Compose plugin, and
 #                        the NVIDIA Container Toolkit on the gpu roles), then
-#                        a post-install.sh re-run through the fast path.
+#                        a post-install.sh re-run through the fast path,
+#                        with no package-manager call: on the gpu roles the
+#                        toolkit is there, and is not installed again.
 #                        Needs the network.
 #   prebaked             Any role but the gpu ones. Pre-baked runtime. A first
 #                        boot and a post-install.sh re-run, both through the
@@ -215,9 +217,11 @@
 #                        accepts that command line.
 #   baked-default        pc-compute, pc-gpu. A bake, then post-install.sh
 #                        localtest without --offline: it downloads the tree,
-#                        removes the marker, runs the compose command without
-#                        --pull and, on pc-gpu, the toolkit's package-manager
-#                        install. A later --offline run finds no marker.
+#                        removes the marker and runs the compose command
+#                        without --pull. No package-manager call: on pc-gpu
+#                        the AMI holds the toolkit, so its repository file
+#                        isn't downloaded and no package is installed. A
+#                        later --offline run finds no marker.
 #   offline-no-marker    pc-compute. --offline with no tree, with a tree from a
 #                        default run (no marker) and with a marker but no
 #                        installer: each fails before any download, naming
@@ -671,9 +675,13 @@ scenario_default() {
     check_rc "[rerun] post-install" "${rc}" /w/rerun.out /w/rerun.err
     check "[rerun] install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
     check "[rerun] log has 'skipping OS bootstrap (${expected})'" has_text "skipping OS bootstrap (${expected})" "${LOG}"
-    if [[ "${ROLE}" != *-gpu ]]; then
-        # The gpu roles re-run the toolkit's package-manager calls by design.
-        check_eq "[rerun] dnf, yum and apt-get calls" "$(wc -l < "${S}/pkg-calls")" 0
+    check_eq "[rerun] dnf, yum and apt-get calls" "$(wc -l < "${S}/pkg-calls")" 0
+    if [[ "${ROLE}" == *-gpu ]]; then
+        # The first boot installed the toolkit: the node keeps it.
+        check "[rerun] log has 'nvidia-container-toolkit is already installed (${toolkit}): not installing it again'" \
+            has_line "[monitoring-install] nvidia-container-toolkit is already installed (${toolkit}): not installing it again" "${LOG}"
+        check_not "[rerun] log has no 'Installing nvidia-container-toolkit'" has_text 'Installing nvidia-container-toolkit' "${LOG}"
+        check "[rerun] systemctl-calls has 'restart docker'" has_line 'systemctl restart docker' "${S}/systemctl-calls"
     fi
     [[ "${monitoring_node}" == 1 ]] && save_config default-rerun
 }
@@ -937,8 +945,8 @@ scenario_fail_dcgm() {
     post_install dcgm-default localtest
     expect_fatal dcgm-default 1
     check "[cf] dcgm-default: stderr has the dcgm-exporter start error" has_text 'stub: fail-dcgm-start' /w/dcgm-default.err
-    check "[cf] dcgm-default: the default GPU path ran ('installing nvidia-container-toolkit')" \
-        has_text 'NVIDIA GPU detected — installing nvidia-container-toolkit' /w/dcgm-default-install.log
+    check "[cf] dcgm-default: the default GPU path ran ('Installing nvidia-container-toolkit')" \
+        has_line '[monitoring-install] Installing nvidia-container-toolkit' /w/dcgm-default-install.log
     : > "${S}/logger-calls"
     : > "${S}/docker-calls"
     post_install dcgm-continue localtest --compute-failure=continue
@@ -1232,6 +1240,8 @@ bake_checks() {
     check "[bake] ${l}: the Compose plugin is installed" test -x /usr/libexec/docker/cli-plugins/docker-compose
     if [[ "${ROLE}" == pc-gpu ]]; then
         check "[bake] ${l}: nvidia-ctk is installed" command -v nvidia-ctk
+        check "[bake] ${l}: pkg-calls has 'dnf -y install nvidia-container-toolkit'" \
+            has_line 'dnf -y install nvidia-container-toolkit' "${S}/pkg-calls"
         check_not "[bake] ${l}: /etc/docker/daemon.json has no nvidia runtime (the component doesn't configure it)" \
             jq -e '.runtimes.nvidia' /etc/docker/daemon.json
     fi
@@ -1295,7 +1305,7 @@ offline_boot_checks() {
     if [[ "${ROLE}" == pc-gpu ]]; then
         check "[offline] ${l}: log has 'NVIDIA GPU detected — offline mode: using the NVIDIA Container Toolkit in the AMI'" \
             has_text 'NVIDIA GPU detected — offline mode: using the NVIDIA Container Toolkit in the AMI' "${LOG}"
-        check_not "[offline] ${l}: log has no 'installing nvidia-container-toolkit'" has_text 'installing nvidia-container-toolkit' "${LOG}"
+        check_not "[offline] ${l}: log has no 'Installing nvidia-container-toolkit'" has_text 'Installing nvidia-container-toolkit' "${LOG}"
         check "[offline] ${l}: /etc/docker/daemon.json registers the nvidia runtime (nvidia-ctk runtime configure ran)" \
             jq -e '.runtimes.nvidia' /etc/docker/daemon.json
         check "[offline] ${l}: systemctl-calls has 'restart docker'" has_line 'systemctl restart docker' "${S}/systemctl-calls"
@@ -1359,16 +1369,16 @@ scenario_baked_default() {
     check_not "[baked-default] log has no 'Offline mode'" has_text 'Offline mode' "${LOG}"
     check "[baked-default] docker-calls has '${COMPOSE_UP_LINE}', the command of v3.0" has_line "${COMPOSE_UP_LINE}" "${S}/docker-calls"
     check_not "[baked-default] docker-calls has no '--pull never'" has_text '--pull never' "${S}/docker-calls"
+    check_eq "[baked-default] dnf, yum and apt-get calls" "$(wc -l < "${S}/pkg-calls")" 0
     if [[ "${ROLE}" == pc-gpu ]]; then
-        check "[baked-default] log has 'NVIDIA GPU detected — installing nvidia-container-toolkit'" \
-            has_text 'NVIDIA GPU detected — installing nvidia-container-toolkit' "${LOG}"
-        check "[baked-default] curl-calls has the NVIDIA repository file" \
-            has_text 'https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo rc=0' "${S}/curl-calls"
-        check "[baked-default] pkg-calls has 'dnf -y install nvidia-container-toolkit'" \
-            has_line 'dnf -y install nvidia-container-toolkit' "${S}/pkg-calls"
+        # The AMI holds the toolkit: the boot installs nothing, and still
+        # registers the NVIDIA runtime.
+        check "[baked-default] log has 'nvidia-container-toolkit is already installed (…): not installing it again'" \
+            grep -q -E '^\[monitoring-install\] nvidia-container-toolkit is already installed \(.+\): not installing it again$' "${LOG}"
+        check_not "[baked-default] log has no 'Installing nvidia-container-toolkit'" has_text 'Installing nvidia-container-toolkit' "${LOG}"
+        check_not "[baked-default] curl-calls has no request to nvidia.github.io" has_text 'https://nvidia.github.io/' "${S}/curl-calls"
+        check "[baked-default] /etc/docker/daemon.json registers the nvidia runtime" jq -e '.runtimes.nvidia' /etc/docker/daemon.json
         check "[baked-default] systemctl-calls has 'restart docker'" has_line 'systemctl restart docker' "${S}/systemctl-calls"
-    else
-        check_eq "[baked-default] dnf, yum and apt-get calls" "$(wc -l < "${S}/pkg-calls")" 0
     fi
     touch "${S}/offline-network"
     reset_calls

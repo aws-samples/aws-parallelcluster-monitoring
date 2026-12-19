@@ -384,6 +384,55 @@ install_efa_collector() {
 }
 
 # ---------------------------------------------------------------------------
+# Install the NVIDIA Container Toolkit, which dcgm-exporter's container needs
+# to reach the GPUs, unless the node has it:
+#   install_nvidia_container_toolkit
+# A node that has nvidia-ctk, from a GPU AMI or an earlier boot, gets one log
+# line and nothing else: no download, no package manager, and it keeps the
+# version it has. Otherwise NVIDIA's repository files are downloaded with
+# retries (download) and the package is installed with dnf, yum or apt_get,
+# which waits for the apt and dpkg locks. It replaces the deprecated
+# nvidia-docker2. installer/install.sh calls it at boot, and
+# parallelcluster-setup/build-custom-ami-component.sh when it builds an AMI.
+# Registering the runtime with Docker is the caller's step.
+# ---------------------------------------------------------------------------
+install_nvidia_container_toolkit() {
+    local nvidia=https://nvidia.github.io/libnvidia-container
+    local keyring=/usr/share/keyrings/nvidia-container-toolkit-keyring.asc tmpdir
+    if command -v nvidia-ctk >/dev/null 2>&1; then
+        log "nvidia-container-toolkit is already installed ($(nvidia-ctk --version 2>/dev/null | head -n 1)): not installing it again"
+        return 0
+    fi
+    case "${OS_ID}" in
+        amzn|rhel|rocky|almalinux|centos)
+            log "Installing nvidia-container-toolkit"
+            download "${nvidia}/stable/rpm/nvidia-container-toolkit.repo" /etc/yum.repos.d/nvidia-container-toolkit.repo \
+                || die "Could not download ${nvidia}/stable/rpm/nvidia-container-toolkit.repo for the NVIDIA Container Toolkit: ${DOWNLOAD_ERROR}"
+            (dnf -y install nvidia-container-toolkit 2>/dev/null) \
+                || yum -y install nvidia-container-toolkit
+            ;;
+        ubuntu|debian)
+            log "Installing nvidia-container-toolkit"
+            download "${nvidia}/gpgkey" "${keyring}" \
+                || die "Could not download ${nvidia}/gpgkey for the NVIDIA Container Toolkit: ${DOWNLOAD_ERROR}"
+            # NVIDIA's list, with the key that signs it. It is downloaded
+            # into a directory that only root can write.
+            tmpdir="$(mktemp -d)"
+            if ! download "${nvidia}/stable/deb/nvidia-container-toolkit.list" "${tmpdir}/nvidia-container-toolkit.list"; then
+                rm -rf "${tmpdir}"
+                die "Could not download ${nvidia}/stable/deb/nvidia-container-toolkit.list for the NVIDIA Container Toolkit: ${DOWNLOAD_ERROR}"
+            fi
+            sed "s#deb https://#deb [signed-by=${keyring}] https://#g" "${tmpdir}/nvidia-container-toolkit.list" \
+                > /etc/apt/sources.list.d/nvidia-container-toolkit.list
+            rm -rf "${tmpdir}"
+            apt_get update
+            apt_get install -y nvidia-container-toolkit
+            ;;
+        *) warn "No NVIDIA toolkit install path for OS '${OS_ID}', skipping" ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
 # Install the Docker Compose v2 plugin binary at the pinned version,
 # idempotently. Used by the OS scripts whose repos don't ship the plugin as a
 # package (Amazon Linux 2 / 2023). If the pinned version is already installed
