@@ -812,12 +812,23 @@ prometheus_memory_hint() {
 # has other causes while the same Prometheus runs on.
 # ---------------------------------------------------------------------------
 prometheus_restarted_hint() {
-    local now hint
-    now="$(docker inspect -f '{{.RestartCount}}' prometheus </dev/null 2>/dev/null)" || now=""
-    if [[ "$1" =~ ^[0-9]{1,9}$ && "${now}" =~ ^[0-9]{1,9}$ ]] && (( 10#${now} > 10#$1 )); then
+    local hint
+    if prometheus_restarted "$1"; then
         hint="$(prometheus_memory_hint)"
         printf '%s' "${hint:+; ${hint}}"
     fi
+}
+# ---------------------------------------------------------------------------
+# Whether Docker has started the prometheus container again since the
+# caller read its restart count:
+#   prometheus_restarted <restart count>
+# False also when one of the two counts isn't a number, as when Docker
+# gives no answer.
+# ---------------------------------------------------------------------------
+prometheus_restarted() {
+    local now
+    now="$(docker inspect -f '{{.RestartCount}}' prometheus </dev/null 2>/dev/null)" || now=""
+    [[ "$1" =~ ^[0-9]{1,9}$ && "${now}" =~ ^[0-9]{1,9}$ ]] && (( 10#${now} > 10#$1 ))
 }
 
 # ---------------------------------------------------------------------------
@@ -1536,7 +1547,10 @@ prometheus_runtimeinfo() {
 # container, during that replay for example. It logs nothing then, so the
 # message names the limit (prometheus_memory_hint), and so do the later
 # messages when Docker has started the container again since this function
-# began (prometheus_restarted_hint). Responses go straight into
+# began (prometheus_restarted_hint). One of them is a warning: a Prometheus
+# that Docker started again after the signal has loaded the new
+# configuration at its start, so the install goes on, and the line says
+# that this was not a reload. Responses go straight into
 # here-strings: a variable would copy them into the install trace, and
 # `curl | grep -q` can fail under pipefail.
 # ---------------------------------------------------------------------------
@@ -1585,7 +1599,14 @@ reload_prometheus_load_rules() {
         now="$(prometheus_runtimeinfo lastConfigTime)"
         ok="$(prometheus_runtimeinfo reloadConfigSuccess)"
         if [[ -n "${now}" && "${now}" != "${before}" ]]; then
-            log "Prometheus reloaded its configuration (SIGHUP), without a restart"
+            # A Prometheus that stopped after the signal, and that Docker
+            # started again, also has a new load time: it loads its
+            # configuration when it starts.
+            if prometheus_restarted "${restarts}"; then
+                warn "Docker started Prometheus again during the reload: Prometheus loaded its configuration at that start, not with SIGHUP; see 'docker logs prometheus'$(prometheus_restarted_hint "${restarts}")"
+            else
+                log "Prometheus reloaded its configuration (SIGHUP), without a restart"
+            fi
             break
         fi
         if [[ "${succeeded}" == true && "${ok}" == false ]]; then

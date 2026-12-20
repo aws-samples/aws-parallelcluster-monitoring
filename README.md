@@ -1333,11 +1333,16 @@ so a stop later in a long replay ends here:
 `Prometheus is not up (<status>/<n>; RestartCount was <n>); see 'docker logs prometheus'; the kernel may have stopped Prometheus at the memory limit of its container, <n> MiB: see 'Prometheus memory use' in README.md`
 
 When Docker has started Prometheus again during the reload that follows, the
-line about the reload ends with the same words about the limit. The kernel's
-log line above tells whether it was the limit. After a stop at the limit,
-run the installer again with a higher limit: with `PROMETHEUS_MEMORY_LIMIT`,
-as above, or with `--prometheus-memory-limit=SIZE` among the arguments of
-`post-install.sh`.
+line about the reload ends with the same words about the limit. A Prometheus
+that was ready again in time has loaded the new configuration at its start.
+The install then goes on, and that line is a warning in place of
+`Prometheus reloaded its configuration (SIGHUP), without a restart`:
+`Docker started Prometheus again during the reload: Prometheus loaded its configuration at that start, not with SIGHUP; see 'docker logs prometheus'; the kernel may have stopped Prometheus at the memory limit of its container, <n> MiB: see 'Prometheus memory use' in README.md`
+
+The kernel's log line above tells whether it was the limit. After a stop at
+the limit, run the installer again with a higher limit: with
+`PROMETHEUS_MEMORY_LIMIT`, as above, or with `--prometheus-memory-limit=SIZE`
+among the arguments of `post-install.sh`.
 
 When Prometheus reaches its limit, there are three ways out: a head or
 login node with more memory, which raises the default; a higher limit, as

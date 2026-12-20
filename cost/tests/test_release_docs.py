@@ -1726,6 +1726,16 @@ class MemoryLimitFailureDocsTest(unittest.TestCase):
         text = " ".join(section(read(README), "Prometheus memory use").split())
         self.assertIn("When Docker has started Prometheus again during the reload that follows, the line about the "
                       "reload ends with the same words about the limit.", text)
+        # One of them doesn't end the install: a Prometheus that Docker
+        # started again has loaded the new configuration at its start. Its
+        # line is a warning, in place of the line about a reload.
+        warnings = re.findall(r'^ +warn "(Docker started Prometheus again during the reload: [^\n]*)"$',
+                              shell_function(self.common, "reload_prometheus_load_rules"), re.M)
+        self.assertEqual(len(warnings), 1)
+        said, _, ending = warnings[0].partition("$(")
+        self.assertEqual(ending, 'prometheus_restarted_hint "${restarts}")')
+        self.assertIn("that line is a warning in place of `Prometheus reloaded its configuration (SIGHUP), without "
+                      "a restart`: `%s; %s`" % (said, self.hint), text)
 
     def test_the_failed_installs_table_points_to_the_limit(self):
         rows = [line for line in section(read(README), "Failed installs on compute nodes").split("\n")

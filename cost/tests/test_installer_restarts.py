@@ -305,6 +305,47 @@ class ReloadPrometheusTest(unittest.TestCase):
                 with self.subTest(message=label, restarts=restarts, memory=memory):
                     line = self.after_ready(files, functions, restarts, memory)
                     self.assertEqual(line, "[monitoring-install][ERROR] " + message % {"pid": self.prometheus.pid})
+
+    def test_a_configuration_that_prometheus_loaded_at_a_new_start_is_not_called_a_reload(self):
+        # The kernel stops Prometheus after the SIGHUP, Docker starts it
+        # again, and Prometheus loads its configuration at that start: its
+        # load time is a new one, as after a reload. The install goes on,
+        # and the line about the reload is a warning that says so. It names
+        # the limit when the container has one.
+        self.stub("runtimeinfo-after", runtimeinfo("2026-12-16T10:05:01Z", True))
+        for memory, hint in ((67108864, AT_THE_LIMIT % 64), (4099932160, AT_THE_LIMIT % 3910), (0, ""), (None, "")):
+            with self.subTest(memory=memory):
+                self.forget("docker.log", "hup")
+                self.stub("restarts", "0\n1")
+                self.limit(memory)
+                result = self.reload()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr,
+                                 "[monitoring-install][WARN] Docker started Prometheus again during the reload: "
+                                 "Prometheus loaded its configuration at that start, not with SIGHUP; see 'docker "
+                                 "logs prometheus'" + hint + "\n")
+                self.assertEqual(result.stdout,
+                                 "[monitoring-install] Prometheus loaded the cluster_cost recording rules\n")
+                self.assertEqual(self.docker_calls("kill"), [])
+                self.assertEqual(self.docker_calls("restart"), [])
+
+    def test_the_same_container_that_ran_on_reloaded_whatever_its_restart_count(self):
+        # A count that an earlier stop left, and a count that Docker
+        # doesn't give: the line stays the one of a reload.
+        self.stub("runtimeinfo-after", runtimeinfo("2026-12-16T10:05:01Z", True))
+        self.limit(67108864)
+        for restarts in ("4\n4", "\n"):
+            with self.subTest(restarts=restarts):
+                self.forget("docker.log", "hup")
+                write(os.path.join(self.dir, "restarts"), restarts)
+                result = self.reload()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(result.stdout, "[monitoring-install] Prometheus reloaded its configuration (SIGHUP), "
+                                                "without a restart\n"
+                                                "[monitoring-install] Prometheus loaded the cluster_cost recording "
+                                                "rules\n")
+
     def test_a_pid_of_another_process_gets_no_signal(self):
         # A PID that Docker reports but that isn't Prometheus's, for example
         # a stale one: no signal, and the install fails.
