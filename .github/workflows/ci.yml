@@ -223,10 +223,10 @@ jobs:
               "https://github.com/docker/compose/releases/download/${COMPOSE_VERSION}/docker-compose-linux-x86_64"
           echo "${COMPOSE_SHA256}  ${RUNNER_TEMP}/bin/docker-compose" | sha256sum -c -
           chmod +x "${RUNNER_TEMP}/bin/docker-compose"
-      # nginx, Grafana, Prometheus, the Pushgateway and node_exporter of
-      # compose/head.yml, started from this tree in a network namespace of
-      # their own, for ParallelCluster and for AWS PCS. Nothing listens on
-      # the runner. See tests/README.md.
+      # nginx, Grafana, Prometheus and node_exporter of compose/head.yml,
+      # started from this tree in a network namespace of their own, for
+      # ParallelCluster and for AWS PCS, and once more with the Pushgateway
+      # on. Nothing listens on the runner. See tests/README.md.
       - name: The head node's containers, and the paths between them
         run: COMPOSE="${RUNNER_TEMP}/bin/docker-compose" .github/ci/smoke-head-stack.sh
 

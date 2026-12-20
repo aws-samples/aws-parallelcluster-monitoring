@@ -344,16 +344,19 @@ ended with `Done.` before.
   ```
 
 - **CI: a smoke test of the head node's stack.** A new job, `Head node
-  stack smoke test`, starts nginx, Grafana, Prometheus, the Pushgateway
-  and node_exporter from the tree, rendered as the installer renders it,
-  for ParallelCluster and for AWS PCS, and checks them as a local client
-  through nginx: the landing page, Grafana's health and sign-in, the list
-  of dashboards, Grafana's data sources and a query through them,
-  Prometheus's rules and its targets on the node, its memory limit, and
-  every route of nginx. The containers run in a network namespace of
-  their own, so nothing listens on the runner. Until now no test started
-  a container of the stack. It catches the kind of defect that v3.4.1
-  fixed, an nginx route to a port that nothing serves, by behavior.
+  stack smoke test`, starts nginx, Grafana, Prometheus and node_exporter
+  from the tree, rendered as the installer renders it, for ParallelCluster
+  and for AWS PCS, and once more with the Pushgateway on. It checks them
+  as a local client through nginx: the landing page, Grafana's health and
+  sign-in, the list of dashboards, Grafana's data sources and a query
+  through them, Prometheus's rules and its targets on the node, its
+  memory limit, and every route of nginx. With the Pushgateway off, which
+  is the default, it checks that nginx has no route and Prometheus no
+  target to the Pushgateway's port. The containers run in a network
+  namespace of their own, so nothing listens on the runner. Until now no
+  test started a container of the stack. It catches the kind of defect
+  that v3.4.1 fixed, an nginx route to a port that nothing serves, by
+  behavior.
 - **Tests.** Each fix of this release comes with a test that fails
   without it. The installer harness has ten new scenarios, for downloads
   and pulls that fail, apt's locks, the address of the Slurm controller,

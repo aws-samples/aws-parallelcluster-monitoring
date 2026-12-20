@@ -216,11 +216,13 @@ rm -r "${XDG_CACHE_HOME:-$HOME/.cache}/aws-parallelcluster-monitoring-tests"
 ```
 
 It starts the containers of `compose/head.yml` that need no AWS, from the
-working tree: nginx, Grafana, Prometheus, the Pushgateway and
-node_exporter. The tree is rendered as the installer renders it, once for
-ParallelCluster and once for AWS PCS (`smoke-head-stack.sh pcs` runs one of
-them). Then it checks the stack as a local client does, through nginx, and
-prints one `ok` or `FAIL` line per check:
+working tree: nginx, Grafana, Prometheus and node_exporter, and the
+Pushgateway where it is on. The tree is rendered as the installer renders
+it, three times: for ParallelCluster (`pc`), for AWS PCS (`pcs`), and for
+ParallelCluster as `post-install.sh --pushgateway=on` renders it
+(`pc-pushgateway`). `smoke-head-stack.sh pcs` runs one of them, and
+`pcs-pushgateway` is a fourth. Then it checks the stack as a local client
+does, through nginx, and prints one `ok` or `FAIL` line per check:
 
 1. nginx serves the landing page;
 2. `/grafana/api/health` answers: nginx reaches Grafana's Unix socket;
@@ -231,7 +233,10 @@ prints one `ok` or `FAIL` line per check:
 6. Prometheus is ready, every rule of `prometheus/rules/` is loaded and
    evaluates without an error, and the configuration loaded;
 7. the targets on the node itself are up;
-8. `/pushgateway/-/ready` answers;
+8. the Pushgateway is off, as it is by default: `/pushgateway/-/ready`
+   answers 404, and Prometheus has no target on the Pushgateway's port.
+   In a layout with the Pushgateway on, `/pushgateway/-/ready` answers
+   200;
 9. Prometheus runs under the memory limit of `compose/head.yml`: its Go
    memory limit is 90% of it;
 10. no container restarted or exited;
@@ -249,7 +254,7 @@ the stack. It removes its containers, volumes and files when it ends.
 
 It needs Docker with the Compose plugin (`COMPOSE=<path>` names another
 Compose binary), jq, openssl and ss. With the images on the host it takes
-about a minute and a half. The first run pulls them, about 1.9 GB.
+about two minutes. The first run pulls them, about 1.9 GB.
 `SMOKE_PROJECT=<name>` names the Compose project, which is
 `monitoring-smoke-<pid>` otherwise.
 

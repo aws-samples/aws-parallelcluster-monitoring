@@ -4,11 +4,13 @@
 # SPDX-License-Identifier: MIT-0
 #
 # Smoke test of the head node's stack. It starts the containers of
-# compose/head.yml that need no AWS (nginx, Grafana, Prometheus, the
-# Pushgateway and node_exporter) from this tree, rendered as
-# installer/install.sh renders it, and checks that they work together, as a
-# local client through nginx: once with the ParallelCluster layout (pc) and
-# once with the AWS PCS layout (pcs).
+# compose/head.yml that need no AWS (nginx, Grafana, Prometheus and
+# node_exporter, and the Pushgateway where it is on) from this tree,
+# rendered as installer/install.sh renders it, and checks that they work
+# together, as a local client through nginx: with the ParallelCluster
+# layout (pc), with the AWS PCS layout (pcs), and with the ParallelCluster
+# layout as post-install.sh --pushgateway=on renders it (pc-pushgateway).
+# The first two have the Pushgateway off, which is the default.
 #
 # Nothing listens on the host. compose/head.yml puts the containers on the
 # host network. An override file puts them in one network namespace of
@@ -30,7 +32,9 @@
 #    6  Prometheus is ready, every rule of prometheus/rules/ is loaded and
 #       evaluates without an error, and the configuration loaded
 #    7  the targets on the node itself are up
-#    8  /pushgateway/-/ready answers
+#    8  the Pushgateway is off: /pushgateway/-/ready answers 404, and
+#       Prometheus has no target on the Pushgateway's port. In a layout
+#       with the Pushgateway on: /pushgateway/-/ready answers 200
 #    9  Prometheus runs under the memory limit of compose/head.yml: its Go
 #       memory limit is 90% of it
 #   10  no container restarted or exited
@@ -43,11 +47,13 @@
 # dashboard), the systemd units, the installer's own rendering (the
 # installer harness has it), compute nodes and GPUs.
 #
-# Usage: .github/ci/smoke-head-stack.sh [pc|pcs]...   (from the repository
-# root; default: pc pcs). Needs docker, jq, openssl and ss. Runs $COMPOSE
-# (default: docker compose), as check-configs.sh does. SMOKE_PROJECT names
-# the Compose project and its containers (default: monitoring-smoke-<pid>),
-# with the layout added. Exit status 1 when a check fails.
+# Usage: .github/ci/smoke-head-stack.sh [LAYOUT]...   (from the repository
+# root; default: pc pcs pc-pushgateway). A layout is pc or pcs, and
+# pc-pushgateway or pcs-pushgateway for the same with the Pushgateway on.
+# Needs docker, jq, openssl and ss. Runs $COMPOSE (default: docker
+# compose), as check-configs.sh does. SMOKE_PROJECT names the Compose
+# project and its containers (default: monitoring-smoke-<pid>), with the
+# layout added. Exit status 1 when a check fails.
 set -euo pipefail
 
 # The values of check-configs.sh for the install-time placeholders.
@@ -67,20 +73,26 @@ RETENTION_LINE_RE='^( *size: )[^ ]+( +# __PROMETHEUS_RETENTION_SIZE__)$'
 GRAFANA_UID=472
 # The services that are started, nginx first: the others join its network
 # namespace. cloudwatch-exporter is not started: it calls AWS, and it
-# publishes a port.
-SERVICES=(nginx grafana prometheus pushgateway prometheus-node-exporter)
+# publishes a port. A layout with the Pushgateway on adds its service and
+# its container (run_layout).
+SERVICES=(nginx grafana prometheus prometheus-node-exporter)
 # Their containers, as the override names them after the project.
-CONTAINERS=(nginx grafana prometheus pushgateway node-exporter)
+CONTAINERS=(nginx grafana prometheus node-exporter)
 # How long a layout's checks wait, in all, for the stack to come up.
 WAIT=180
-# The two error lines of Grafana's provisioning that every node has: the
-# tree ships no directory of plugin or alerting provisioning files.
-GRAFANA_LOG_ALLOWED='msg="(Failed to read plugin|can.t read alerting) provisioning files from directory" path=/etc/grafana/provisioning/(plugins|alerting) error="open /etc/grafana/provisioning/(plugins|alerting): no such file or directory"'
+# The one warning of Grafana's provisioning that every node has: the tree's
+# grafana/alerting holds a README.md, which keeps the directory in place
+# and is no provisioning file, and Grafana says that it skips it.
+GRAFANA_LOG_ALLOWED='logger=provisioning\.alerting t=[^ ]+ level=warn msg="file has invalid suffix .README\.md. \(\.yaml,\.yml,\.json accepted\), skipping"$'
 
 SMOKE_PROJECT="${SMOKE_PROJECT:-monitoring-smoke-$$}"
 read -r -a COMPOSE_CMD <<<"${COMPOSE:-docker compose}"
 TMP="$(mktemp -d)"
 PROJECTS=()
+# The Compose profiles of each project: the Pushgateway's where it is on,
+# as set_pushgateway of installer/common.sh exports them for the
+# installer's Compose commands.
+declare -A PROFILES=()
 HELPER_IMAGE=""
 failed=0
 checks=0
@@ -112,7 +124,8 @@ trap 'exit 130' INT TERM
 compose() { # compose PROJECT ARGS...
     local project="$1"
     shift
-    "${COMPOSE_CMD[@]}" -f "${TMP}/${project}/tree/compose/head.yml" -f "${TMP}/${project}/override.yml" -p "${project}" "$@"
+    COMPOSE_PROFILES="${PROFILES[${project}]:-}" "${COMPOSE_CMD[@]}" \
+        -f "${TMP}/${project}/tree/compose/head.yml" -f "${TMP}/${project}/override.yml" -p "${project}" "$@"
 }
 
 remove_project() {
@@ -145,13 +158,13 @@ no_placeholders() {
 }
 
 # The tree of a head node (pc) or a login node (pcs) in $2, rendered with
-# the steps of installer/install.sh.
+# the steps of installer/install.sh, with the Pushgateway on or off ($3).
 render() {
-    local layout="$1" tree="$2" subdir
+    local platform="$1" tree="$2" pushgateway="$3" subdir
     mkdir -p "${tree}/compose"
     cp compose/head.yml "${tree}/compose/head.yml"
     cp -R prometheus grafana nginx www "${tree}/"
-    if [[ "${layout}" == pcs ]]; then
+    if [[ "${platform}" == pcs ]]; then
         subdir=pcs
         cp "${tree}/prometheus/prometheus-pcs.yml" "${tree}/prometheus/prometheus.yml"
         sed -i -e "s|__SLURMCTLD_IP__|${SLURMCTLD_IP}|g" -e "s|__PCS_CLUSTER_ID__|${PCS_CLUSTER_ID}|g" \
@@ -165,6 +178,16 @@ render() {
     grep -q -E "${RETENTION_LINE_RE}" "${tree}/prometheus/prometheus.yml" \
         || fail "${layout}: prometheus.yml has no size line with the # __PROMETHEUS_RETENTION_SIZE__ anchor"
     sed -i -E "s/${RETENTION_LINE_RE}/\1${PROMETHEUS_RETENTION_SIZE}\2/" "${tree}/prometheus/prometheus.yml"
+    # The Pushgateway, as set_pushgateway of installer/common.sh turns it
+    # on: its scrape job in the pushgateway block of prometheus.yml, and
+    # its route in the directory that nginx reads. Off, the block stays
+    # empty and the directory without the route, as the tree has them.
+    if [[ "${pushgateway}" == on ]]; then
+        ( . installer/common.sh \
+            && set_scrape_block "${tree}/prometheus/prometheus.yml" pushgateway "${tree}/prometheus/scrape-pushgateway.yml" ) \
+            || fail "${layout}: prometheus.yml has no pushgateway block for the job of prometheus/scrape-pushgateway.yml"
+        install -m 0644 "${tree}/nginx/pushgateway.location" "${tree}/nginx/conf.d/pushgateway.location"
+    fi
     sed -i -e "s|__MONITORING_HOME__|${tree}|g" -e "s|__CREDS_GID__|${CREDS_GID}|g" \
         -e "s|__PROMETHEUS_MEMORY_LIMIT__|${PROMETHEUS_MEMORY_LIMIT}|g" "${tree}/compose/head.yml"
     # The platform's dashboards next to the shared ones, in one directory:
@@ -176,7 +199,7 @@ render() {
     # the installer removes it there, and it reads only CloudWatch.
     rm -f "${tree}/grafana/dashboards/logs.json"
     no_placeholders "${tree}/prometheus/prometheus.yml" "${tree}/compose/head.yml" \
-        "${tree}/grafana/datasources/datasource.yml" "${tree}/grafana/dashboards/"*.json "${tree}/nginx/conf.d/"*.conf
+        "${tree}/grafana/datasources/datasource.yml" "${tree}/grafana/dashboards/"*.json "${tree}/nginx/conf.d/"*
     # The containers read these copies as other users than this one.
     chmod -R a+rX "${tree}"
     # The certificate, from the tree's openssl.cnf with the node's names
@@ -215,7 +238,8 @@ make_host_dirs() {
 
 # The override of compose/head.yml. Compose merges it by service: a scalar
 # replaces the file's, a volume replaces the one with the same path in the
-# container, and !override replaces a list.
+# container, and !override replaces a list. The Pushgateway's service has a
+# Compose profile, so its lines count only in a layout with it on.
 write_override() {
     local project="$1" host="$2" env="$3"
     cat > "${TMP}/${project}/override.yml" <<EOF
@@ -268,7 +292,7 @@ EOF
 check_override() {
     local project="$1" left
     compose "${project}" config --format json > "${TMP}/${project}/merged.json"
-    left="$(jq -r --arg tmp "${TMP}/" --argjson services "$(printf '%s\n' "${SERVICES[@]}" | jq -R . | jq -s .)" '
+    left="$(jq -r --arg tmp "${TMP}/" --argjson services "$(printf '%s\n' "${services[@]}" | jq -R . | jq -s .)" '
         .services | to_entries[] | select(.key as $k | $services | index($k) != null)
         | .key as $k | .value
         | (if (.network_mode == "none" or .network_mode == "service:nginx") then empty
@@ -410,6 +434,24 @@ pushgateway_ready() {
     return 1
 }
 
+# With the Pushgateway off, nothing of the stack listens on 127.0.0.1:9091,
+# where any local account could: nginx has no route to that port, and
+# Prometheus no target on it.
+pushgateway_off() {
+    local status targets
+    status="$(http_status /pushgateway/-/ready)"
+    if [[ "${status}" != 404 ]]; then
+        DETAIL="/pushgateway/-/ready answers HTTP ${status}, not 404"
+        return 1
+    fi
+    targets="$(http_get '/prometheus/api/v1/targets?state=active' 2>/dev/null | jq -r 'select(.status == "success")
+        | [.data.activeTargets[] | select(.labels.job == "pushgateway" or (.scrapeUrl | test(":9091/"))) | .scrapeUrl]
+        | "targets: " + join(" ")' 2>/dev/null)" || targets=""
+    [[ "${targets}" == "targets: " ]] && return 0
+    DETAIL="Prometheus's targets on the Pushgateway's port: ${targets:-no answer}"
+    return 1
+}
+
 memory_limit() {
     local bytes limit gomemlimit
     bytes=$(( ${PROMETHEUS_MEMORY_LIMIT%m} * 1048576 ))
@@ -425,7 +467,7 @@ locations_served() {
     while read -r location; do
         status="$(http_status "${location}")"
         case "${status}" in 000|502|503|504) bad+=" ${location} (HTTP ${status})" ;; esac
-    done < <(sed -n -E 's/^ *location +(\/[^ ]*) *\{.*$/\1/p' "${tree}/nginx/conf.d/"*.conf)
+    done < <(sed -n -E 's/^ *location +(\/[^ ]*) *\{.*$/\1/p' "${tree}/nginx/conf.d/"*)
     [[ -z "${bad}" ]] && return 0
     DETAIL="nothing serves${bad}"
     return 1
@@ -433,7 +475,7 @@ locations_served() {
 
 containers_stayed_up() {
     local name state bad=""
-    for name in "${CONTAINERS[@]}"; do
+    for name in "${containers[@]}"; do
         state="$(docker inspect -f '{{.State.Status}}/{{.RestartCount}}' "${project}-${name}" 2>/dev/null)" || state=missing
         [[ "${state}" == running/0 ]] || bad+=" ${name} (${state})"
     done
@@ -456,7 +498,7 @@ off_the_host() {
         DETAIL="${on_host}"
         return 1
     fi
-    if [[ "${removed}" != 1 ]]; then
+    if [[ "${project_removed}" != 1 ]]; then
         DETAIL="the project ${project} could not be removed, so its listening sockets can't be told from others"
         return 1
     fi
@@ -470,7 +512,7 @@ show_containers() {
     local name
     echo "-- ${layout}: the containers, and the last lines of their logs"
     compose "${project}" ps -a || true
-    for name in "${CONTAINERS[@]}"; do
+    for name in "${containers[@]}"; do
         echo "-- ${project}-${name}"
         docker logs --tail 25 "${project}-${name}" 2>&1 || true
     done
@@ -478,21 +520,31 @@ show_containers() {
 
 run_layout() {
     local layout="$1" project="${SMOKE_PROJECT}-$1" tree host env client password deadline
-    local listeners_before listeners_up new_listeners on_host removed=0 layout_failed=0 service image id try
-    local -a node_jobs ids
+    local platform="${1%-pushgateway}" pushgateway=off title
+    local listeners_before listeners_up new_listeners on_host project_removed=0 layout_failed=0 service image id try
+    local -a node_jobs ids services=("${SERVICES[@]}") containers=("${CONTAINERS[@]}")
     tree="${TMP}/${project}/tree"
     host="${TMP}/${project}/host"
     env="${TMP}/${project}/env"
     client="${project}-client"
-    if [[ "${layout}" == pcs ]]; then
-        node_jobs=(login_node prometheus_server pushgateway)
-        echo "== AWS PCS layout (project ${project})"
+    if [[ "${platform}" == pcs ]]; then
+        node_jobs=(login_node prometheus_server)
+        title="AWS PCS layout"
     else
-        node_jobs=(prometheus_server pushgateway)
-        echo "== ParallelCluster layout (project ${project})"
+        node_jobs=(prometheus_server)
+        title="ParallelCluster layout"
     fi
+    if [[ "${layout}" == *-pushgateway ]]; then
+        pushgateway=on
+        PROFILES["${project}"]=pushgateway
+        services+=(pushgateway)
+        containers+=(pushgateway)
+        node_jobs+=(pushgateway)
+        title+=" with the Pushgateway on"
+    fi
+    echo "== ${title} (project ${project})"
     mkdir -p "${TMP}/${project}" "${env}"
-    render "${layout}" "${tree}"
+    render "${platform}" "${tree}" "${pushgateway}"
     # What the installer writes for Compose before it starts the stack: the
     # root URL of a node without Cognito (refresh-grafana-cognito.sh), and
     # the empty file of a node without a proxy. On a node they are in
@@ -502,7 +554,7 @@ run_layout() {
     : > "${env}/proxy.env"
     write_override "${project}" "${host}" "${env}"
     check_override "${project}"
-    for service in "${SERVICES[@]}"; do
+    for service in "${services[@]}"; do
         image="$(jq -r --arg s "${service}" '.services[$s].image' "${TMP}/${project}/merged.json")"
         pull_image "${image}"
         if [[ "${service}" == grafana ]]; then HELPER_IMAGE="${image}"; fi
@@ -512,7 +564,7 @@ run_layout() {
 
     listeners_before="$(host_listeners)"
     PROJECTS+=("${project}")
-    if ! compose "${project}" up -d --pull never "${SERVICES[@]}"; then
+    if ! compose "${project}" up -d --pull never "${services[@]}"; then
         show_containers
         fail "${layout}: docker compose could not start the stack"
     fi
@@ -537,7 +589,11 @@ run_layout() {
     check 5 "a query through Grafana's Prometheus data source returns series" query_through_grafana
     check 6 "Prometheus is ready, every rule of prometheus/rules/ is loaded and evaluates without an error, and the configuration loaded" prometheus_loaded
     check 7 "the targets on the node itself are up: ${node_jobs[*]}" targets_up
-    check 8 "/pushgateway/-/ready answers" pushgateway_ready
+    if [[ "${pushgateway}" == on ]]; then
+        check 8 "/pushgateway/-/ready answers" pushgateway_ready
+    else
+        check 8 "the Pushgateway is off: /pushgateway/-/ready answers 404, and Prometheus has no target on its port" pushgateway_off
+    fi
     check 9 "Prometheus runs under the memory limit of compose/head.yml, ${PROMETHEUS_MEMORY_LIMIT%m} MiB: its Go memory limit is 90% of it" memory_limit
     # The last three look once: waiting would hide a restart.
     deadline=0
@@ -550,11 +606,11 @@ run_layout() {
         on_host+="$(docker inspect -f '{{.Name}} {{.HostConfig.NetworkMode}} {{len .HostConfig.PortBindings}}' "${id}" \
             | awk '($2 != "none" && $2 !~ /^container:/) || $3 != 0 { printf "%s has the network mode %s and %s published ports; ", $1, $2, $3 }')"
     done
-    [[ ${#ids[@]} -eq ${#SERVICES[@]} ]] || on_host+="the project has ${#ids[@]} containers, not ${#SERVICES[@]}; "
+    [[ ${#ids[@]} -eq ${#services[@]} ]] || on_host+="the project has ${#ids[@]} containers, not ${#services[@]}; "
     new_listeners="$(comm -12 <(printf '%s\n' "${listeners_up}") <(host_listeners) \
         | comm -13 <(printf '%s\n' "${listeners_before}") -)"
     if [[ "${layout_failed}" == 1 ]]; then show_containers; fi
-    if remove_project "${project}" >/dev/null 2>&1; then removed=1; fi
+    if remove_project "${project}" >/dev/null 2>&1; then project_removed=1; fi
     check 12 "no container is on the host network or publishes a port, and the host got no listening socket with the stack" off_the_host
 }
 
@@ -562,11 +618,11 @@ for tool in docker jq openssl ss; do
     command -v "${tool}" >/dev/null || fail "this script needs docker, jq, openssl and ss: ${tool} is missing"
 done
 [[ -f compose/head.yml ]] || fail "run this script from the repository root"
-[[ $# -gt 0 ]] || set -- pc pcs
+[[ $# -gt 0 ]] || set -- pc pcs pc-pushgateway
 for layout in "$@"; do
     case "${layout}" in
-        pc|pcs) ;;
-        *) fail "usage: $0 [pc|pcs]..." ;;
+        pc|pcs|pc-pushgateway|pcs-pushgateway) ;;
+        *) fail "usage: $0 [pc|pcs|pc-pushgateway|pcs-pushgateway]..." ;;
     esac
 done
 "${COMPOSE_CMD[@]}" version
