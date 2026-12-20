@@ -17,8 +17,8 @@ a metric, with an alert and a dashboard for compute nodes on another
 version, and a smoke test in CI that starts the head node's containers.
 Upgrade every ParallelCluster head node and AWS PCS login node. Compute
 nodes that install `latest` run this release from their next boot. Read
-the Upgrade notes first: the upgrade recreates three containers, puts
-Prometheus under its limit, and makes three kinds of install fail that
+the Upgrade notes first: the upgrade recreates the Prometheus container,
+puts Prometheus under its limit, and makes three kinds of install fail that
 ended with `Done.` before.
 
 ### Fixed
@@ -32,10 +32,11 @@ ended with `Done.` before.
       sudo bash "${tmp}" vNEXT
   ```
 
-  From v3.4.4 it recreates the `prometheus`, `grafana` and
-  `cloudwatch-exporter` containers, once, and no other: see Upgrade notes
-  for what users see meanwhile. On a node that reaches GitHub only through
-  a proxy, give the proxy to this one run, with
+  From the release before this one, it recreates the `prometheus`
+  container, once, and no other. A run that saves a proxy also recreates
+  `grafana` and `cloudwatch-exporter`: see Upgrade notes for what users
+  see meanwhile. On a node that reaches GitHub only through a proxy, give
+  the proxy to this one run, with
   `sudo HTTPS_PROXY=http://<proxy>:<port> bash "${tmp}" vNEXT` as the last
   line: `sudo` drops the variables of your shell. The installer saves the
   proxy, and later runs need nothing. `latest` resolves to vNEXT once it is
@@ -439,14 +440,17 @@ ended with `Done.` before.
   head node or the AWS PCS login node. Compute nodes that install `latest`
   run this release from their next boot. Compute nodes that pin an
   earlier release keep working, and show in the new alert (below).
-- **The upgrade recreates three containers,** `prometheus`, `grafana` and
-  `cloudwatch-exporter`, once, because their definitions change: the
-  memory limit, and the file with the saved proxy. Grafana doesn't answer
-  for some seconds, and `/grafana/` returns 502 meanwhile. Prometheus
-  replays its write-ahead log when it starts: the dashboards have a gap
-  of some seconds, or of several minutes on a large Prometheus. nginx,
-  the Pushgateway and node_exporter keep running. From v3.4.3 or earlier,
-  the Upgrade notes of the releases in between apply too.
+- **The upgrade recreates the `prometheus` container,** once, because its
+  definition gets the memory limit. Prometheus replays its write-ahead
+  log when it starts: the dashboards have a gap of some seconds, or of
+  several minutes on a large Prometheus. On a node without a proxy, every
+  other container keeps running: the file with the saved proxy, which
+  `prometheus`, `grafana` and `cloudwatch-exporter` read from this release
+  on, is empty there and changes no container. A run that saves a proxy,
+  or another one than the node had, recreates these three: Grafana
+  doesn't answer for some seconds, and `/grafana/` returns 502 meanwhile.
+  This is the upgrade from the release before this one. From an earlier
+  release, the Upgrade notes of the releases in between apply too.
 - **Prometheus has a memory limit:** half of the node's memory, in whole
   MiB. A Prometheus that needs more is then stopped and started again by
   Docker, where it took the node's memory before: see

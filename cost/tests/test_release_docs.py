@@ -59,6 +59,9 @@
     post-install.sh, for a pinned version and for latest.
   - The upgrade note on the check of the containers says what an upgrade
     that fails there has replaced, by the order of installer/install.sh.
+  - The release notes say which containers the upgrade recreates, by the
+    services of compose/head.yml that get the memory limit and the file
+    with the saved proxy.
   - The README gives the two commands that set and remove the saved proxy
     a second time for an Amazon RES desktop, with the name of the
     environment, by which the installer knows a desktop.
@@ -1695,6 +1698,43 @@ class FailedContainerCheckNoteTest(unittest.TestCase):
         self.assertIn("Until that run succeeds, the node is between two releases: its containers and their "
                       "configuration are this release's, and the Slurm snapshot, the collectors and their units "
                       "are still those of the release that it had.", note)
+
+
+class RecreatedContainersNoteTest(unittest.TestCase):
+    """Which containers an upgrade to the installer release recreates.
+    Compose recreates a container when the definition of its service
+    changes. This release changes compose/head.yml in two ways: Prometheus
+    gets a memory limit, and three services read the file with the saved
+    proxy, which the installer creates empty on a node without a proxy."""
+
+    def services_with(self, words):
+        """The services of compose/head.yml whose definition has these words."""
+        text = "\n" + q.without_comments(read(HEAD_YML))
+        services = text[text.index("\nservices:\n") + len("\nservices:\n"):text.index("\nvolumes:\n")]
+        parts = re.split(r"^  ([A-Za-z0-9_-]+):\n", services, flags=re.M)
+        return sorted(name for name, block in zip(parts[1::2], parts[2::2]) if words in block)
+
+    def test_the_notes_say_which_containers_the_upgrade_recreates(self):
+        self.assertEqual(self.services_with("\n    mem_limit: __PROMETHEUS_MEMORY_LIMIT__\n"), ["prometheus"])
+        self.assertEqual(self.services_with("\n      - '/etc/aws-parallelcluster-monitoring/proxy.env'\n"),
+                         ["cloudwatch-exporter", "grafana", "prometheus"])
+        self.assertIn('install -m 0644 /dev/null "${MONITORING_ETC_DIR}/proxy.env" \\\n', read(INSTALL_SH))
+        notes = release_notes()
+        prose = " ".join(notes.split())
+        # The summary, the entry of the upgrade command, and the upgrade note.
+        self.assertIn("Read the Upgrade notes first: the upgrade recreates the Prometheus container, puts Prometheus "
+                      "under its limit,", prose)
+        self.assertIn("From the release before this one, it recreates the `prometheus` container, once, and no "
+                      "other. A run that saves a proxy also recreates `grafana` and `cloudwatch-exporter`: see "
+                      "Upgrade notes for what users see meanwhile.", prose)
+        note = " ".join(list_item(notes, "The upgrade recreates the `prometheus` container,").split())
+        self.assertIn("once, because its definition gets the memory limit.", note)
+        self.assertIn("On a node without a proxy, every other container keeps running: the file with the saved "
+                      "proxy, which `prometheus`, `grafana` and `cloudwatch-exporter` read from this release on, is "
+                      "empty there and changes no container. A run that saves a proxy, or another one than the node "
+                      "had, recreates these three: Grafana doesn't answer for some seconds, and `/grafana/` returns "
+                      "502 meanwhile.", note)
+        self.assertIn("This is the upgrade from the release before this one.", note)
 
 
 class MetadataRuleDocsTest(unittest.TestCase):
