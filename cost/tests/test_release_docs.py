@@ -284,7 +284,7 @@ class ComponentsTest(unittest.TestCase):
 
 RAW = "https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/"
 RAW_URL = re.compile(re.escape(RAW) + r"([^/\s\"'`]+)/([\w./-]+)")
-A_RELEASE = re.compile(r"^v(?:NEXT|\d+\.\d+\.\d+)$")
+A_RELEASE = re.compile(r"^v(?:NEXT|\d+\.\d+(?:\.\d+)?)$")
 # The five AWS-managed policies of the README's quick start alternative,
 # which went with the release after v3.4.4.
 BROAD_POLICIES = ("AmazonSSMFullAccess", "CloudWatchFullAccess", "AWSPriceListServiceFullAccess",
@@ -360,6 +360,17 @@ class SnippetPinTest(unittest.TestCase):
         # The head node and the queue, each in the address and in Args.
         self.assertEqual(text.count("Script: %s%s/post-install.sh\n" % (RAW, self.version)), 2)
         self.assertEqual(re.findall(r"^ +Args:\n +- (\S+)$", text, re.M), [self.version] * 2)
+
+    def test_a_release_has_two_numbers_or_three(self):
+        # As the repository's tags: v3.4 is a minor release and v3.4.5 a
+        # patch release. A branch, the `latest` choice and a major version
+        # alone are no release.
+        for name in ("v3.4", "v3.4.5"):
+            with self.subTest(name=name):
+                self.assertRegex(name, A_RELEASE)
+        for name in ("main", "latest", "v3"):
+            with self.subTest(name=name):
+                self.assertNotRegex(name, A_RELEASE)
 
     def test_every_address_names_that_release(self):
         found = {}
