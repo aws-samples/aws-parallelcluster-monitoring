@@ -121,9 +121,9 @@ SSM:
 HeadNode:
   CustomActions:
     OnNodeConfigured:
-      Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.5/post-install.sh
+      Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
       Args:
-        - v3.5
+        - vNEXT
   Iam:
     AdditionalIamPolicies:
       - Policy: arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
@@ -133,9 +133,9 @@ Scheduling:
     - Name: <queue-name>
       CustomActions:
         OnNodeConfigured:
-          Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.5/post-install.sh
+          Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
           Args:
-            - v3.5
+            - vNEXT
       Iam:
         AdditionalIamPolicies:
           - Policy: arn:aws:iam::<account-id>:policy/pcluster-monitoring-compute-nodes
@@ -174,7 +174,7 @@ then names the node. See
 > also need `Iam/S3Access` to the bucket that holds their `post-install.sh`.
 
 > **The version in these snippets.** Every snippet of this README names
-> one release, `v3.5`, in two places: in the address of `post-install.sh`
+> one release, `vNEXT`, in two places: in the address of `post-install.sh`
 > and as its argument. The script and the tree that it installs then come
 > from that release, and every node installs it at every boot. A release
 > tag can't be moved, and the tag and the files of a release are locked
@@ -334,9 +334,9 @@ actions**, choose **Add script**, then **Add via HTTPS**:
 | Field | Login node group | Compute node groups |
 |---|---|---|
 | Node stage | `nodeBootstrapped` | `nodeBootstrapped` |
-| Script location | `https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.5/post-install.sh` | the same |
+| Script location | `https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh` | the same |
 | Name | `aws-parallelcluster-monitoring` | the same |
-| Arguments | `--role`, `login`, `v3.5` | `v3.5` |
+| Arguments | `--role`, `login`, `vNEXT` | `vNEXT` |
 | Error handling behavior | `TERMINATE` | `TERMINATE` |
 | Execution policy | `FIRST_BOOT_ONLY` | `FIRST_BOOT_ONLY` |
 
@@ -356,9 +356,9 @@ With the AWS CLI, save the login node group's settings as
       {
         "name": "aws-parallelcluster-monitoring",
         "scriptSource": {
-          "scriptLocation": "https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.5/post-install.sh"
+          "scriptLocation": "https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh"
         },
-        "arguments": ["--role", "login", "v3.5"],
+        "arguments": ["--role", "login", "vNEXT"],
         "onError": "TERMINATE",
         "executionPolicy": "FIRST_BOOT_ONLY"
       }
@@ -376,9 +376,9 @@ and the compute node groups' settings as `monitoring-compute.json`:
       {
         "name": "aws-parallelcluster-monitoring",
         "scriptSource": {
-          "scriptLocation": "https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.5/post-install.sh"
+          "scriptLocation": "https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh"
         },
-        "arguments": ["v3.5"],
+        "arguments": ["vNEXT"],
         "onError": "TERMINATE",
         "executionPolicy": "FIRST_BOOT_ONLY"
       }
@@ -485,8 +485,8 @@ that scraped no Slurm metrics.
 ```bash
 #!/bin/bash
 tmp="$(mktemp)" &&
-    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.5/post-install.sh -o "${tmp}" &&
-    bash "${tmp}" v3.5
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" vNEXT
 ```
 
 **Compute node** launch template (runs node_exporter + dcgm-exporter):
@@ -1032,9 +1032,9 @@ ParallelCluster, in each `SlurmQueue`:
 ```yaml
 CustomActions:
   OnNodeConfigured:
-    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.5/post-install.sh
+    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
     Args:
-      - v3.5
+      - vNEXT
       - --compute-failure=continue
 ```
 
@@ -1043,7 +1043,7 @@ AWS PCS, in the compute node groups' node lifecycle action
 [standard configuration](#standard-configuration-node-lifecycle-actions)):
 
 ```json
-"arguments": ["v3.5", "--compute-failure=continue"]
+"arguments": ["vNEXT", "--compute-failure=continue"]
 ```
 
 AWS PCS, compute node user data:
@@ -1051,8 +1051,8 @@ AWS PCS, compute node user data:
 ```bash
 #!/bin/bash
 tmp="$(mktemp)" &&
-    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.5/post-install.sh -o "${tmp}" &&
-    bash "${tmp}" v3.5 --compute-failure=continue
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" vNEXT --compute-failure=continue
 ```
 
 ### Installed versions
@@ -1126,9 +1126,9 @@ ParallelCluster, under `HeadNode`:
 ```yaml
 CustomActions:
   OnNodeConfigured:
-    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.5/post-install.sh
+    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
     Args:
-      - v3.5
+      - vNEXT
       - --prometheus-retention-size=20GB
 ```
 
@@ -1137,8 +1137,8 @@ AWS PCS, login node user data:
 ```bash
 #!/bin/bash
 tmp="$(mktemp)" &&
-    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.5/post-install.sh -o "${tmp}" &&
-    bash "${tmp}" v3.5 --prometheus-retention-size=20GB
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" vNEXT --prometheus-retention-size=20GB
 ```
 
 To change it on a running head or login node:
@@ -1817,8 +1817,8 @@ dcgm-exporter on GPU desktops):
 
 ```bash
 tmp="$(mktemp)" &&
-    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.5/post-install.sh -o "${tmp}" &&
-    RES_ENVIRONMENT_NAME=<your-res-env-name> bash "${tmp}" v3.5
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+    RES_ENVIRONMENT_NAME=<your-res-env-name> bash "${tmp}" vNEXT
 ```
 
 Always pass `RES_ENVIRONMENT_NAME` on RES desktops, as above: the installer
