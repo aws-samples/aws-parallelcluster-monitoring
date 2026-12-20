@@ -1801,6 +1801,12 @@ pushgateway_state() {
     fi
     check_not "[pushgateway] ${l}: no 'docker rm', 'stop' or 'kill' of a container by name" \
         grep -q -E '^docker (kill|stop|rm)( |$)' "${calls}"
+    # The check of the containers after 'up -d' (containers_stay_up) reads
+    # the Pushgateway's container where it runs. Where it is off, a
+    # container of an earlier run is left out: it is removed at the end.
+    check_eq "[pushgateway] ${l}: reads of the pushgateway container's status and restart count" \
+        "$(grep -c -x -F 'docker inspect -f {{.State.Status}}/{{.RestartCount}} pushgateway' "${calls}" || true)" \
+        "$([[ "${want}" == on ]] && echo 2 || echo 0)"
     save_config "pushgateway-${l}"
 }
 # pushgateway_saved <label> <on|off>: the choice that the installer saved.
@@ -2934,7 +2940,7 @@ scenario_stay_up() {
         check_eq "[stay-up] fixed: reads of each container's status and restart count" \
             "$(grep -E '^docker inspect -f \{\{\.State\.Status\}\}/\{\{\.RestartCount\}\} ' "${S}/docker-calls" \
                 | grep -v -E ' prometheus$' | sort | uniq -c | awk '{ printf "%s x%s ", $NF, $1 }')" \
-            "cloudwatch-exporter x2 grafana x2 nginx x2 node-exporter x2 pushgateway x2 "
+            "cloudwatch-exporter x2 grafana x2 nginx x2 node-exporter x2 "
         role_checks
         save_config stay-up-fixed
     else

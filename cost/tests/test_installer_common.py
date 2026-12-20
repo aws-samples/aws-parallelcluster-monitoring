@@ -1006,6 +1006,21 @@ class PushgatewayInstallOrderTest(unittest.TestCase):
         self.assertLess(self.index('cp "${MONITORING_HOME}/prometheus/prometheus-pcs.yml" \\'), set_files)
         self.assertLess(set_files, self.index('add_res_scrape_job "${MONITORING_HOME}/prometheus/prometheus.yml" \\'))
 
+    def test_the_images_and_the_check_of_the_containers_follow_the_choice(self):
+        # COMPOSE_PROFILES, which set_pushgateway exports, decides which
+        # images Compose lists and which containers it starts. The installer
+        # pulls the missing images and checks the containers after it, and
+        # the check leaves out the Pushgateway's container where it is off:
+        # Compose doesn't touch that one, and the installer removes it last.
+        set_files = self.index('set_pushgateway "${pushgateway}"')
+        pull = self.index('pull_missing_images -f "${MONITORING_HOME}/compose/head.yml" -p monitoring-head \\')
+        check = self.index('containers_stay_up monitoring-head 10 "${not_checked}" \\')
+        self.assertLess(set_files, pull)
+        self.assertLess(pull, check)
+        self.assertEqual(self.lines[check - 2:check],
+                         ['not_checked=""', 'if [[ "${pushgateway}" != on ]]; then not_checked=pushgateway; fi'])
+        self.assertLess(check, self.index("remove_pushgateway_container"))
+
     def test_the_container_is_removed_last_and_only_when_off(self):
         remove = self.index("remove_pushgateway_container")
         self.assertEqual(self.lines[remove - 1:remove + 2],
@@ -2051,6 +2066,20 @@ class ContainersStayUpTest(CommonCase):
         self.assertEqual(self.box.calls("docker"), [self.PS % "monitoring-head"] + inspects + inspects)
         self.assertEqual(self.box.calls("sleep"), ["sleep 10"])
         self.assertEqual(self.box.calls("ss"), [])
+
+    def test_a_container_that_is_left_out_is_not_read(self):
+        # The Pushgateway's container of an earlier release, on a node
+        # where the Pushgateway is off: whatever its state, the installer
+        # removes it at its end.
+        self.containers({"nginx": ["running/0"], "pushgateway": ["exited/0"]})
+        result = self.bash('status=0\ncontainers_stay_up monitoring-head 10 pushgateway || status=$?\n'
+                           'echo "status=${status} not_up=${CONTAINERS_NOT_UP}"\n')
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "status=0 not_up=\n", ""))
+        self.assertEqual(self.box.calls("docker"), [self.PS % "monitoring-head", self.INSPECT + "nginx",
+                                                    self.INSPECT + "nginx"])
+        # Without the argument it is read, and reported.
+        self.assertEqual(self.stay_up()[:2], (1, "pushgateway (status exited, 0 restarts in 10 s; nothing listens "
+                                                 "on port 9091)"))
 
     def test_the_project_and_the_seconds(self):
         self.containers({"node-exporter": ["running/0"]}, project="monitoring-compute")

@@ -2099,7 +2099,7 @@ container_port_listeners() {
 
 # ---------------------------------------------------------------------------
 # Check that the containers of a Compose project stay up:
-#   containers_stay_up <compose project> <seconds>
+#   containers_stay_up <compose project> <seconds> [<container to leave out>]
 # docker compose up succeeds once it has started the containers. When a
 # container's process then ends, for example because another process holds
 # its port, Docker starts it again, in a loop, and in earlier releases the
@@ -2119,6 +2119,11 @@ container_port_listeners() {
 # to 65 s, until Docker has started it, and <seconds> later it is checked
 # as any other. A container whose port another process holds is reported at
 # once: its next start fails as the last one did.
+# A container that the third argument names is not read: the Pushgateway's,
+# on a node where it is off. Compose doesn't touch a container whose
+# service's profile isn't active, and the installer removes that one at its
+# end (remove_pushgateway_container), whatever state an earlier release or
+# run left it in.
 # Returns 1 when it reported a container, with one entry per container in
 # CONTAINERS_NOT_UP for the caller's own message, as in
 #   node-exporter (status restarting, 2 restarts in 10 s; port 9100 is held by node_exporter[1234])
@@ -2128,7 +2133,7 @@ container_port_listeners() {
 # lists no container for the project.
 # ---------------------------------------------------------------------------
 containers_stay_up() {
-    local project="$1" seconds="$2" names name before="" state now restarts not_up=""
+    local project="$1" seconds="$2" leave_out="${3:-}" names name before="" state now restarts not_up=""
     local status ports listeners holders what verb entry hint
     local waiting="" still started="" waited=0 first count span left
     local state_re='^([a-z]+)/([0-9]+)$'
@@ -2138,7 +2143,7 @@ containers_stay_up() {
     # The loops read their lists: Docker gets no stdin, so it can't take
     # lines of them.
     while read -r name; do
-        [[ -n "${name}" ]] || continue
+        [[ -n "${name}" && "${name}" != "${leave_out}" ]] || continue
         state="$(docker inspect -f '{{.State.Status}}/{{.RestartCount}}' "${name}" </dev/null 2>/dev/null)" \
             || state=""
         [[ "${state}" =~ ${state_re} ]] || state="missing/0"

@@ -1622,7 +1622,7 @@ class FailedContainerCheckNoteTest(unittest.TestCase):
         # that: an upgrade that fails at the check has done the first and
         # not the second.
         lines = [line.strip() for line in read(INSTALL_SH).split("\n")]
-        check = lines.index("containers_stay_up monitoring-head 10 \\")
+        check = lines.index('containers_stay_up monitoring-head 10 "${not_checked}" \\')
         self.assertLess(lines.index("-p monitoring-head up -d"), check)
         for step in ('install_slurm_snapshot "${snapshot_source}"', "install_efa_collector", "install_slurm_exporter",
                      "install_cost_collector", "reload_prometheus_load_rules"):
@@ -1683,7 +1683,7 @@ class MemoryLimitFailureDocsTest(unittest.TestCase):
         self.assertIn('entry="${entry}${hint:+; ${hint}}"', shell_function(self.common, "containers_stay_up"))
         self.assertIn("`These containers of the monitoring stack don't stay up: prometheus (status <status>, <n> "
                       "restarts in 10 s; …; %s). …`" % self.hint, text)
-        self.assertIn("containers_stay_up monitoring-head 10 \\\n", read(INSTALL_SH))
+        self.assertIn('containers_stay_up monitoring-head 10 "${not_checked}" \\\n', read(INSTALL_SH))
         # The second wait, before the reload at the end of the install: a
         # Prometheus that runs and isn't ready passes the first one.
         self.assertIn("die \"Prometheus is not up (${state}; RestartCount was ${restarts}); see 'docker logs "
@@ -1701,7 +1701,8 @@ class MemoryLimitFailureDocsTest(unittest.TestCase):
 
     def test_the_installer_waits_for_prometheus_three_times_in_the_order_of_the_readme(self):
         lines = [line.strip() for line in read(INSTALL_SH).split("\n")]
-        steps = [lines.index("wait_for_prometheus"), lines.index("containers_stay_up monitoring-head 10 \\"),
+        steps = [lines.index("wait_for_prometheus"),
+                 lines.index('containers_stay_up monitoring-head 10 "${not_checked}" \\'),
                  lines.index("reload_prometheus_load_rules")]
         self.assertEqual(steps, sorted(steps))
         for step in ("wait_for_prometheus", "reload_prometheus_load_rules"):

@@ -70,7 +70,10 @@
 #                               process (stand-ins/prometheus), once. The
 #                               containers that an up started, those of the
 #                               services it names or else all of the file,
-#                               are added to /w/state/containers-<project>.
+#                               are added to /w/state/containers-<project>:
+#                               without the container of a service whose
+#                               profile COMPOSE_PROFILES doesn't name, as
+#                               the Pushgateway's when it is off.
 #                               Every up, also one that then fails, adds a
 #                               line to /w/state/compose-up-env with its
 #                               project and the two variables that
@@ -80,6 +83,9 @@
 #                               for a variable that the call doesn't have.
 #   compose ... pull            exit 0, unless fail-compose-pull or
 #                               offline-network (the AMI build's pre-pull)
+#   compose ... rm --stop --force <service>
+#                               takes the service's container out of
+#                               /w/state/containers-<project>
 #   image inspect <image>       exit 0: the node has the image, unless
 #                               images-missing
 #   pull [-q] <image>           prints the image, unless flaky-pull,
@@ -161,11 +167,21 @@ start_standin() {
     return 1
 }
 # containers_of <compose file> [<service>...]: the container names of the
-# services of the file, or of those named.
+# services of the file, or of those named. As Compose does, without a
+# service whose profiles COMPOSE_PROFILES doesn't name: the Pushgateway's,
+# unless the installer turned it on.
 containers_of() {
-    awk -v want=" ${*:2} " '
-        /^  [A-Za-z0-9_-]+: *$/ { service = $1; sub(/:$/, "", service) }
-        $1 == "container_name:" && (want == "  " || index(want, " " service " ")) { print $2 }' "$1"
+    awk -v want=" ${*:2} " -v active=",${COMPOSE_PROFILES:-}," '
+        function flush() {
+            if (name != "" && (want == "  " || index(want, " " service " ")) && (profile == "" || index(active, "," profile ","))) {
+                print name
+            }
+            name = ""; profile = ""
+        }
+        /^  [A-Za-z0-9_-]+: *$/ { flush(); service = $1; sub(/:$/, "", service) }
+        $1 == "container_name:" { name = $2 }
+        $1 == "profiles:" { profile = $2; gsub(/[^A-Za-z0-9_-]/, "", profile) }
+        END { flush() }' "$1"
 }
 # started <container>: an up started the container.
 started() { cat "${S}"/containers-* 2>/dev/null | grep -qxF -- "$1"; }
@@ -261,6 +277,17 @@ case "${1:-}" in
                     if [[ -n "${project}" && -r "${file}" ]]; then
                         containers_of "${file}" "${services[@]}" >> "${S}/containers-${project}"
                         sort -u -o "${S}/containers-${project}" "${S}/containers-${project}"
+                    fi
+                    exit 0 ;;
+                rm)
+                    # compose ... rm --stop --force <service>: its container
+                    # is gone.
+                    if [[ -n "${project}" && -f "${S}/containers-${project}" ]]; then
+                        gone="$(COMPOSE_PROFILES="${*: -1}" containers_of "${file}" "${*: -1}")"
+                        if [[ -n "${gone}" ]]; then
+                            grep -v -x -F -- "${gone}" "${S}/containers-${project}" > "${S}/containers-${project}.new" || true
+                            mv -f "${S}/containers-${project}.new" "${S}/containers-${project}"
+                        fi
                     fi
                     exit 0 ;;
                 pull)

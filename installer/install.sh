@@ -434,7 +434,11 @@ case "${PLATFORM_NODE_TYPE}" in
         # node without the series of its textfile collectors, the cost and
         # Slurm snapshot series among them: fail, and say which container,
         # which port and which process.
-        containers_stay_up monitoring-head 10 \
+        # With the Pushgateway off, a container of it that an earlier
+        # release or run left is not one of them: it is removed below.
+        not_checked=""
+        if [[ "${pushgateway}" != on ]]; then not_checked=pushgateway; fi
+        containers_stay_up monitoring-head 10 "${not_checked}" \
             || die "These containers of the monitoring stack don't stay up: ${CONTAINERS_NOT_UP}. See the listeners on their ports and their last log lines above. When another process holds a container's port, stop it or take it out of the image, and run the installer again"
 
         # The Slurm snapshot (slurm-snapshot.timer, every 60 s) is the only
