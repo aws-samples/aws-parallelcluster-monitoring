@@ -32,11 +32,11 @@ ended with `Done.` before.
       sudo bash "${tmp}" vNEXT
   ```
 
-  From the release before this one, it recreates the `prometheus`
-  container, once, and no other. A run that saves a proxy also recreates
-  `grafana` and `cloudwatch-exporter`: see Upgrade notes for what users
-  see meanwhile. On a node that reaches GitHub only through a proxy, give
-  the proxy to this one run, with
+  From v3.5, it recreates the `prometheus` container, once, and no other.
+  A run that saves a proxy also recreates `grafana` and
+  `cloudwatch-exporter`: see Upgrade notes for what users see meanwhile.
+  On a node that reaches GitHub only through a proxy, give the proxy to
+  this one run, with
   `sudo HTTPS_PROXY=http://<proxy>:<port> bash "${tmp}" vNEXT` as the last
   line: `sudo` drops the variables of your shell. The installer saves the
   proxy, and later runs need nothing. `latest` resolves to vNEXT once it is
@@ -449,8 +449,8 @@ ended with `Done.` before.
   on, is empty there and changes no container. A run that saves a proxy,
   or another one than the node had, recreates these three: Grafana
   doesn't answer for some seconds, and `/grafana/` returns 502 meanwhile.
-  This is the upgrade from the release before this one. From an earlier
-  release, the Upgrade notes of the releases in between apply too.
+  This is the upgrade from v3.5. From an earlier release, the Upgrade
+  notes of the releases in between apply too.
 - **Prometheus has a memory limit:** half of the node's memory, in whole
   MiB. A Prometheus that needs more is then stopped and started again by
   Docker, where it took the node's memory before: see
@@ -529,9 +529,9 @@ ended with `Done.` before.
   package manager for it, so it no longer brings a newer toolkit.
 - **On Enterprise Linux 9 and 10, the key of Docker's repository is
   downloaded with four attempts,** and imported from the downloaded file.
-  v3.4.5 let `rpm` fetch the key, three times on Enterprise Linux 9 and
-  once on Enterprise Linux 10. A key that can't be downloaded or imported
-  stops the install, as in v3.4.5, now with
+  v3.4.5 and v3.5 let `rpm` fetch the key, three times on Enterprise
+  Linux 9 and once on Enterprise Linux 10. A key that can't be downloaded
+  or imported stops the install, as in those two releases, now with
   `Could not download Docker's GPG key from <url>: <error>` for the
   download.
 - **Every install takes a few seconds longer:** the check of the

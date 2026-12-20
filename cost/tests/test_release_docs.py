@@ -1549,9 +1549,10 @@ class DockerKeyNoteTest(unittest.TestCase):
                 self.assertNotIn("gpgcheck=0", scripts[name])
         notes = " ".join(read(CHANGELOG).split())
         self.assertEqual(notes.count("**On Enterprise Linux 9 and 10, the key of Docker's repository is downloaded "
-                                     "with four attempts,** and imported from the downloaded file. v3.4.5 let `rpm` "
-                                     "fetch the key, three times on Enterprise Linux 9 and once on Enterprise Linux "
-                                     "10."), 1)
+                                     "with four attempts,** and imported from the downloaded file. v3.4.5 and v3.5 "
+                                     "let `rpm` fetch the key, three times on Enterprise Linux 9 and once on "
+                                     "Enterprise Linux 10. A key that can't be downloaded or imported stops the "
+                                     "install, as in those two releases, now with"), 1)
 
 
 class FixedEntriesTest(unittest.TestCase):
@@ -1724,9 +1725,9 @@ class RecreatedContainersNoteTest(unittest.TestCase):
         # The summary, the entry of the upgrade command, and the upgrade note.
         self.assertIn("Read the Upgrade notes first: the upgrade recreates the Prometheus container, puts Prometheus "
                       "under its limit,", prose)
-        self.assertIn("From the release before this one, it recreates the `prometheus` container, once, and no "
-                      "other. A run that saves a proxy also recreates `grafana` and `cloudwatch-exporter`: see "
-                      "Upgrade notes for what users see meanwhile.", prose)
+        self.assertIn("From v3.5, it recreates the `prometheus` container, once, and no other. A run that saves a "
+                      "proxy also recreates `grafana` and `cloudwatch-exporter`: see Upgrade notes for what users "
+                      "see meanwhile.", prose)
         note = " ".join(list_item(notes, "The upgrade recreates the `prometheus` container,").split())
         self.assertIn("once, because its definition gets the memory limit.", note)
         self.assertIn("On a node without a proxy, every other container keeps running: the file with the saved "
@@ -1734,7 +1735,7 @@ class RecreatedContainersNoteTest(unittest.TestCase):
                       "empty there and changes no container. A run that saves a proxy, or another one than the node "
                       "had, recreates these three: Grafana doesn't answer for some seconds, and `/grafana/` returns "
                       "502 meanwhile.", note)
-        self.assertIn("This is the upgrade from the release before this one.", note)
+        self.assertIn("This is the upgrade from v3.5.", note)
 
 
 class MetadataRuleDocsTest(unittest.TestCase):
