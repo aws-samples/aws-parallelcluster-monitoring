@@ -1,6 +1,6 @@
 # Changelog
 
-## vNEXT — YYYY-MM-DD
+## v3.5 — 2026-12-20
 
 Bug fixes for the dashboards: figures that were wrong or empty now show the
 right numbers, with their units. The Storage dashboard showed a steady read
@@ -37,8 +37,8 @@ for that release too, unless they say otherwise.
 
   ```bash
   tmp="$(mktemp)" &&
-      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-      sudo bash "${tmp}" vNEXT
+      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.5/post-install.sh -o "${tmp}" &&
+      sudo bash "${tmp}" v3.5
   ```
 
   On a head or login node that runs the release before this one, it
@@ -46,7 +46,7 @@ for that release too, unless they say otherwise.
   the new dashboards under their old addresses, Prometheus reloads its
   configuration and its rules, and the Slurm snapshot writes its new series
   at its next run, within a minute. From v3.4.4 or earlier, the Upgrade
-  notes of the releases in between apply too. `latest` resolves to vNEXT
+  notes of the releases in between apply too. `latest` resolves to v3.5
   once it is released.
 
   On a GPU compute node, the installer restarts Docker, as at every run
@@ -516,7 +516,7 @@ for that release too, unless they say otherwise.
 
 ### Upgrade notes
 
-- **New clusters:** use `latest`, or pin `vNEXT` in both the Script URL and
+- **New clusters:** use `latest`, or pin `v3.5` in both the Script URL and
   Args.
 - **Running clusters:** run the upgrade under Fixed on the ParallelCluster
   head node or the AWS PCS login node. Compute nodes without a GPU need
@@ -539,7 +539,7 @@ for that release too, unless they say otherwise.
   it. Or replace the node instead of upgrading it. On a RES desktop with a
   GPU, the installer restarts Docker in the same way.
 - **Clusters pinned to an older tag** keep the issues above: earlier tags
-  are not changed. Move the pin to vNEXT, in the Script URL and in Args (on
+  are not changed. Move the pin to v3.5, in the Script URL and in Args (on
   AWS PCS, in the node lifecycle action or the user data), and run the
   upgrade on the running head or login node.
 - **The upgrade recreates the cloudwatch-exporter container** on a head or
@@ -709,7 +709,7 @@ commands of this section, those of the README's section What the stack
 costs in CloudWatch and those of the section Screenshots for the README of
 `test-clusters/README.md` ran as printed, by the default user of each node,
 and from a workstation for the AWS CLI commands and the screenshot tool,
-with the branch under test in place of vNEXT and the placeholders replaced.
+with the branch under test in place of v3.5 and the placeholders replaced.
 Every dashboard was rendered in headless Chrome through nginx, signed in as
 admin, over an SSM port forward, on Grafana 13.3.3 and Prometheus v3.17.0.
 These checks passed:
