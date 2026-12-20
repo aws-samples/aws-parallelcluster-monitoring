@@ -500,7 +500,10 @@ ended with `Done.` before.
   up is one warning, in the install log and in the journal, and the
   install succeeds as before.
 - **`monitoring-role=none` installs nothing,** Docker included, and the
-  install log has no `Done.` line.
+  install log has no `Done.` line. The node keeps the downloaded tree in
+  `/opt/aws-parallelcluster-monitoring`, and
+  `/etc/aws-parallelcluster-monitoring/pcs-node.env`, which records the
+  role.
 - **Downloads and image pulls are tried again.** A node that can't reach
   GitHub fails, with a pinned version, after 50 s when its connections are
   refused, and after about 21 minutes when every attempt hangs until its

@@ -1486,6 +1486,12 @@ head or login node always has the file, empty when the node has no proxy,
 and the first run that names a proxy, or another one, recreates the three
 containers.
 
+On ParallelCluster, the Cluster Logs dashboard reads the log groups that
+ParallelCluster's own CloudWatch agent fills. In our tests with
+ParallelCluster 3.16.3 that agent didn't use the cluster's proxy. So behind
+a proxy the dashboard stays empty unless the VPC has an endpoint for
+CloudWatch Logs, while Grafana's own queries go through the proxy.
+
 AWS PCS, in a node lifecycle action. PCS downloads the script itself, so
 where the node can't reach GitHub without the proxy, host `post-install.sh`
 in Amazon S3, as for every lifecycle script stored there:
@@ -1520,7 +1526,9 @@ curl -s http://127.0.0.1:9090/api/v1/targets | grep -o '"health":"[a-z]*"' | sor
 3. The third counts Prometheus's scrape targets by health. With EC2 service
    discovery through the proxy, the `"health":"up"` line counts the compute
    nodes next to the node's own services. Without it, Prometheus finds no
-   compute node.
+   compute node. A `"health":"down"` line is there on every cluster that
+   has a compute node without a GPU: port 9400 of each compute node is a
+   target, and only a GPU node answers there.
 
 To set or change the proxy on a running ParallelCluster or AWS PCS node:
 

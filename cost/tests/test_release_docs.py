@@ -66,6 +66,9 @@
     AWS PCS node with a launch template, which joins the cluster all the
     same, and name the log that has the output of user data on a node of
     a PCS node group.
+  - The README says why the check of the proxy counts some targets as
+    down, and why Cluster Logs can stay empty behind a proxy. The upgrade
+    note says what the role none leaves on a node.
   - The newest section of the CHANGELOG, the release that the snippets
     name, prints the commands that the README prints, byte for byte, and
     what it says of its Verify and Check commands follows from the
@@ -1162,6 +1165,28 @@ class ProxyDocsTest(unittest.TestCase):
         self.assertIn("`--proxy=URL`", text)
         self.assertIn("(#network-requirements)", text)
 
+    def test_the_check_says_why_a_down_line_is_there(self):
+        # Both platforms' configurations discover port 9400 of every
+        # compute node, where only a node with a GPU runs an exporter: the
+        # third command of the check counts the others as down.
+        for name in q.CONFIGS:
+            with self.subTest(config=name):
+                self.assertEqual(q.without_comments(read(os.path.join(q.PROMETHEUS, name))).count("port: 9400\n"), 1)
+        text = " ".join(section(read(README), "Clusters behind a proxy").split())
+        self.assertIn('A `"health":"down"` line is there on every cluster that has a compute node without a GPU: '
+                      "port 9400 of each compute node is a target, and only a GPU node answers there.", text)
+
+    def test_the_proxy_section_says_why_cluster_logs_can_stay_empty(self):
+        # The dashboard reads CloudWatch Logs, which ParallelCluster's own
+        # agent fills. The saved proxy reaches the stack, not that agent.
+        dashboard = read(os.path.join(q.REPO, "grafana", "dashboards", "pcluster", "logs.json"))
+        self.assertIn('"logGroups": [{ "arn": "__LOG_GROUP_ARN__", "name": "__LOG_GROUP_NAME__" }]', dashboard)
+        text = " ".join(section(read(README), "Clusters behind a proxy").split())
+        self.assertIn("On ParallelCluster, the Cluster Logs dashboard reads the log groups that ParallelCluster's "
+                      "own CloudWatch agent fills. In our tests with ParallelCluster 3.16.3 that agent didn't use "
+                      "the cluster's proxy. So behind a proxy the dashboard stays empty unless the VPC has an "
+                      "endpoint for CloudWatch Logs, while Grafana's own queries go through the proxy.", text)
+
     def test_the_two_commands_for_a_running_node_name_the_environment_on_a_desktop(self):
         # installer/install.sh, which both commands run, knows a desktop by
         # RES_ENVIRONMENT_NAME, or by an instance tag that the launch
@@ -1584,6 +1609,17 @@ class FixedEntriesTest(unittest.TestCase):
                       entry)
         self.assertIn("`[monitoring-install][ERROR] The monitoring-role tag of this node is 'Login': it must be "
                       "login, compute or none`", entry)
+
+    def test_the_upgrade_note_says_what_the_role_none_leaves_on_the_node(self):
+        # post-install.sh has unpacked the tree by then, and the platform
+        # module has saved the node's identity, with its role.
+        self.assertIn('\nMONITORING_DIR_NAME="aws-parallelcluster-monitoring"\n', read(POST_INSTALL))
+        self.assertIn('\nMONITORING_HOME="/opt/${MONITORING_DIR_NAME}"\n', read(POST_INSTALL))
+        self.assertIn('\nPCS_NODE_ENV_FILE="/etc/aws-parallelcluster-monitoring/pcs-node.env"\n',
+                      read(os.path.join(q.REPO, "installer", "platform", "platform.sh")))
+        note = " ".join(list_item(release_notes(), "`monitoring-role=none` installs nothing,").split())
+        self.assertIn("The node keeps the downloaded tree in `/opt/aws-parallelcluster-monitoring`, and "
+                      "`/etc/aws-parallelcluster-monitoring/pcs-node.env`, which records the role.", note)
 
     def test_the_check_of_the_containers_quotes_the_installer(self):
         common = read(COMMON_SH)
