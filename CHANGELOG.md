@@ -1064,13 +1064,14 @@ validation, and the corrected text was not checked live:
   about a minute after every stat read "No data", and Current at most 30
   seconds after the first stat was back.
 
-After the validation this release changed in texts only. It took the tag
-v3.4.5 as its base, which differs from the validated base in the version
-that seven files name. These notes, the README, `docs/slurm-metrics.md` and
-a comment of a test file name v3.4.5 where they mean the release before
-this one. The two sentences above were corrected, and this subsection and
-the images of `docs/screenshots/` were added. No file that a service of the
-stack reads changed.
+After the validation this release changed in texts and in one unit test. It
+took the tag v3.4.5 as its base, which differs from the validated base in
+the version that seven files name. These notes, the README,
+`docs/slurm-metrics.md` and a comment of a test file name v3.4.5 where they
+mean the release before this one. The two sentences above were corrected,
+and this subsection and the images of `docs/screenshots/` were added. The
+unit test of the install snippets now takes a release name with two
+numbers. No file that a service of the stack reads changed.
 
 Not validated live: EFA hardware, so the EFA panels showed their own text
 and their 5-minute windows were seen only in the queries; NVLink, and nodes
