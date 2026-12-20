@@ -206,8 +206,9 @@ services:
       # it: the calls of the CloudWatch data source of the Cluster Logs
       # dashboard, whose plugin gets Grafana's environment
       # (GF_PLUGINS_FORWARD_HOST_ENV_VARS above); with Cognito SSO, the
-      # sign-in's requests to the user pool's domain; and Grafana's own
-      # requests to grafana.com. Grafana's queries to Prometheus on
+      # sign-in's requests to the user pool's domain; and Grafana's one
+      # download of its own (GF_PLUGINS_PREINSTALL above), from grafana.com
+      # and storage.googleapis.com. Grafana's queries to Prometheus on
       # 127.0.0.1 stay direct.
       - '/etc/aws-parallelcluster-monitoring/proxy.env'
     volumes:
@@ -296,7 +297,9 @@ services:
     env_file:
       # The saved proxy, as for Prometheus. The exporter's AWS SDK for Java
       # takes the proxy of its HTTPS calls to CloudWatch from HTTP_PROXY,
-      # which the file holds for that.
+      # which the file holds for that. It sent them through the proxy also
+      # with NO_PROXY=.amazonaws.com in the file, so the proxy must allow
+      # monitoring.<region>.amazonaws.com whatever NO_PROXY says.
       - '/etc/aws-parallelcluster-monitoring/proxy.env'
     volumes:
       # The image reads /config/config.yml. A directory, not the file alone:

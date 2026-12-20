@@ -637,7 +637,11 @@ boot, before the network is up.
 - **What stops:** every other account's use of the role, the default
   user's included unless it uses `sudo`: the AWS CLI and the SDKs find no
   credentials there. A service of the AMI that runs as another user and
-  needs the role or the metadata service stops working too.
+  needs the role or the metadata service stops working too. EC2 Instance
+  Connect is such a service: it asks the metadata service for the key of
+  a sign-in as the account `ec2-instance-connect`, whose requests then get
+  no answer. Before you turn the option on, have another way in: a key in
+  `authorized_keys`, or Session Manager.
 - **What it doesn't cover:** members of the `docker` group, who can start a
   container as root. The installer adds the AMI's default user to that
   group.
@@ -1070,6 +1074,13 @@ Every install that succeeds records the version that the node installed, in
 node_exporter on the node exports. The version is the release tag, the
 release that `latest` pointed to, the branch of an install from a branch,
 or, with `--offline`, the version that the AMI holds.
+A node reports the version `unknown` when a `post-install.sh` of a release
+before vNEXT put the tree there. Such a copy records no version, also when
+its argument installs vNEXT or a later release. That is a copy of
+`post-install.sh` in Amazon S3 that a node lifecycle action or the user
+data of an AWS PCS node group runs, or a `Script` URL of a cluster
+configuration that names an earlier tag while `Args` name `latest` or a
+later version.
 
 Compute nodes that keep installing an older release than the head or login
 node runs, from a pinned version in a queue's `Args` or from a custom AMI
@@ -1087,6 +1098,12 @@ none.
   nodes that still install an earlier release, a day later. It clears when
   they install the version of the head or login node, or `latest` while
   that is the release of the head or login node.
+- **Compute nodes that report `unknown`.** The alert lists them a day
+  after they boot, also when they install the release of the head or
+  login node. Replacing such a node, or running the same copy of
+  `post-install.sh` on it again, gives `unknown` again. It clears when the
+  nodes boot with the `post-install.sh` of the release that they install:
+  a new copy in Amazon S3, or a `Script` URL that names that release.
 - **Compute nodes on a newer release.** After a new release, the alert
   lists the compute nodes that installed it with `latest`, a day after
   they boot. It clears when the head or login node is upgraded to that
@@ -1460,8 +1477,8 @@ metadata service stay direct.
 | The installer's downloads, the package managers and the AWS CLI | The environment of the run |
 | The Docker daemon | Only after an image pull that failed without it, whatever the reason, and only when Docker has no proxy of its own. The installer then writes `/etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf`, restarts Docker, which starts the node's containers again, and pulls again. A node that also has a direct route pulls directly until a pull fails: from then on its Docker daemon pulls through the proxy, which must allow the registries |
 | Prometheus | For EC2 service discovery only. Scrapes stay direct |
-| cloudwatch-exporter | For its calls to CloudWatch |
-| Grafana | For everything that it sends out, because the saved file is in the environment of its container: the calls of its CloudWatch data source (Cluster Logs); with [Cognito SSO](#optional-cognito-sso), the sign-in's requests to the user pool's domain, which the proxy must allow; and Grafana's own requests to `grafana.com`. Its queries to Prometheus stay direct |
+| cloudwatch-exporter | For its calls to CloudWatch. It sends them through the proxy whatever `NO_PROXY` says, so the proxy must allow `monitoring.<region>.amazonaws.com`, also where `NO_PROXY` takes the AWS endpoints out of the proxy |
+| Grafana | For everything that it sends out, because the saved file is in the environment of its container: the calls of its CloudWatch data source (Cluster Logs); with [Cognito SSO](#optional-cognito-sso), the sign-in's requests to the user pool's domain, which the proxy must allow; and the one download of its own, from `grafana.com` and `storage.googleapis.com` ([Network requirements](#network-requirements)). Its queries to Prometheus stay direct |
 | The cost collector, and the two jobs that read the Grafana admin password and the Cognito settings from Parameter Store | Their systemd units read the saved file |
 
 The three containers get the saved file through `compose/head.yml`. So a
@@ -1567,12 +1584,13 @@ a NAT gateway or through a proxy. An allow list needs them all.
 | AWS | The Regional endpoints of Amazon EC2 (`ec2`), CloudWatch (`monitoring`), CloudWatch Logs (`logs`), Systems Manager (`ssm`) and AWS STS (`sts`); of AWS PCS (`pcs`) on that platform; and `api.pricing.us-east-1.amazonaws.com` | Head and login nodes |
 | Sign-in with [Cognito SSO](#optional-cognito-sso) | The domain of the user pool: `<prefix>.auth.<region>.amazoncognito.com`, or its custom domain. Grafana exchanges the code of every sign-in there | Head and login nodes with Cognito SSO |
 
-Grafana also asks two hosts that the stack doesn't need, so an allow list
-can leave them out. It asks `grafana.com` for newer versions and for its
-default app plugins, and logs an error when it gets no answer. Its
-CloudWatch data source asks `oam.<region>.amazonaws.com` whether the account
-is a monitoring account of CloudWatch cross-account observability, and
-takes it for an ordinary account when it gets no answer.
+Grafana also asks three hosts that the stack doesn't need, so an allow list
+can leave them out. When it first starts on a new data volume, it downloads
+the Metrics Drilldown app from `grafana.com` and `storage.googleapis.com`,
+and logs an error when it gets no answer: no dashboard of the stack uses
+that app. Its CloudWatch data source asks `oam.<region>.amazonaws.com`
+whether the account is a monitoring account of CloudWatch cross-account
+observability, and takes it for an ordinary account when it gets no answer.
 
 Compute nodes call no AWS API for monitoring, and pull nothing from Docker
 Hub (`registry-1.docker.io`), which limits anonymous pulls per source

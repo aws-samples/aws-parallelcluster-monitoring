@@ -48,7 +48,11 @@
   - The README and the upgrade note quote what the installer prints when
     Prometheus's memory limit stops it during an install, and say what to
     do.
-  - The README says when to run the check of the metadata rule again.
+  - The README says when to run the check of the metadata rule again, and
+    names EC2 Instance Connect among what the rule stops.
+  - The README and the upgrade note say what the version unknown means,
+    and the README which hosts Grafana asks by itself and that
+    cloudwatch-exporter uses the proxy whatever NO_PROXY says.
   - Every fix of the release notes names its affected releases, the fix and
     a check, and the checks quote what the installer logs.
   - The times after which a node that can't reach GitHub fails follow from
@@ -1272,7 +1276,8 @@ class ProxyDocsTest(unittest.TestCase):
                 if line.startswith("| Grafana |")]
         self.assertEqual(len(rows), 1)
         for words in ("For everything that it sends out", "its CloudWatch data source (Cluster Logs)",
-                      "the sign-in's requests to the user pool's domain", "`grafana.com`",
+                      "the sign-in's requests to the user pool's domain",
+                      "the one download of its own, from `grafana.com` and `storage.googleapis.com`",
                       "Its queries to Prometheus stay direct"):
             with self.subTest(words=words):
                 self.assertIn(words, rows[0])
@@ -1286,6 +1291,20 @@ class ProxyDocsTest(unittest.TestCase):
             with self.subTest(setting=setting):
                 self.assertIn(setting, cognito)
 
+    def test_cloudwatch_exporter_uses_the_proxy_whatever_no_proxy_says(self):
+        # Measured with NO_PROXY=.amazonaws.com: the exporter's calls went
+        # through the proxy all the same. So a proxy that leaves the AWS
+        # endpoints to a VPC endpoint must still allow CloudWatch's.
+        rows = [line for line in section(read(README), "Clusters behind a proxy").split("\n")
+                if line.startswith("| cloudwatch-exporter |")]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("It sends them through the proxy whatever `NO_PROXY` says, so the proxy must allow "
+                      "`monitoring.<region>.amazonaws.com`", rows[0])
+        head = read(HEAD_YML)
+        service = head[head.index("\n  cloudwatch-exporter:\n"):]
+        comment = " ".join(line.strip().lstrip("# ") for line in service.split("\n") if line.strip().startswith("#"))
+        self.assertIn("the proxy must allow monitoring.<region>.amazonaws.com whatever NO_PROXY says", comment)
+
     def test_the_network_requirements_name_what_grafana_asks(self):
         text = section(read(README), "Network requirements")
         rows = [line for line in text.split("\n") if line.startswith("| Sign-in with [Cognito SSO]")]
@@ -1296,13 +1315,21 @@ class ProxyDocsTest(unittest.TestCase):
         self.assertIn("- HTTPS access from the head or login node to that domain: Grafana exchanges the code of every "
                       "sign-in there. On a cluster behind a proxy, the proxy must allow the domain: see "
                       "[Network requirements](../README.md#network-requirements).", guide)
-        # Two hosts that Grafana asks and that the stack doesn't need: the
-        # sentence after the table names them, so that a host in a proxy's
-        # log is either in the table or here.
-        words = paragraph(text, "Grafana also asks two hosts")
+        # Three hosts that Grafana asks and that the stack doesn't need:
+        # the sentence after the table names them, so that a host in a
+        # proxy's log is either in the table or here. Two are for the one
+        # app that Grafana downloads by itself, at its first start.
+        words = paragraph(text, "Grafana also asks three hosts")
         self.assertIn("an allow list can leave them out", words)
-        self.assertIn("`grafana.com`", words)
+        self.assertIn("it downloads the Metrics Drilldown app from `grafana.com` and `storage.googleapis.com`", words)
         self.assertIn("`oam.<region>.amazonaws.com`", words)
+        head = read(HEAD_YML)
+        self.assertIn("\n      - 'GF_PLUGINS_PREINSTALL=grafana-metricsdrilldown-app@", head)
+        for setting in ("GF_ANALYTICS_REPORTING_ENABLED=false", "GF_ANALYTICS_CHECK_FOR_UPDATES=false",
+                        "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false", "GF_PLUGINS_PREINSTALL_AUTO_UPDATE=false"):
+            with self.subTest(setting=setting):
+                self.assertIn("\n      - '%s'\n" % setting, head)
+        self.assertNotIn("for newer versions", words)
         # The node's role, as the docs give it, has no action of that
         # service: the data source's question gets no yes on any node.
         policies = [name for name in sorted(os.listdir(IAM_DIR)) if name.endswith(".json")]
@@ -1656,6 +1683,22 @@ class MetadataRuleDocsTest(unittest.TestCase):
         self.assertIn("`systemctl is-failed %s` prints `failed` for a unit that failed at boot, and `active` for "
                       "one that added the rule." % name, text)
 
+    def test_the_readme_names_ec2_instance_connect_among_what_stops(self):
+        # The rule rejects the requests of every account but root, so also
+        # those of the account that EC2 Instance Connect reads a sign-in's
+        # key as.
+        rule = read(os.path.join(q.REPO, "custom-metrics", "imds-root-only.sh"))
+        self.assertIn("-m owner '!' --uid-owner 0 -j REJECT; }", rule)
+        text = " ".join(section(read(README), "3. IAM instance profile permissions").split())
+        self.assertIn("- **What stops:**", text)
+        self.assertIn("A service of the AMI that runs as another user and needs the role or the metadata service "
+                      "stops working too. EC2 Instance Connect is such a service: it asks the metadata service for "
+                      "the key of a sign-in as the account `ec2-instance-connect`, whose requests then get no "
+                      "answer. Before you turn the option on, have another way in: a key in `authorized_keys`, or "
+                      "Session Manager.", text)
+        # No run made a sign-in with it under the rule.
+        self.assertIn("a sign-in with EC2 Instance Connect under it", " ".join(release_notes().split()))
+
 
 class MemoryLimitFailureDocsTest(unittest.TestCase):
     """An install that ends because the memory limit stops Prometheus: the
@@ -1786,6 +1829,33 @@ class VersionSkewDocsTest(unittest.TestCase):
         # release of the head or login node.
         self.assertNotIn("the version of the head or login node, or `latest`. ", text)
         self.assertIn("or `latest` while that is the release of the head or login node", text)
+
+    def test_the_readme_and_the_upgrade_note_say_what_the_version_unknown_means(self):
+        # The installer reports unknown for a tree without the file that
+        # this release's post-install.sh writes, and without an AMI's
+        # marker: a copy of post-install.sh from an earlier release leaves
+        # such a tree, whatever it installs.
+        function = shell_function(read(COMMON_SH), "installed_ref")
+        self.assertIn('local recorded="${MONITORING_HOME}/.installed-ref" marker="${MONITORING_HOME}/.ami-bake"',
+                      function)
+        self.assertIn("    else\n        echo unknown\n        return 0\n", function)
+        self.assertIn('printf \'%s\\n\' "${REF}" > "${MONITORING_HOME}/.installed-ref"', read(POST_INSTALL))
+        text = " ".join(section(read(README), "Installed versions").split())
+        self.assertIn("A node reports the version `unknown` when a `post-install.sh` of a release before vNEXT put "
+                      "the tree there. Such a copy records no version, also when its argument installs vNEXT or a "
+                      "later release.", text)
+        self.assertIn("a copy of `post-install.sh` in Amazon S3", text)
+        self.assertIn("a `Script` URL of a cluster configuration that names an earlier tag while `Args` name "
+                      "`latest` or a later version", text)
+        self.assertIn("- **Compute nodes that report `unknown`.**", text)
+        self.assertIn("Replacing such a node, or running the same copy of `post-install.sh` on it again, gives "
+                      "`unknown` again. It clears when the nodes boot with the `post-install.sh` of the release "
+                      "that they install: a new copy in Amazon S3, or a `Script` URL that names that release.", text)
+        note = " ".join(list_item(release_notes(), "A new alert, `MonitoringVersionSkew`.").split())
+        self.assertIn("Compute nodes that install this release with a copy of `post-install.sh` from an earlier "
+                      "one, as a copy in Amazon S3 or a `Script` URL that names an earlier tag, report the version "
+                      "`unknown`, and the alert lists them until that copy or URL is this release's "
+                      "([Installed versions](README.md#installed-versions)).", note)
 
     def test_the_upgrade_note_says_what_queues_with_latest_get_after_the_next_release(self):
         note = " ".join(list_item(release_notes(), "A new alert, `MonitoringVersionSkew`.").split())

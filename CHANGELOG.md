@@ -543,11 +543,15 @@ ended with `Done.` before.
 - **A new alert, `MonitoringVersionSkew`.** A day after the upgrade of the
   head or login node, it lists the compute nodes that still install an
   earlier release: they report no version. It clears when they install
-  this release. From then on it also lists compute nodes on a newer
-  release than the head or login node: after the next release, the nodes
-  of queues that install `latest`, until the head or login node is
-  upgraded. No Alertmanager is configured, so no notification is
-  sent.
+  this release. Compute nodes that install this release with a copy of
+  `post-install.sh` from an earlier one, as a copy in Amazon S3 or a
+  `Script` URL that names an earlier tag, report the version `unknown`,
+  and the alert lists them until that copy or URL is this release's
+  ([Installed versions](README.md#installed-versions)). From then on it
+  also lists compute nodes on a newer release than the head or login
+  node: after the next release, the nodes of queues that install
+  `latest`, until the head or login node is upgraded. No Alertmanager is
+  configured, so no notification is sent.
 - **A new dashboard, Monitoring Health, and new files:**
   `/var/lib/prometheus/node-exporter/monitoring_version.prom` on every
   node, `/opt/aws-parallelcluster-monitoring/.installed-ref` on nodes
