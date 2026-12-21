@@ -451,7 +451,7 @@ the install's environment or of `--proxy=URL`, with the instance metadata
 service, `localhost` and `127.0.0.1` in `NO_PROXY`. See
 [Clusters behind a proxy](../README.md#clusters-behind-a-proxy) for where
 the proxy comes from, how to check it and how to change it. Releases before
-vNEXT saved no proxy, and the collector needed a drop-in:
+v3.6 saved no proxy, and the collector needed a drop-in:
 
 ```ini
 # /etc/systemd/system/cluster-cost.service.d/proxy.conf
@@ -732,7 +732,7 @@ Upgrading from an earlier release, in place or with a new cluster:
   nodes, volumes and PCS node group names read as unpriced or failed until
   you do.
 - A node that reaches AWS through a proxy gets it from the installer since
-  vNEXT ([Clusters behind a proxy](../README.md#clusters-behind-a-proxy)).
+  v3.6 ([Clusters behind a proxy](../README.md#clusters-behind-a-proxy)).
   With an earlier release it needs the
   [proxy drop-in](#endpointunreachable-or-timeout).
 - Head and login nodes need `python3` 3.7 or later. The installer installs it

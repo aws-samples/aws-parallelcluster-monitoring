@@ -1971,8 +1971,8 @@ class VersionSkewDocsTest(unittest.TestCase):
         self.assertIn("    else\n        echo unknown\n        return 0\n", function)
         self.assertIn('printf \'%s\\n\' "${REF}" > "${MONITORING_HOME}/.installed-ref"', read(POST_INSTALL))
         text = " ".join(section(read(README), "Installed versions").split())
-        self.assertIn("A node reports the version `unknown` when a `post-install.sh` of a release before vNEXT put "
-                      "the tree there. Such a copy records no version, also when its argument installs vNEXT or a "
+        self.assertIn("A node reports the version `unknown` when a `post-install.sh` of a release before v3.6 put "
+                      "the tree there. Such a copy records no version, also when its argument installs v3.6 or a "
                       "later release.", text)
         self.assertIn("a copy of `post-install.sh` in Amazon S3", text)
         self.assertIn("a `Script` URL of a cluster configuration that names an earlier tag while `Args` name "

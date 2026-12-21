@@ -121,9 +121,9 @@ SSM:
 HeadNode:
   CustomActions:
     OnNodeConfigured:
-      Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
+      Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/post-install.sh
       Args:
-        - vNEXT
+        - v3.6
   Iam:
     AdditionalIamPolicies:
       - Policy: arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
@@ -133,9 +133,9 @@ Scheduling:
     - Name: <queue-name>
       CustomActions:
         OnNodeConfigured:
-          Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
+          Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/post-install.sh
           Args:
-            - vNEXT
+            - v3.6
       Iam:
         AdditionalIamPolicies:
           - Policy: arn:aws:iam::<account-id>:policy/pcluster-monitoring-compute-nodes
@@ -174,7 +174,7 @@ then names the node. See
 > also need `Iam/S3Access` to the bucket that holds their `post-install.sh`.
 
 > **The version in these snippets.** Every snippet of this README names
-> one release, `vNEXT`, in two places: in the address of `post-install.sh`
+> one release, `v3.6`, in two places: in the address of `post-install.sh`
 > and as its argument. The script and the tree that it installs then come
 > from that release, and every node installs it at every boot. A release
 > tag can't be moved, and the tag and the files of a release are locked
@@ -334,9 +334,9 @@ actions**, choose **Add script**, then **Add via HTTPS**:
 | Field | Login node group | Compute node groups |
 |---|---|---|
 | Node stage | `nodeBootstrapped` | `nodeBootstrapped` |
-| Script location | `https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh` | the same |
+| Script location | `https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/post-install.sh` | the same |
 | Name | `aws-parallelcluster-monitoring` | the same |
-| Arguments | `--role`, `login`, `vNEXT` | `vNEXT` |
+| Arguments | `--role`, `login`, `v3.6` | `v3.6` |
 | Error handling behavior | `TERMINATE` | `TERMINATE` |
 | Execution policy | `FIRST_BOOT_ONLY` | `FIRST_BOOT_ONLY` |
 
@@ -356,9 +356,9 @@ With the AWS CLI, save the login node group's settings as
       {
         "name": "aws-parallelcluster-monitoring",
         "scriptSource": {
-          "scriptLocation": "https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh"
+          "scriptLocation": "https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/post-install.sh"
         },
-        "arguments": ["--role", "login", "vNEXT"],
+        "arguments": ["--role", "login", "v3.6"],
         "onError": "TERMINATE",
         "executionPolicy": "FIRST_BOOT_ONLY"
       }
@@ -376,9 +376,9 @@ and the compute node groups' settings as `monitoring-compute.json`:
       {
         "name": "aws-parallelcluster-monitoring",
         "scriptSource": {
-          "scriptLocation": "https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh"
+          "scriptLocation": "https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/post-install.sh"
         },
-        "arguments": ["vNEXT"],
+        "arguments": ["v3.6"],
         "onError": "TERMINATE",
         "executionPolicy": "FIRST_BOOT_ONLY"
       }
@@ -476,7 +476,7 @@ install before anything is installed, with
 Correct the tag in the launch template. AWS PCS doesn't act on a user data
 script that fails, so such a node still joins the cluster:
 [Failed installs on compute nodes](#failed-installs-on-compute-nodes) says
-where the failure shows. Releases before vNEXT reported
+where the failure shows. Releases before v3.6 reported
 success for such a value and installed no stack or, for `head`, a stack
 that scraped no Slurm metrics.
 
@@ -488,8 +488,8 @@ that scraped no Slurm metrics.
 ```bash
 #!/bin/bash
 tmp="$(mktemp)" &&
-    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-    bash "${tmp}" vNEXT
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" v3.6
 ```
 
 **Compute node** launch template (runs node_exporter + dcgm-exporter):
@@ -621,7 +621,7 @@ these secrets protect nothing there.
 
 **To let only root use the role, pass `--imds-root-only`** to
 `post-install.sh` on the login node: in the node lifecycle action's
-arguments, as `["--role", "login", "vNEXT", "--imds-root-only"]`, or after
+arguments, as `["--role", "login", "v3.6", "--imds-root-only"]`, or after
 the version in the user data. It is off by default. The installer then adds
 a firewall rule, the one that
 [Limit access to the Instance Metadata Service](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-metadata-limiting-access.html)
@@ -722,7 +722,7 @@ curl -sk --noproxy '*' -o /dev/null -w '%{http_code}\n' 'https://[::1]/grafana/a
 ```
 
 It prints `200` and `401`: the landing page, and Grafana's API, which
-answers only after a sign-in. Both print `000` on a release before vNEXT,
+answers only after a sign-in. Both print `000` on a release before v3.6,
 where nothing listened on port 443 over IPv6, and on a node where IPv6 is
 switched off.
 
@@ -861,7 +861,7 @@ Releases before v3.3 take only `--role` (from v3.1 on): their
 `post-install.sh` reads any other option right after the version as the
 `owner/repo` to download from, and the install fails. If you pin a
 version, pin v3.3 or later, in both the script URL and the version
-argument. The five options from `--imds-root-only` down need vNEXT or
+argument. The five options from `--imds-root-only` down need v3.6 or
 later: an earlier release stops at them with exit status 2.
 
 | Option | Nodes | Effect | Default |
@@ -1017,7 +1017,7 @@ where `<role>` is, for example, `head`, `login`, `RES desktop` or
 scrapes in the `res_instances` job, so a failure kept on a desktop whose
 node_exporter doesn't answer would show nowhere in monitoring.
 
-Three installs fail since vNEXT that reported success before, while the
+Three installs fail since v3.6 that reported success before, while the
 stack didn't work. Each ends `post-install.sh` with a non-zero exit status.
 ParallelCluster and an AWS PCS node lifecycle action act on that status, so
 there the platform shows the failure. With AWS PCS launch-template user
@@ -1074,9 +1074,9 @@ ParallelCluster, in each `SlurmQueue`:
 ```yaml
 CustomActions:
   OnNodeConfigured:
-    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
+    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/post-install.sh
     Args:
-      - vNEXT
+      - v3.6
       - --compute-failure=continue
 ```
 
@@ -1085,7 +1085,7 @@ AWS PCS, in the compute node groups' node lifecycle action
 [standard configuration](#standard-configuration-node-lifecycle-actions)):
 
 ```json
-"arguments": ["vNEXT", "--compute-failure=continue"]
+"arguments": ["v3.6", "--compute-failure=continue"]
 ```
 
 AWS PCS, compute node user data:
@@ -1093,8 +1093,8 @@ AWS PCS, compute node user data:
 ```bash
 #!/bin/bash
 tmp="$(mktemp)" &&
-    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-    bash "${tmp}" vNEXT --compute-failure=continue
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" v3.6 --compute-failure=continue
 ```
 
 ### Installed versions
@@ -1106,8 +1106,8 @@ node_exporter on the node exports. The version is the release tag, the
 release that `latest` pointed to, the branch of an install from a branch,
 or, with `--offline`, the version that the AMI holds.
 A node reports the version `unknown` when a `post-install.sh` of a release
-before vNEXT put the tree there. Such a copy records no version, also when
-its argument installs vNEXT or a later release. That is a copy of
+before v3.6 put the tree there. Such a copy records no version, also when
+its argument installs v3.6 or a later release. That is a copy of
 `post-install.sh` in Amazon S3 that a node lifecycle action or the user
 data of an AWS PCS node group runs, or a `Script` URL of a cluster
 configuration that names an earlier tag while `Args` name `latest` or a
@@ -1121,11 +1121,11 @@ ahead: a head or login node keeps the release that it installed, and the
 nodes of a queue that installs `latest` run each new release from their
 next boot. Prometheus raises the `MonitoringVersionSkew` alert for a compute
 node that has reported another version than the head or login node for 24
-hours, older or newer, or none: a node of a release before vNEXT reports
+hours, older or newer, or none: a node of a release before v3.6 reports
 none.
 
 - **Compute nodes on an older release, or without a version.** After an
-  upgrade of the head or login node to vNEXT, the alert lists the compute
+  upgrade of the head or login node to v3.6, the alert lists the compute
   nodes that still install an earlier release, a day later. It clears when
   they install the version of the head or login node, or `latest` while
   that is the release of the head or login node.
@@ -1155,8 +1155,8 @@ curl -s 'http://127.0.0.1:9090/api/v1/query?query=count%20by%20(version,instance
 ```
 
 It prints one result per version and kind of node, such as
-`{"metric":{"instance_name":"Compute","version":"vNEXT"},"value":[<time>,"2"]}`
-for two compute nodes on vNEXT. The head or login node is
+`{"metric":{"instance_name":"Compute","version":"v3.6"},"value":[<time>,"2"]}`
+for two compute nodes on v3.6. The head or login node is
 `"instance_name":"HeadNode"`.
 
 ### Prometheus disk use
@@ -1181,9 +1181,9 @@ ParallelCluster, under `HeadNode`:
 ```yaml
 CustomActions:
   OnNodeConfigured:
-    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
+    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/post-install.sh
     Args:
-      - vNEXT
+      - v3.6
       - --prometheus-retention-size=20GB
 ```
 
@@ -1192,8 +1192,8 @@ AWS PCS, login node user data:
 ```bash
 #!/bin/bash
 tmp="$(mktemp)" &&
-    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-    bash "${tmp}" vNEXT --prometheus-retention-size=20GB
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" v3.6 --prometheus-retention-size=20GB
 ```
 
 To change it on a running head or login node:
@@ -1265,7 +1265,7 @@ stops Prometheus inside its container, Docker starts it again, and
 Prometheus replays its write-ahead log: the dashboards have a gap of a
 minute or two. If the cluster needs more than the limit, that repeats.
 slurmctld, the users' sessions and the rest of the stack keep their memory.
-Before vNEXT nothing bounded Prometheus: on a cluster with more series than
+Before v3.6 nothing bounded Prometheus: on a cluster with more series than
 the node could hold, it took the node's memory, and the kernel then chose
 what to stop.
 
@@ -1294,9 +1294,9 @@ ParallelCluster, under `HeadNode`:
 ```yaml
 CustomActions:
   OnNodeConfigured:
-    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
+    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/post-install.sh
     Args:
-      - vNEXT
+      - v3.6
       - --prometheus-memory-limit=6GB
 ```
 
@@ -1305,7 +1305,7 @@ AWS PCS, in the login node group's node lifecycle action
 [standard configuration](#standard-configuration-node-lifecycle-actions)):
 
 ```json
-"arguments": ["--role", "login", "vNEXT", "--prometheus-memory-limit=6GB"]
+"arguments": ["--role", "login", "v3.6", "--prometheus-memory-limit=6GB"]
 ```
 
 AWS PCS, login node user data:
@@ -1313,8 +1313,8 @@ AWS PCS, login node user data:
 ```bash
 #!/bin/bash
 tmp="$(mktemp)" &&
-    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-    bash "${tmp}" vNEXT --prometheus-memory-limit=6GB
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" v3.6 --prometheus-memory-limit=6GB
 ```
 
 To change it on a running head or login node:
@@ -1337,7 +1337,7 @@ The installer saves a value that you set in
 and upgrades use it. To go back to the default, delete that file and run
 the installer again.
 
-**Upgrades.** The upgrade to vNEXT puts a Prometheus that ran without a
+**Upgrades.** The upgrade to v3.6 puts a Prometheus that ran without a
 limit under the default one. Where that Prometheus already uses more than
 80% of the default, the installer sets the limit to the node's whole memory
 instead, saves it in that file and warns, with both numbers:
@@ -1528,7 +1528,7 @@ where the node can't reach GitHub without the proxy, host `post-install.sh`
 in Amazon S3, as for every lifecycle script stored there:
 
 ```json
-"arguments": ["--role", "login", "vNEXT", "--proxy=http://<proxy>:<port>"]
+"arguments": ["--role", "login", "v3.6", "--proxy=http://<proxy>:<port>"]
 ```
 
 AWS PCS, user data:
@@ -1536,8 +1536,8 @@ AWS PCS, user data:
 ```bash
 #!/bin/bash
 tmp="$(mktemp)" &&
-    curl -fsSL --proxy http://<proxy>:<port> https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-    bash "${tmp}" vNEXT --proxy=http://<proxy>:<port>
+    curl -fsSL --proxy http://<proxy>:<port> https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" v3.6 --proxy=http://<proxy>:<port>
 ```
 
 To check, on the head or login node:
@@ -1672,16 +1672,16 @@ ParallelCluster, in the `SlurmQueue` of those nodes:
 ```yaml
 CustomActions:
   OnNodeConfigured:
-    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
+    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/post-install.sh
     Args:
-      - vNEXT
+      - v3.6
       - --no-gpu-profiling
 ```
 
 AWS PCS, in the node lifecycle action of those compute node groups:
 
 ```json
-"arguments": ["vNEXT", "--no-gpu-profiling"]
+"arguments": ["v3.6", "--no-gpu-profiling"]
 ```
 
 AWS PCS, compute node user data:
@@ -1689,8 +1689,8 @@ AWS PCS, compute node user data:
 ```bash
 #!/bin/bash
 tmp="$(mktemp)" &&
-    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-    bash "${tmp}" vNEXT --no-gpu-profiling
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" v3.6 --no-gpu-profiling
 ```
 
 The installer saves the switch in
@@ -1926,8 +1926,8 @@ dcgm-exporter on GPU desktops):
 
 ```bash
 tmp="$(mktemp)" &&
-    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-    RES_ENVIRONMENT_NAME=<your-res-env-name> bash "${tmp}" vNEXT
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/post-install.sh -o "${tmp}" &&
+    RES_ENVIRONMENT_NAME=<your-res-env-name> bash "${tmp}" v3.6
 ```
 
 Always pass `RES_ENVIRONMENT_NAME` on RES desktops, as above: the installer
@@ -1942,7 +1942,7 @@ command over SSM.
 2023 and 2, RHEL 9, Rocky Linux 9, and Ubuntu 22.04 and 24.04. It refuses
 RHEL 8, with `Unsupported OS: rhel 8.<n>`, and it doesn't run on Windows
 desktops. It gives the image's default user, `ec2-user`, `rocky` or
-`ubuntu`, ownership of the monitoring files. Releases before vNEXT failed
+`ubuntu`, ownership of the monitoring files. Releases before v3.6 failed
 on Rocky Linux 9 desktops whose image has no Docker, with
 `usermod: user 'ec2-user' does not exist` and exit status 6. The installer
 harness runs a desktop install on Amazon Linux 2023 and on Rocky Linux 9

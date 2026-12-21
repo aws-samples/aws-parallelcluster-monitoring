@@ -1,6 +1,6 @@
 # Changelog
 
-## vNEXT — YYYY-MM-DD
+## v3.6 — 2026-12-21
 
 An installer that fails less, and says so when it fails. Downloads and
 image pulls are tried again, and Ubuntu nodes wait for the package
@@ -31,8 +31,8 @@ upgrade.
 
   ```bash
   tmp="$(mktemp)" &&
-      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-      sudo bash "${tmp}" vNEXT
+      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/post-install.sh -o "${tmp}" &&
+      sudo bash "${tmp}" v3.6
   ```
 
   From v3.5, it recreates the `prometheus` container, once, and no other.
@@ -40,9 +40,9 @@ upgrade.
   `cloudwatch-exporter`: see Upgrade notes for what users see meanwhile.
   On a node that reaches GitHub only through a proxy, give the proxy to
   this one run, with
-  `sudo HTTPS_PROXY=http://<proxy>:<port> bash "${tmp}" vNEXT` as the last
+  `sudo HTTPS_PROXY=http://<proxy>:<port> bash "${tmp}" v3.6` as the last
   line: `sudo` drops the variables of your shell. The installer saves the
-  proxy, and later runs need nothing. `latest` resolves to vNEXT once it is
+  proxy, and later runs need nothing. `latest` resolves to v3.6 once it is
   released.
 - **Verify**, after the upgrade, on the head or login node:
 
@@ -64,7 +64,7 @@ upgrade.
      more with Amazon RES discovery on: Prometheus asks the EC2 API once a
      minute, in each of its discoveries. An earlier release prints `10s`.
   4. The fourth prints
-     `aws_parallelcluster_monitoring_info{version="vNEXT"} 1`.
+     `aws_parallelcluster_monitoring_info{version="v3.6"} 1`.
 - **One failed download or image pull failed a node.** No download but the
   `latest` lookup was tried again or had a time limit, and Docker Compose
   pulled each missing image once. One error of GitHub or of a registry
@@ -474,7 +474,7 @@ upgrade.
 ### Upgrade notes
 
 - **New clusters:** use the snippets of this release's README, which name
-  `vNEXT` in both the Script URL and Args, or `latest` to follow the
+  `v3.6` in both the Script URL and Args, or `latest` to follow the
   newest release.
 - **Running clusters:** run the upgrade under Fixed on the ParallelCluster
   head node or the AWS PCS login node. Compute nodes that install `latest`
@@ -661,7 +661,7 @@ upgrade.
   `--proxy=URL`, `--prometheus-memory-limit=SIZE`,
   `--dcgm-exporter-image=IMAGE` and `--no-gpu-profiling`. A
   `post-install.sh` of an earlier release stops at them with exit status
-  2, so pass them only with vNEXT or later, or with `latest`.
+  2, so pass them only with v3.6 or later, or with `latest`.
 
 ### Left for later releases
 
@@ -767,7 +767,7 @@ and the two proxy commands on a compute node.
 The commands of this section, and those that this release adds or changes
 in the README, ran as printed: by the cluster's default user on the nodes,
 by root for the user data and the desktop command, and from a workstation
-for the AWS CLI, with the branch under test in place of vNEXT and the
+for the AWS CLI, with the branch under test in place of v3.6 and the
 placeholders replaced. The command that sets Prometheus's memory limit also
 ran with `1GB`, `64MB`, `48MB`, `40MB` and `32MB`, and behind the proxy the
 desktop command got the proxy for its `curl` and the option `--proxy`. The

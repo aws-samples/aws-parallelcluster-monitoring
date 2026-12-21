@@ -83,9 +83,9 @@ Note the `amiId` returned for your OS (e.g. `ami-0123456789abcdef0`) — you'll 
 
 The build configuration references the component script by an `https` or `s3` URL.
 
-- **Simplest:** reference the raw file of this release, `vNEXT`, from this repository. A release tag can't be moved, so the build always runs the same script. The script installs the monitoring release that `latest` names when the AMI is built, which Step 4's log prints; a node whose `Args` name that release starts its containers from the baked images, and a node whose `Args` name another release downloads that release's tree and pulls the images that differ:
+- **Simplest:** reference the raw file of this release, `v3.6`, from this repository. A release tag can't be moved, so the build always runs the same script. The script installs the monitoring release that `latest` names when the AMI is built, which Step 4's log prints; a node whose `Args` name that release starts its containers from the baked images, and a node whose `Args` name another release downloads that release's tree and pulls the images that differ:
   ```
-  https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/parallelcluster-setup/build-custom-ami-component.sh
+  https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/parallelcluster-setup/build-custom-ami-component.sh
   ```
 - **Recommended for production:** upload a copy to your own S3 bucket so the build is reproducible and unaffected by upstream changes:
   ```bash
@@ -108,7 +108,7 @@ Build:
     Enabled: false
   Components:
     - Type: script
-      Value: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/parallelcluster-setup/build-custom-ami-component.sh
+      Value: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/parallelcluster-setup/build-custom-ami-component.sh
 ```
 
 For a **GPU** compute-node AMI, build on a GPU instance so the component installs the NVIDIA Container Toolkit and pre-pulls `dcgm-exporter`. You can also let ParallelCluster install the NVIDIA GPU driver/CUDA into the AMI:
@@ -124,7 +124,7 @@ Build:
       Enabled: true                    # installs the NVIDIA GPU driver + CUDA
   Components:
     - Type: script
-      Value: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/parallelcluster-setup/build-custom-ami-component.sh
+      Value: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/parallelcluster-setup/build-custom-ami-component.sh
 ```
 
 > **If you host the script in your own S3 bucket**, grant the build instance read access:
@@ -190,7 +190,7 @@ This behavior is automatic (added in `installer/install.sh` via `docker_runtime_
 In the default mode, these steps still run on every compute-node boot, even on the fast path:
 
 - ParallelCluster downloads `post-install.sh` from GitHub, and `post-install.sh` downloads the monitoring tree from GitHub. With `Args: latest` it first reads the tag that `https://github.com/aws-samples/aws-parallelcluster-monitoring/releases/latest` redirects to, without the GitHub REST API, and the install fails if it can't.
-- On GPU nodes, the installer runs `nvidia-ctk runtime configure` and restarts Docker to activate the NVIDIA runtime. It downloads nothing for the NVIDIA Container Toolkit and runs no package manager: the node keeps the toolkit version of its AMI. Releases before vNEXT downloaded the toolkit's repository definition and ran the package manager against it at every boot.
+- On GPU nodes, the installer runs `nvidia-ctk runtime configure` and restarts Docker to activate the NVIDIA runtime. It downloads nothing for the NVIDIA Container Toolkit and runs no package manager: the node keeps the toolkit version of its AMI. Releases before v3.6 downloaded the toolkit's repository definition and ran the package manager against it at every boot.
 
 The [offline boot mode](#offline-boot-mode) removes the GitHub downloads: ParallelCluster reads `post-install.sh` from your S3 bucket, and the node uses the tree, the toolkit and the images in the AMI.
 

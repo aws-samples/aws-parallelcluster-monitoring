@@ -22,4 +22,4 @@ Build:
       Enabled: true
   Components:
     - Type: script
-      Value: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/parallelcluster-setup/build-custom-ami-component.sh
+      Value: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6/parallelcluster-setup/build-custom-ami-component.sh
