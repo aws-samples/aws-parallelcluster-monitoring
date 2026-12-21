@@ -279,7 +279,7 @@ the stack. It removes its containers, volumes and files when it ends.
 
 It needs Docker with the Compose plugin (`COMPOSE=<path>` names another
 Compose binary), jq, openssl and ss. With the images on the host it takes
-about three minutes. The first run pulls them, about 1.9 GB.
+about four minutes. The first run pulls them, about 1.9 GB.
 `SMOKE_PROJECT=<name>` names the Compose project, which is
 `monitoring-smoke-<pid>` otherwise.
 
