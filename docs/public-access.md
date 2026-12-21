@@ -16,7 +16,8 @@ no domain required, works from anywhere with AWS CLI + SSM plugin.
 Prometheus (`/prometheus/`) and, when it is on, the Pushgateway
 (`/pushgateway/`) are available only on this path, for example at
 `https://localhost:8443/prometheus/`. nginx serves them to local clients
-only, and the SSM agent connects from 127.0.0.1. Other clients get 403.
+only, and the SSM agent connects from a loopback address of the node,
+127.0.0.1 or ::1. Other clients get 403.
 The Pushgateway is off by default, and `/pushgateway/` then answers 404
 (see [The Pushgateway](../README.md#the-pushgateway) in the README).
 

@@ -5,7 +5,8 @@
 #
 # The Pushgateway has no authentication, and it accepts writes. Serve it
 # only to local clients: the head/login node itself and SSM port forwarding
-# (the SSM agent connects from 127.0.0.1). Everyone else gets 403.
+# (the SSM agent connects from a loopback address, 127.0.0.1 or ::1).
+# Everyone else gets 403.
 location /pushgateway/ {
  allow 127.0.0.1;
  allow ::1;
