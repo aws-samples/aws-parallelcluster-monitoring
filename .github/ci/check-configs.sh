@@ -25,7 +25,9 @@
 #                installer's two options for GPU nodes
 #   nginx        nginx -T on nginx/conf.d, without and with the
 #                Pushgateway's route, and check-nginx-proxy.py on its
-#                output: every proxy_pass target is the listen address or
+#                output: nginx listens on ports 80 and 443 of the node's
+#                IPv4 and IPv6 addresses, port 443 with TLS, and on nothing
+#                else, and every proxy_pass target is the listen address or
 #                the Unix socket of a service in the matching rendering of
 #                compose/head.yml
 #   cloudwatch   cloudwatch-exporter --check-config on the rendered config
@@ -433,7 +435,7 @@ check_nginx() {
         docker run --rm --network none -e NGINX_ENTRYPOINT_QUIET_LOGS=1 \
             -v "${conf}:/etc/nginx/conf.d:ro" -v "${TMP}/ssl:/etc/ssl:ro" \
             "${image}" nginx -T > "${TMP}/nginx-${state}.dump"
-        echo "== nginx proxy_pass targets: services of compose/head.yml$([[ "${state}" == head ]] || echo ' with the Pushgateway on')"
+        echo "== nginx listeners, and proxy_pass targets: services of compose/head.yml$([[ "${state}" == head ]] || echo ' with the Pushgateway on')"
         python3 .github/ci/check-nginx-proxy.py "${TMP}/nginx-${state}.dump" "${TMP}/${state}.json"
     done
     # nginx.conf includes the location file inside its HTTPS server.

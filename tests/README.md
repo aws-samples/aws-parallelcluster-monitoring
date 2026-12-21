@@ -218,11 +218,13 @@ rm -r "${XDG_CACHE_HOME:-$HOME/.cache}/aws-parallelcluster-monitoring-tests"
 It starts the containers of `compose/head.yml` that need no AWS, from the
 working tree: nginx, Grafana, Prometheus and node_exporter, and the
 Pushgateway where it is on. The tree is rendered as the installer renders
-it, three times: for ParallelCluster (`pc`), for AWS PCS (`pcs`), and for
+it, four times: for ParallelCluster (`pc`), for AWS PCS (`pcs`), for
 ParallelCluster as `post-install.sh --pushgateway=on` renders it
-(`pc-pushgateway`). `smoke-head-stack.sh pcs` runs one of them, and
-`pcs-pushgateway` is a fourth. Then it checks the stack as a local client
-does, through nginx, and prints one `ok` or `FAIL` line per check:
+(`pc-pushgateway`), and for ParallelCluster on a node where IPv6 is
+switched off (`pc-noipv6`). `smoke-head-stack.sh pcs` runs one of them, and
+`pcs-pushgateway` and `pcs-noipv6` are two more. Then it checks the stack
+through nginx, as a local client and as a client that is not local, and
+prints one `ok` or `FAIL` line per check:
 
 1. nginx serves the landing page;
 2. `/grafana/api/health` answers: nginx reaches Grafana's Unix socket;
@@ -239,29 +241,54 @@ does, through nginx, and prints one `ok` or `FAIL` line per check:
    200;
 9. Prometheus runs under the memory limit of `compose/head.yml`: its Go
    memory limit is 90% of it;
-10. no container restarted or exited;
-11. every `location` of the nginx configuration reaches a service;
-12. no container is on the host network or publishes a port, and the host
+10. a local client gets the same answers over IPv4 and over IPv6, at
+    `127.0.0.1` and at `[::1]`: the landing page, the redirect from port
+    80, Grafana's sign-in page, 401 from Grafana's API without a sign-in
+    and its answer to the admin, and Prometheus and the Pushgateway as in
+    check 8. In the layout without IPv6, nothing answers at `[::1]`;
+11. a client that is not local gets the same, over IPv4 and over IPv6, but
+    for Prometheus and the Pushgateway: 403 from `/prometheus/`, and from
+    `/pushgateway/` 403 where the Pushgateway is on and 404 where it is
+    off;
+12. a reload gives a running nginx the IPv6 listener of port 443, in the
+    same container, which is what an upgrade from a release without that
+    listener does;
+13. the stack listens on ports 80 and 443 of every IPv4 and IPv6 address
+    (nginx), on port 9100 of every address (node_exporter), on
+    `127.0.0.1:9090` (Prometheus) and, with the Pushgateway on, on
+    `127.0.0.1:9091`, and on no other port, also in the layout without
+    IPv6;
+14. no container restarted or exited;
+15. every `location` of the nginx configuration reaches a service;
+16. no container is on the host network or publishes a port, and the host
     got no listening socket with the stack.
 
 **Nothing listens on the host.** `compose/head.yml` puts the containers on
 the host network. The test adds a Compose override that puts them in one
 network namespace of their own, which has only a loopback interface, and
-the checks run from a container that joins it. The override also replaces
+the checks run from a container that joins it. The override sets whether
+that namespace has IPv6: Docker's own choice differs by version. In the
+layout without IPv6 it is switched off as
+`net.ipv6.conf.all.disable_ipv6=1` switches it off on a node. For the
+client that is not local, a container adds one address of each family to
+the loopback interface, `10.0.0.11` and `2001:db8::10`, as the node's own:
+a request to one of them comes from it. The override also replaces
 the host paths under `/run`, `/etc` and `/var` with directories of a
 temporary one, so the test reads and changes nothing of a node that runs
 the stack. It removes its containers, volumes and files when it ends.
 
 It needs Docker with the Compose plugin (`COMPOSE=<path>` names another
 Compose binary), jq, openssl and ss. With the images on the host it takes
-about two minutes. The first run pulls them, about 1.9 GB.
+about three minutes. The first run pulls them, about 1.9 GB.
 `SMOKE_PROJECT=<name>` names the Compose project, which is
 `monitoring-smoke-<pid>` otherwise.
 
 **What it doesn't cover:** cloudwatch-exporter and everything that calls
 AWS, so EC2 service discovery, the CloudWatch data source and the Cluster
 Logs dashboard; the systemd units; the installer's own rendering, which the
-harness covers; compute nodes and GPUs.
+harness covers; compute nodes and GPUs; and a kernel without the IPv6
+address family, as one booted with `ipv6.disable=1`, where nginx can't
+open the IPv6 listeners that it has had on port 80 since the first release.
 
 ## Configuration files, dashboards and links
 

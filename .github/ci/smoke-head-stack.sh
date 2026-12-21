@@ -7,15 +7,24 @@
 # compose/head.yml that need no AWS (nginx, Grafana, Prometheus and
 # node_exporter, and the Pushgateway where it is on) from this tree,
 # rendered as installer/install.sh renders it, and checks that they work
-# together, as a local client through nginx: with the ParallelCluster
-# layout (pc), with the AWS PCS layout (pcs), and with the ParallelCluster
-# layout as post-install.sh --pushgateway=on renders it (pc-pushgateway).
-# The first two have the Pushgateway off, which is the default.
+# together, through nginx, as a local client and as a client that is not
+# local: with the ParallelCluster layout (pc), with the AWS PCS layout
+# (pcs), with the ParallelCluster layout as post-install.sh
+# --pushgateway=on renders it (pc-pushgateway), and with the
+# ParallelCluster layout on a node where IPv6 is switched off (pc-noipv6).
+# The first two and the last have the Pushgateway off, which is the
+# default.
 #
 # Nothing listens on the host. compose/head.yml puts the containers on the
 # host network. An override file puts them in one network namespace of
 # their own, the nginx container's, which has no interface but loopback
 # (network_mode: none), and the checks run from a container that joins it.
+# The override sets whether that namespace has IPv6: on, with ::1 on its
+# loopback interface, or switched off as net.ipv6.conf.all.disable_ipv6=1
+# switches it off on a node, in a layout whose name ends with -noipv6. A
+# container adds one address of each family to the loopback interface, as
+# the node's own: a request to one of them comes from it, so nginx sees a
+# client that is not local.
 # The override also replaces the host paths under /run, /etc and /var with
 # directories of a temporary one, which a container creates with the owners
 # and modes that the installer gives them: the test reads and writes
@@ -37,19 +46,38 @@
 #       with the Pushgateway on: /pushgateway/-/ready answers 200
 #    9  Prometheus runs under the memory limit of compose/head.yml: its Go
 #       memory limit is 90% of it
-#   10  no container restarted or exited
-#   11  every location of the nginx configuration reaches a service
-#   12  no container is on the host network or publishes a port, and the
+#   10  a local client gets the same answers over IPv4 and over IPv6, at
+#       127.0.0.1 and at [::1]: the landing page, the redirect from port
+#       80, Grafana's sign-in page, 401 from Grafana's API without a
+#       sign-in and its answer to the admin, and Prometheus and the
+#       Pushgateway as check 8 has them. Without IPv6: over IPv4, and
+#       nothing answers at [::1]
+#   11  a client that is not local, at the node's own address of each
+#       family, gets the same but for Prometheus and the Pushgateway: 403
+#       from /prometheus/, and from /pushgateway/ 403 where the Pushgateway
+#       is on and 404 where it is off. Without IPv6: over IPv4
+#   12  a reload gives a running nginx the IPv6 listener of port 443, in
+#       the same container: what an upgrade from a release without that
+#       listener does
+#   13  the stack listens on ports 80 and 443 of every IPv4 and IPv6
+#       address (nginx), on port 9100 of every address (node_exporter), on
+#       127.0.0.1:9090 (Prometheus) and, with the Pushgateway on, on
+#       127.0.0.1:9091, and on no other port. Without IPv6 too
+#   14  no container restarted or exited
+#   15  every location of the nginx configuration reaches a service
+#   16  no container is on the host network or publishes a port, and the
 #       host got no listening socket with the stack
 #
 # Not covered: cloudwatch-exporter and everything that calls AWS (EC2
 # service discovery, the CloudWatch data source, the Cluster Logs
 # dashboard), the systemd units, the installer's own rendering (the
-# installer harness has it), compute nodes and GPUs.
+# installer harness has it), compute nodes and GPUs, and a kernel without
+# the IPv6 address family (booted with ipv6.disable=1).
 #
 # Usage: .github/ci/smoke-head-stack.sh [LAYOUT]...   (from the repository
-# root; default: pc pcs pc-pushgateway). A layout is pc or pcs, and
-# pc-pushgateway or pcs-pushgateway for the same with the Pushgateway on.
+# root; default: pc pcs pc-pushgateway pc-noipv6). A layout is pc or pcs,
+# pc-pushgateway or pcs-pushgateway for the same with the Pushgateway on,
+# and pc-noipv6 or pcs-noipv6 for the same with IPv6 switched off.
 # Needs docker, jq, openssl and ss. Runs $COMPOSE (default: docker
 # compose), as check-configs.sh does. SMOKE_PROJECT names the Compose
 # project and its containers (default: monitoring-smoke-<pid>), with the
@@ -80,6 +108,11 @@ SERVICES=(nginx grafana prometheus prometheus-node-exporter)
 CONTAINERS=(nginx grafana prometheus node-exporter)
 # How long a layout's checks wait, in all, for the stack to come up.
 WAIT=180
+# What stands for the node's own addresses in the stack's network
+# namespace, one of each address family (add_node_addresses). Nothing else
+# has them: the namespace has no interface but loopback.
+NODE_IPV4=10.0.0.11
+NODE_IPV6=2001:db8::10
 # The one warning of Grafana's provisioning that every node has: the tree's
 # grafana/alerting holds a README.md, which keeps the directory in place
 # and is no provisioning file, and Grafana says that it skips it.
@@ -129,7 +162,7 @@ compose() { # compose PROJECT ARGS...
 }
 
 remove_project() {
-    docker rm -f "$1-client" >/dev/null 2>&1 || true
+    docker rm -f "$1-client" "$1-addresses" >/dev/null 2>&1 || true
     [[ -f "${TMP}/$1/override.yml" ]] || return 0
     compose "$1" down --volumes --timeout 10
 }
@@ -239,14 +272,19 @@ make_host_dirs() {
 # The override of compose/head.yml. Compose merges it by service: a scalar
 # replaces the file's, a volume replaces the one with the same path in the
 # container, and !override replaces a list. The Pushgateway's service has a
-# Compose profile, so its lines count only in a layout with it on.
+# Compose profile, so its lines count only in a layout with it on. $4 is
+# the value of net.ipv6.conf.all.disable_ipv6 in the stack's network
+# namespace, 0 or 1: without it, a namespace that has no network gets IPv6
+# or not by the version of Docker.
 write_override() {
-    local project="$1" host="$2" env="$3"
+    local project="$1" host="$2" env="$3" disable_ipv6="$4"
     cat > "${TMP}/${project}/override.yml" <<EOF
 services:
   nginx:
     container_name: ${project}-nginx
     network_mode: none
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: '${disable_ipv6}'
     volumes:
       - '${host}/run/aws-parallelcluster-monitoring/grafana:/run/aws-parallelcluster-monitoring/grafana:ro'
   grafana:
@@ -462,6 +500,174 @@ memory_limit() {
     return 1
 }
 
+# answers HOST: what nginx answers at an address of the stack's network
+# namespace, one line per request: the scheme, the path, the HTTP status
+# (000 without an answer) and, for a redirect, where it leads, with HOST
+# for the address. The last request is the only one with a sign-in.
+answers() {
+    local host="$1" request scheme path status redirect
+    for request in 'https /' 'http /grafana/' 'https /grafana/' 'https /grafana/login' \
+                   'https /grafana/api/dashboards/home' 'https /prometheus/-/ready' 'https /pushgateway/-/ready'; do
+        read -r scheme path <<<"${request}"
+        status="" redirect=""
+        read -r status redirect < <(docker exec "${client}" curl -sk --max-time 10 -o /dev/null \
+            -w '%{http_code} %{redirect_url}\n' "${scheme}://${host}${path}" 2>/dev/null) || true
+        case "${redirect}" in
+            "https://${host}/"*) redirect="https://HOST${redirect#"https://${host}"}" ;;
+        esac
+        printf '%s %s -> %s\n' "${scheme}" "${path}" "${status:-000}${redirect:+ ${redirect}}"
+    done
+    status="$(printf 'user = "admin:%s"\n' "${password}" | docker exec -i "${client}" curl -sk --max-time 10 -K - \
+        -o /dev/null -w '%{http_code}' "https://${host}/grafana/api/org" 2>/dev/null)" || true
+    printf 'https /grafana/api/org as admin -> %s\n' "${status:-000}"
+}
+
+# What nginx answers to a local client ($1 = local: the node itself and SSM
+# port forwarding) and to any other ($1 = remote), as answers prints it.
+# Only Prometheus and the Pushgateway differ: nginx serves them to local
+# clients only, and has no route to the Pushgateway while it is off.
+expected_answers() {
+    local prometheus=403 pushgateway_ready=404
+    if [[ "$1" == local ]]; then prometheus=200; fi
+    if [[ "${pushgateway}" == on ]]; then
+        pushgateway_ready=403
+        if [[ "$1" == local ]]; then pushgateway_ready=200; fi
+    fi
+    printf '%s\n' 'https / -> 200' \
+        'http /grafana/ -> 301 https://HOST/grafana/' \
+        'https /grafana/ -> 302 https://HOST/grafana/login' \
+        'https /grafana/login -> 200' \
+        'https /grafana/api/dashboards/home -> 401' \
+        "https /prometheus/-/ready -> ${prometheus}" \
+        "https /pushgateway/-/ready -> ${pushgateway_ready}" \
+        'https /grafana/api/org as admin -> 200'
+}
+
+# answers_as KIND HOST...: at each address, nginx answers as it answers
+# that kind of client.
+answers_as() {
+    local kind="$1" host expected got want have
+    shift
+    expected="$(expected_answers "${kind}")"
+    for host in "$@"; do
+        got="$(answers "${host}")"
+        [[ "${got}" == "${expected}" ]] && continue
+        DETAIL="at ${host}:"
+        while IFS='|' read -r want have; do
+            [[ "${want}" == "${have}" ]] || DETAIL+=" '${have}', not '${want}';"
+        done < <(paste -d '|' <(printf '%s\n' "${expected}") <(printf '%s\n' "${got}"))
+        DETAIL="${DETAIL%;}"
+        return 1
+    done
+}
+
+local_client() {
+    local status
+    answers_as local "${local_hosts[@]}" || return 1
+    [[ "${ipv6}" == on ]] && return 0
+    # What the layout stands for: no address answers over IPv6.
+    status="$(docker exec "${client}" curl -sk --max-time 10 -o /dev/null -w '%{http_code}' 'https://[::1]/' 2>/dev/null)" || true
+    [[ "${status:-000}" == 000 ]] && return 0
+    DETAIL="https://[::1]/ answers HTTP ${status} in a layout without IPv6"
+    return 1
+}
+
+remote_client() {
+    answers_as remote "${node_hosts[@]}"
+}
+
+# The TCP and UDP sockets that listen in the stack's network namespace, as
+# "<protocol> <address>:<port>", sorted, on one line.
+listeners() {
+    docker exec "${client}" netstat -ltun 2>/dev/null | awk '$1 == "tcp" || $1 == "udp" { print $1, $4 }' \
+        | LC_ALL=C sort | paste -s -d ',' | sed 's/,/, /g'
+}
+
+# What the stack listens on, as listeners prints it. nginx: ports 80 and
+# 443 of every address, with one socket for IPv4 and one for IPv6.
+# node_exporter: port 9100 of every address, with one socket for both.
+# Prometheus and the Pushgateway: 127.0.0.1. Grafana listens on a Unix
+# socket, and nothing on a UDP port. A new listener needs a line here.
+stack_listeners() {
+    local -a sockets=('tcp 0.0.0.0:80' 'tcp :::80' 'tcp 0.0.0.0:443' 'tcp :::443' 'tcp :::9100' 'tcp 127.0.0.1:9090')
+    if [[ "${pushgateway}" == on ]]; then sockets+=('tcp 127.0.0.1:9091'); fi
+    printf '%s\n' "${sockets[@]}" | LC_ALL=C sort | paste -s -d ',' | sed 's/,/, /g'
+}
+
+listeners_as_listed() {
+    local found
+    found="$(listeners)"
+    [[ "${found}" == "$(stack_listeners)" ]] && return 0
+    DETAIL="it listens on ${found:-nothing}"
+    return 1
+}
+
+# ipv6_https_listener yes|no: waits up to 10 s until nginx has, or no
+# longer has, the IPv6 listener of port 443.
+ipv6_https_listener() {
+    local have _
+    for _ in $(seq 1 20); do
+        have=no
+        if [[ ", $(listeners)," == *', tcp :::443,'* ]]; then have=yes; fi
+        [[ "${have}" == "$1" ]] && return 0
+        sleep 0.5
+    done
+    return 1
+}
+
+# reload_nginx_with FILE: puts FILE in place of the tree's nginx.conf, as a
+# new file under that name, which is what the tar of an upgrade does, and
+# reloads nginx with the command of reload_nginx in installer/common.sh.
+reload_nginx_with() {
+    cp "$1" "${tree}/nginx/nginx.conf.new" && chmod a+r "${tree}/nginx/nginx.conf.new" \
+        && mv -f "${tree}/nginx/nginx.conf.new" "${tree}/nginx/conf.d/nginx.conf" \
+        && docker exec "${project}-nginx" nginx -s reload >/dev/null 2>&1
+}
+
+# An upgrade puts the release's nginx.conf in the directory that the
+# running nginx reads, and the installer reloads nginx: the container is
+# not recreated. So a reload must open the IPv6 listener of port 443 on an
+# nginx that runs without it, as the nginx of every release up to v3.5
+# does. The check takes the listener away, with the tree's file less that
+# listen line and a reload, and reloads the tree's file again.
+upgrade_by_reload() {
+    local current="${TMP}/${project}/nginx-current.conf" earlier="${TMP}/${project}/nginx-earlier.conf"
+    local started rc=0
+    started="$(docker inspect -f '{{.State.StartedAt}}' "${project}-nginx" 2>/dev/null)" || started=""
+    cp "${tree}/nginx/conf.d/nginx.conf" "${current}"
+    sed '/^ *listen \[::\]:443 ssl;$/d' "${current}" > "${earlier}"
+    if ! reload_nginx_with "${earlier}" || ! ipv6_https_listener no; then
+        DETAIL="a reload without the IPv6 listener of port 443 left nginx listening on $(listeners)"
+        rc=1
+    fi
+    if ! reload_nginx_with "${current}"; then
+        DETAIL="nginx did not reload the tree's nginx.conf"
+        rc=1
+    elif [[ "${rc}" == 0 ]] && ! ipv6_https_listener yes; then
+        DETAIL="after the reload with the tree's nginx.conf, nginx has no IPv6 listener on port 443: the stack listens on $(listeners)"
+        rc=1
+    fi
+    [[ "${rc}" == 0 ]] || return 1
+    if [[ -z "${started}" || "$(docker inspect -f '{{.State.StartedAt}}' "${project}-nginx" 2>/dev/null)" != "${started}" ]]; then
+        DETAIL="the nginx container is not the one that started with the stack"
+        return 1
+    fi
+    # The listener serves: a local client gets its answers there.
+    answers_as local "${local_hosts[@]}"
+}
+
+# Gives the stack's network namespace the addresses that stand for the
+# node's own: a container joins the namespace as root, with the capability
+# to change its interfaces, adds them to the loopback interface, and ends.
+# A namespace without IPv6 takes no IPv6 address.
+add_node_addresses() {
+    local commands="ip addr add ${NODE_IPV4}/32 dev lo"
+    if [[ "${ipv6}" == on ]]; then commands+=" && ip -6 addr add ${NODE_IPV6}/128 dev lo"; fi
+    docker rm -f "${project}-addresses" >/dev/null 2>&1 || true
+    docker run --rm --name "${project}-addresses" --network "container:${project}-nginx" --cap-add NET_ADMIN \
+        --user 0:0 --entrypoint /bin/sh "${HELPER_IMAGE}" -c "${commands}"
+}
+
 locations_served() {
     local location status bad=""
     while read -r location; do
@@ -520,9 +726,11 @@ show_containers() {
 
 run_layout() {
     local layout="$1" project="${SMOKE_PROJECT}-$1" tree host env client password deadline
-    local platform="${1%-pushgateway}" pushgateway=off title
+    local platform="${1%-*}" pushgateway=off ipv6=on title
     local listeners_before listeners_up new_listeners on_host project_removed=0 layout_failed=0 service image id try
     local -a node_jobs ids services=("${SERVICES[@]}") containers=("${CONTAINERS[@]}")
+    # The addresses of a local client, and those of a client that is not.
+    local -a local_hosts=(127.0.0.1 '[::1]') node_hosts=("${NODE_IPV4}" "[${NODE_IPV6}]")
     tree="${TMP}/${project}/tree"
     host="${TMP}/${project}/host"
     env="${TMP}/${project}/env"
@@ -542,6 +750,12 @@ run_layout() {
         node_jobs+=(pushgateway)
         title+=" with the Pushgateway on"
     fi
+    if [[ "${layout}" == *-noipv6 ]]; then
+        ipv6=off
+        local_hosts=(127.0.0.1)
+        node_hosts=("${NODE_IPV4}")
+        title+=" on a node where IPv6 is switched off"
+    fi
     echo "== ${title} (project ${project})"
     mkdir -p "${TMP}/${project}" "${env}"
     render "${platform}" "${tree}" "${pushgateway}"
@@ -552,7 +766,11 @@ run_layout() {
     # root's Compose reads them. This Compose runs as an ordinary user.
     printf 'GF_SERVER_ROOT_URL=https://localhost:8443/grafana/\n' > "${env}/cognito.env"
     : > "${env}/proxy.env"
-    write_override "${project}" "${host}" "${env}"
+    if [[ "${ipv6}" == on ]]; then
+        write_override "${project}" "${host}" "${env}" 0
+    else
+        write_override "${project}" "${host}" "${env}" 1
+    fi
     check_override "${project}"
     for service in "${services[@]}"; do
         image="$(jq -r --arg s "${service}" '.services[$s].image' "${TMP}/${project}/merged.json")"
@@ -579,6 +797,10 @@ run_layout() {
         fi
         sleep 2
     done
+    if ! add_node_addresses; then
+        show_containers
+        fail "${layout}: no container could add the node's addresses to the network namespace of ${project}-nginx"
+    fi
     deadline=$((SECONDS + WAIT))
 
     check 1 "nginx serves the landing page" landing_page
@@ -595,10 +817,19 @@ run_layout() {
         check 8 "the Pushgateway is off: /pushgateway/-/ready answers 404, and Prometheus has no target on its port" pushgateway_off
     fi
     check 9 "Prometheus runs under the memory limit of compose/head.yml, ${PROMETHEUS_MEMORY_LIMIT%m} MiB: its Go memory limit is 90% of it" memory_limit
-    # The last three look once: waiting would hide a restart.
+    # The checks from here on look once. The stack is up by now, the reload
+    # of check 12 changes what nginx runs, and waiting would hide a restart.
     deadline=0
-    check 10 "no container restarted or exited" containers_stayed_up
-    check 11 "every location of the nginx configuration reaches a service" locations_served
+    if [[ "${ipv6}" == on ]]; then
+        check 10 "a local client gets the same answers over IPv4 and over IPv6, at ${local_hosts[*]}" local_client
+    else
+        check 10 "a local client gets its answers over IPv4, at ${local_hosts[*]}, and nothing answers at [::1]" local_client
+    fi
+    check 11 "a client that is not local gets them too, but 403 from Prometheus and from a Pushgateway that is on, at ${node_hosts[*]}" remote_client
+    check 12 "a reload gives a running nginx the IPv6 listener of port 443, in the same container" upgrade_by_reload
+    check 13 "the stack listens on $(stack_listeners), and on no other port" listeners_as_listed
+    check 14 "no container restarted or exited" containers_stayed_up
+    check 15 "every location of the nginx configuration reaches a service" locations_served
 
     on_host=""
     mapfile -t ids < <(compose "${project}" ps -a -q)
@@ -611,18 +842,18 @@ run_layout() {
         | comm -13 <(printf '%s\n' "${listeners_before}") -)"
     if [[ "${layout_failed}" == 1 ]]; then show_containers; fi
     if remove_project "${project}" >/dev/null 2>&1; then project_removed=1; fi
-    check 12 "no container is on the host network or publishes a port, and the host got no listening socket with the stack" off_the_host
+    check 16 "no container is on the host network or publishes a port, and the host got no listening socket with the stack" off_the_host
 }
 
 for tool in docker jq openssl ss; do
     command -v "${tool}" >/dev/null || fail "this script needs docker, jq, openssl and ss: ${tool} is missing"
 done
 [[ -f compose/head.yml ]] || fail "run this script from the repository root"
-[[ $# -gt 0 ]] || set -- pc pcs pc-pushgateway
+[[ $# -gt 0 ]] || set -- pc pcs pc-pushgateway pc-noipv6
 for layout in "$@"; do
     case "${layout}" in
-        pc|pcs|pc-pushgateway|pcs-pushgateway) ;;
-        *) fail "usage: $0 [pc|pcs|pc-pushgateway|pcs-pushgateway]..." ;;
+        pc|pcs|pc-pushgateway|pcs-pushgateway|pc-noipv6|pcs-noipv6) ;;
+        *) fail "usage: $0 [pc|pcs|pc-pushgateway|pcs-pushgateway|pc-noipv6|pcs-noipv6]..." ;;
     esac
 done
 "${COMPOSE_CMD[@]}" version

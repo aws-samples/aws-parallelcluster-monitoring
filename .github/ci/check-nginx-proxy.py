@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Check that nginx proxies only to services of the head/login node stack.
+"""Check that nginx proxies only to services of the head/login node stack,
+and listens only on the ports of the web entry.
 
 compose/head.yml starts nginx, and with it the services that run wherever
 nginx runs: on ParallelCluster head nodes and AWS PCS login nodes, with
@@ -48,12 +49,21 @@ proxy_pass, because the check would then prove nothing. Other *_pass
 directives (fastcgi_pass, grpc_pass, uwsgi_pass and so on) are not checked:
 the stack uses none.
 
+nginx runs on the host network, so each listen directive opens a port of the
+node. The configuration must have exactly the two servers of the web entry:
+one for port 80, which only redirects to port 443, and one for port 443,
+which serves TLS. Each listens on the node's IPv4 and IPv6 addresses, so a
+client of either family gets the same locations and the same rules. Any
+other listen directive fails, and so does a port 443 without ssl, without
+one of the two address families, or with a server per family: up to v3.5 it
+listened on IPv4 only, while port 80 sent IPv6 clients there.
+
 Usage: check-nginx-proxy.py NGINX_DUMP COMPOSE_JSON
   NGINX_DUMP    the output of `nginx -T`, which holds every file that nginx
                 loads, or one nginx configuration file
   COMPOSE_JSON  the output of `docker compose config --format json` for the
                 rendered compose/head.yml
-Exits 1 when a target fails.
+Exits 1 when a target or a listen directive fails.
 """
 import json
 import posixpath
@@ -68,6 +78,8 @@ TARGET = re.compile(r"http://(\d{1,3}(?:\.\d{1,3}){3}|\[[0-9A-Fa-f:.]+\]):(\d{1,
 UNIX_TARGET = re.compile(r"http://unix:(/[^:\s]+):(/.*)?")
 LISTEN_FLAG = "--web.listen-address="
 GRAFANA_DEFAULT_PORT = "3000"
+# The servers of the web entry, by the arguments of their listen directives.
+SERVERS = (("80 default_server", "[::]:80 default_server"), ("443 ssl", "[::]:443 ssl"))
 
 
 def tokens(text):
@@ -87,6 +99,56 @@ def proxy_targets(text):
     """The argument of every proxy_pass directive of an nginx configuration."""
     toks = tokens(text)
     return [toks[i + 1] if i + 1 < len(toks) else "" for i, t in enumerate(toks) if t == "proxy_pass"]
+
+
+def listens(text):
+    """The listen directives of an nginx configuration, by server: for each
+    server block that has one, in the order of the configuration, the
+    arguments of its listen directives, one string per directive. A listen
+    directive outside every server block is a list of its own."""
+    toks = tokens(text)
+    ends = (";", "{", "}")
+    found, server, depth, server_depth = [], None, 0, None
+    for i, t in enumerate(toks):
+        if t == "{":
+            depth += 1
+            if server_depth is None and i > 0 and toks[i - 1] == "server" and (i == 1 or toks[i - 2] in ends):
+                server, server_depth = [], depth
+                found.append(server)
+        elif t == "}":
+            if depth == server_depth:
+                server, server_depth = None, None
+            depth -= 1
+        elif t == "listen" and (i == 0 or toks[i - 1] in ends):
+            end = i + 1
+            while end < len(toks) and toks[end] not in ends:
+                end += 1
+            args = " ".join(toks[i + 1:end])
+            if server is None:
+                found.append([args])
+            else:
+                server.append(args)
+    return [block for block in found if block]
+
+
+def listen_text(block):
+    return " and ".join("listen %s" % args for args in block)
+
+
+def check_listens(text):
+    """(the lines for the listen directives that pass, the errors) for an
+    nginx configuration: its servers must listen as those of SERVERS do,
+    each once, and no other server may listen."""
+    found = [tuple(block) for block in listens(text)]
+    passed = ["listen %s" % args for block in SERVERS if found.count(block) == 1 for args in block]
+    errors = ["a server with %s: the web entry has one server with %s"
+              % (listen_text(block), ", and one with ".join(listen_text(other) for other in SERVERS))
+              for block in found if block not in SERVERS]
+    for block in SERVERS:
+        if found.count(block) != 1:
+            errors.append("%d servers with %s in the nginx configuration, not 1"
+                          % (found.count(block), listen_text(block)))
+    return passed, errors
 
 
 def binds(svc):
@@ -199,14 +261,15 @@ def main():
     with open(sys.argv[2], encoding="utf-8") as fh:
         compose = json.load(fh)
     passed, errors = check(text, compose)
-    for line in passed:
+    listening, listen_errors = check_listens(text)
+    for line in listening + passed:
         print("ok   " + line)
-    for line in errors:
+    for line in listen_errors + errors:
         print("ERROR " + line)
     if errors:
         print("The listen addresses that compose/head.yml states: "
               + ", ".join("%s (%s)" % item for item in sorted(listeners(compose).items())))
-    return 1 if errors else 0
+    return 1 if errors or listen_errors else 0
 
 
 if __name__ == "__main__":

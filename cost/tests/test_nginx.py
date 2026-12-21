@@ -3,14 +3,16 @@ nginx/pushgateway.location when the Pushgateway is on).
 
 .github/ci/check-nginx-proxy.py, which CI runs on the output of nginx -T,
 fails when a proxy_pass target isn't the listen address or the Unix socket
-of a service in compose/head.yml. These tests run its scan and its table of
-listen addresses on strings and dicts, without Docker. They also run the
-installer's reload_nginx with bash and a stub docker, and check the
-directory of Grafana's socket, which the check can't see, how the installer
-creates it, nginx's TLS key and certificate (the key's mode and owner, and
-that the pair of an earlier run is kept), the image pins of compose/*.yml
-(an exact version and a digest for every image), and the settings that keep
-Grafana from contacting grafana.com on its own.
+of a service in compose/head.yml, and when nginx listens on anything but
+ports 80 and 443 of the node's IPv4 and IPv6 addresses. These tests run its
+scans and its table of listen addresses on strings and dicts, without
+Docker. They also run the installer's reload_nginx with bash and a stub
+docker, and check the directory of Grafana's socket, which the check can't
+see, how the installer creates it, nginx's TLS key and certificate (the
+key's mode and owner, and that the pair of an earlier run is kept), the
+image pins of compose/*.yml (an exact version and a digest for every
+image), and the settings that keep Grafana from contacting grafana.com on
+its own.
 """
 import copy
 import glob
@@ -245,6 +247,89 @@ class ScanTest(unittest.TestCase):
                  "# configuration file /etc/nginx/conf.d/nginx.conf:\nproxy_pass %s;\n" % bad, [bad])):
             with self.subTest(case=label):
                 self.assertEqual(cnp.proxy_targets(text), expected)
+
+
+class ListenTest(unittest.TestCase):
+    """What nginx listens on. It runs on the host network, so each listen
+    directive opens a port of the node: check-nginx-proxy.py passes the two
+    servers of the web entry, port 80 and port 443, each on the node's IPv4
+    and IPv6 addresses, and fails every other listener."""
+
+    WEB_ENTRY = ["listen 80 default_server", "listen [::]:80 default_server", "listen 443 ssl", "listen [::]:443 ssl"]
+    HAS = (": the web entry has one server with listen 80 default_server and listen [::]:80 default_server, and "
+           "one with listen 443 ssl and listen [::]:443 ssl")
+    NO_HTTPS = "0 servers with listen 443 ssl and listen [::]:443 ssl in the nginx configuration, not 1"
+
+    def test_the_repository_configuration_has_the_two_servers_of_the_web_entry(self):
+        # One server per port, for both address families: an IPv6 client
+        # gets the locations, and their local-only rules, that an IPv4
+        # client gets.
+        for label, text in (("default", q.read(NGINX_CONF)), ("with the Pushgateway on", with_pushgateway_location())):
+            with self.subTest(configuration=label):
+                self.assertEqual(cnp.listens(text),
+                                 [["80 default_server", "[::]:80 default_server"], ["443 ssl", "[::]:443 ssl"]])
+                self.assertEqual(cnp.check_listens(text), (self.WEB_ENTRY, []))
+
+    def test_the_configuration_of_v3_5_fails(self):
+        # Up to v3.5, port 443 listened on IPv4 only, while port 80 sent
+        # IPv6 clients there.
+        text = q.read(NGINX_CONF)
+        self.assertEqual(text.count("  listen [::]:443 ssl;\n"), 1)
+        passed, errors = cnp.check_listens(text.replace("  listen [::]:443 ssl;\n", ""))
+        self.assertEqual(passed, self.WEB_ENTRY[:2])
+        self.assertEqual(errors, ["a server with listen 443 ssl" + self.HAS, self.NO_HTTPS])
+
+    def test_any_other_listener_fails(self):
+        for directive in ("8443 ssl",                   # another port
+                          "[::]:443",                   # port 443 without TLS
+                          "443",
+                          "0.0.0.0:9090",               # an address and a port of a service
+                          "[::]:8080 default_server",
+                          "443 ssl default_server",     # other arguments
+                          "unix:/run/nginx.sock"):
+            with self.subTest(directive=directive):
+                text = q.read(NGINX_CONF).replace("  listen [::]:443 ssl;\n",
+                                                  "  listen [::]:443 ssl;\n  listen %s;\n" % directive)
+                self.assertEqual(cnp.check_listens(text), (
+                    self.WEB_ENTRY[:2],
+                    ["a server with listen 443 ssl and listen [::]:443 ssl and listen %s" % directive + self.HAS,
+                     self.NO_HTTPS]))
+
+    def test_a_server_of_its_own_for_an_address_family_fails(self):
+        # IPv6 clients of port 443 would get that server's locations, with
+        # whatever rules it has.
+        text = q.read(NGINX_CONF).replace("  listen [::]:443 ssl;\n", "")
+        text += "\nserver {\n  listen [::]:443 ssl;\n  root /usr/share/nginx/html;\n}\n"
+        passed, errors = cnp.check_listens(text)
+        self.assertEqual(passed, self.WEB_ENTRY[:2])
+        self.assertEqual(errors, ["a server with listen 443 ssl" + self.HAS,
+                                  "a server with listen [::]:443 ssl" + self.HAS, self.NO_HTTPS])
+
+    def test_one_more_server_fails(self):
+        text = q.read(NGINX_CONF) + "\nserver {\n  listen 8443 ssl;\n  root /usr/share/nginx/html;\n}\n"
+        self.assertEqual(cnp.check_listens(text), (self.WEB_ENTRY, ["a server with listen 8443 ssl" + self.HAS]))
+
+    def test_parsing(self):
+        for label, text, expected in (
+                ("a server on one line", "server { listen 80; listen [::]:80; }", [["80", "[::]:80"]]),
+                ("two servers, and one without a listen directive",
+                 "http {\n  server {\n    listen 80;\n    location / {\n      return 404;\n    }\n"
+                 "    listen [::]:80;\n  }\n  server {\n    root /x;\n  }\n  server {\n    listen 443 ssl;\n  }\n}",
+                 [["80", "[::]:80"], ["443 ssl"]]),
+                ("outside a server", "listen 80;\nserver {\n  listen 443 ssl;\n}\nlisten 81;",
+                 [["80"], ["443 ssl"], ["81"]]),
+                ("split over lines", "server {\n  listen\n    [::]:443\n    ssl\n  ;\n}", [["[::]:443 ssl"]]),
+                ("commented out", "server {\n  # listen 8080;\n  #listen 8081;\n  listen 443 ssl;# listen 8082;\n}",
+                 [["443 ssl"]]),
+                ("quoted", 'server { listen "443" ssl; }', [["443 ssl"]]),
+                ("the word as an argument", "server {\n  server_name listen;\n  add_header X-Note listen;\n}", []),
+                ("other directives", "upstream backend {\n  server 127.0.0.1:8080;\n}\nlisten_backlog 5;", []),
+                ("nginx -T's file headers",
+                 "# configuration file /etc/nginx/nginx.conf:\nhttp {\n}\n\n"
+                 "# configuration file /etc/nginx/conf.d/nginx.conf:\nserver {\n  listen 443 ssl;\n}\n",
+                 [["443 ssl"]])):
+            with self.subTest(case=label):
+                self.assertEqual(cnp.listens(text), expected)
 
 
 class ListenersTest(unittest.TestCase):

@@ -225,8 +225,9 @@ jobs:
           chmod +x "${RUNNER_TEMP}/bin/docker-compose"
       # nginx, Grafana, Prometheus and node_exporter of compose/head.yml,
       # started from this tree in a network namespace of their own, for
-      # ParallelCluster and for AWS PCS, and once more with the Pushgateway
-      # on. Nothing listens on the runner. See tests/README.md.
+      # ParallelCluster and for AWS PCS, once more with the Pushgateway on,
+      # and once more with IPv6 switched off. Nothing listens on the
+      # runner. See tests/README.md.
       - name: The head node's containers, and the paths between them
         run: COMPOSE="${RUNNER_TEMP}/bin/docker-compose" .github/ci/smoke-head-stack.sh
 
