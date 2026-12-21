@@ -80,6 +80,9 @@
     node with --no-gpu-profiling by their titles in the dashboard: the
     panels whose every query reads only DCGM_FI_PROF_* names. The release
     notes give their number.
+  - The Validation subsection of the release notes names what a validation
+    round found as corrected, and nothing as still to be corrected:
+    published notes stay as they are.
   - The newest section of the CHANGELOG, the release that the snippets
     name, prints the commands that the README prints, byte for byte, and
     what it says of its Verify and Check commands follows from the
@@ -2026,6 +2029,21 @@ class ProfilingPanelsDocsTest(unittest.TestCase):
         note = " ".join(list_item(section(release_notes(), "Added"), "`--no-gpu-profiling`,").split())
         self.assertIn("%s panels of GPU Node Details then stay empty for those nodes."
                       % self.NUMBERS[len(only)].capitalize(), note)
+
+
+class ValidationNotesTest(unittest.TestCase):
+    """Published notes stay as they are. So the Validation subsection of
+    the release notes names what a validation round found as corrected, and
+    nothing as still to be corrected."""
+
+    def test_what_a_round_found_is_corrected(self):
+        text = " ".join(section(release_notes(), "Validation").split())
+        self.assertNotIn("not corrected", text)
+        found = re.findall(r"The \w+ round found \w+ (?:defects|errors)[^.]*\.", text)
+        self.assertGreaterEqual(len(found), 2)
+        for sentence in found:
+            with self.subTest(sentence=sentence):
+                self.assertIn(", which are corrected", sentence)
 
 
 if __name__ == "__main__":

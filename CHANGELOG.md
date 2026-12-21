@@ -1022,21 +1022,16 @@ named the install log for the tree's download. The second round's checks
 above ran on the corrected release.
 
 The second round found two errors in the texts of this release, which are
-not corrected yet:
-- **Three sentences say that the job panels read 0 before the fix for IPv6
-  networking.** That holds up to v3.4.5. On v3.5 the four panels read "No
-  data": v3.5's notes say that the Slurm stats no longer read 0 without a
-  Slurm source. The entry of Fixed, its line in the Upgrade notes and the
-  README's table of the installs that now fail say 0.
-- **The README names the eight panels that `--no-gpu-profiling` leaves
-  empty by their titles of before v3.5,** which rebuilt GPU Node Details.
-  In this release the eight panels that read the ten metrics are SM
-  activity, SM occupancy, Tensor pipeline activity, Memory interface
-  activity, SM activity and occupancy by GPU, Tensor, memory interface and
-  graphics engine by GPU, Floating-point pipelines by GPU and PCIe traffic
-  by GPU. The second round didn't look at these panels for the node with
-  the option. The first round saw the eight panels of its build empty for
-  that node.
+corrected too. The entry of Fixed, its line in the Upgrade notes and the
+README's table of the installs that now fail said that the job panels read
+0 before the fix for IPv6 networking. That holds up to v3.4.5: on v3.5 the
+four panels read "No data", since v3.5's Slurm stats no longer read 0
+without a Slurm source. And the README named the eight panels that
+`--no-gpu-profiling` leaves empty by their titles of before v3.5, which
+rebuilt GPU Node Details. It now names them by the titles of this release's
+dashboard. The second round didn't look at these panels for the node with
+the option: the first round saw the eight panels of its build empty for
+that node. Neither correction changes a file that a node runs or reads.
 
 One more change came out of the validation, before the first round's first
 check: GitHub's code scanning flagged a comparison in a new unit test,
