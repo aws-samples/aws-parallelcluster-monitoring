@@ -151,10 +151,10 @@ ended with `Done.` before.
   Slurm controller an IPv6 address and an empty IPv4 one. The installer
   read only the IPv4 one, wrote the five Slurm targets as `:6817`, and
   ended with `Done.`. Prometheus then asked port 6817 of the login node
-  itself, where nothing listens. Cluster Summary **Jobs Running** and
-  **Jobs Pending** and Slurm Detail **Total Running Now** and **Total
-  Pending Now** read 0 while jobs ran, next to the right node counts,
-  which come from the Slurm snapshot.
+  itself, where nothing listens. While jobs ran, Cluster Summary **Jobs
+  Running** and **Jobs Pending** and Slurm Detail **Total Running Now**
+  and **Total Pending Now** read 0 up to v3.4.5, and "No data" on v3.5,
+  next to the right node counts, which come from the Slurm snapshot.
   - **Affected releases.** v2.1, which added AWS PCS, and every later
     release before this one, on clusters with `networkType=IPV6`.
   - **The fix.** The installer takes the controller's IPv6 address when
@@ -584,7 +584,7 @@ ended with `Done.` before.
   daemon has none, the installer gives Docker the proxy and restarts it.
   A proxy address with a user name or a password is not saved.
 - **AWS PCS clusters with IPv6 networking get their Slurm panels:** the
-  job panels showed 0 before.
+  job panels showed "No data" on v3.5, and 0 up to v3.4.5.
 - **A GPU node that once got `DCGM_EXPORTER_IMAGE` keeps that image** at
   later installs, until
   `/etc/aws-parallelcluster-monitoring/dcgm-exporter.env` is deleted. A

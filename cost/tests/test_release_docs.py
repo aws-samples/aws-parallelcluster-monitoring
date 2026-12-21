@@ -72,6 +72,10 @@
   - The README says why the check of the proxy counts some targets as
     down, and why Cluster Logs can stay empty behind a proxy. The upgrade
     note says what the role none leaves on a node.
+  - The release notes and the README say what the job panels showed on an
+    AWS PCS cluster with IPv6 networking before the fix: 0 up to v3.4.5,
+    and "No data" on v3.5, as v3.5's notes say of a Slurm stat without a
+    Slurm source.
   - The newest section of the CHANGELOG, the release that the snippets
     name, prints the commands that the README prints, byte for byte, and
     what it says of its Verify and Check commands follows from the
@@ -1637,6 +1641,26 @@ class FixedEntriesTest(unittest.TestCase):
         self.assertIn("no line with `does not stay up`", entry)
         self.assertIn("`[monitoring-install][ERROR] These containers of the monitoring stack don't stay up: …`", entry)
         self.assertIn("in the journal under the tag `aws-parallelcluster-monitoring`", entry)
+
+    def test_the_notes_say_what_the_job_panels_read_before_the_fix_for_ipv6_networking(self):
+        # Up to v3.4.5 the four job panels filled a 0 whenever their query
+        # returned nothing. v3.5 fills it only while a Slurm source answers,
+        # as its own notes say: without one, the panels read "No data".
+        self.assertIn('without a Slurm source, the Slurm stats read "No data" and not 0.',
+                      " ".join(section(read(CHANGELOG), "v3.5 — 2026-12-20").split()))
+        with self.subTest(place="the entry of Fixed"):
+            entry = self.entry("On AWS PCS with IPv6 networking, Prometheus scraped the wrong host")
+            self.assertIn("While jobs ran, Cluster Summary **Jobs Running** and **Jobs Pending** and Slurm Detail "
+                          '**Total Running Now** and **Total Pending Now** read 0 up to v3.4.5, and "No data" on '
+                          "v3.5, next to the right node counts", entry)
+        with self.subTest(place="the upgrade note"):
+            note = list_item(release_notes(), "AWS PCS clusters with IPv6 networking get their Slurm panels:")
+            self.assertIn('the job panels showed "No data" on v3.5, and 0 up to v3.4.5.', " ".join(note.split()))
+        with self.subTest(place="the README's table of the installs that now fail"):
+            rows = [line for line in section(read(README), "Failed installs on compute nodes").split("\n")
+                    if line.startswith("| `The PCS API gave no address for the Slurm controller of cluster ")]
+            self.assertEqual(len(rows), 1)
+            self.assertIn('and the job panels read "No data" on v3.5, and 0 up to v3.4.5 |', rows[0])
 
 
 class FailureTimesDocsTest(unittest.TestCase):
