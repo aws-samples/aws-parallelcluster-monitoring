@@ -681,12 +681,16 @@ upgrade.
 ### Validation
 
 This release was validated live on 2026-12-19 and 2026-12-21 in us-east-1,
-in two rounds. The results below are the second round's, on this release as
-it is built on v3.5, unless a line says that they are the first round's.
-The second round ran on seven clusters, and on two EC2 instances that stood
-in for Amazon RES desktops. The ParallelCluster head nodes and the AWS PCS
-login nodes had Amazon Linux 2023, the ParallelCluster ones with
-`Imds.Secured: true` and CloudWatch logs on:
+in three rounds. The results below are the second round's, on this release
+as it is built on v3.5, unless a line says that they are the first or the
+third round's. The third round ran on the final build. Of the files that a
+node runs or reads, that build differs from the second round's in one line
+of nginx's configuration, the IPv6 listener of port 443, and in comments,
+so the third round ran the checks of the web entry again. The second round
+ran on seven clusters, and on two EC2 instances that stood in for Amazon
+RES desktops. The ParallelCluster head nodes and the AWS PCS login nodes
+had Amazon Linux 2023, the ParallelCluster ones with `Imds.Secured: true`
+and CloudWatch logs on:
 - ParallelCluster 3.16.3, native Slurm metrics, a c6i.large head node, and
   four queues with one static node each: a c6i.large and a g4dn.xlarge with
   a Tesla T4 on v3.5, and a c6i.large and a g4dn.xlarge that install this
@@ -732,6 +736,20 @@ commits before its tag. Those commits change the release notes, the version
 that the docs and three example files name, and a unit test, and no file
 that a node runs or reads.
 
+The third round ran on four of these clusters. On the two ParallelCluster
+clusters with native Slurm metrics, the head nodes ran the second round's
+build and were upgraded in place, one of them with IPv6 switched off by
+sysctl. That node was then booted with a kernel argument that removes IPv6,
+and booted again without it. On the AWS PCS cluster, the first round's
+login node ran the second round's build and was upgraded in place, and a
+new login node from a launch template installed v3.5 from its tag, with the
+user data that v3.5's README prints, and was upgraded in place too. The
+head node of the first round's cluster behind the proxy ran the second
+round's build and was upgraded with the notes' proxy line. An EC2 instance
+in the AWS PCS cluster's subnet, in a security group of its own that the
+login nodes' security group doesn't admit, stood in for a client that a
+node's security groups don't admit.
+
 The first round ran on 2026-12-19, on this release as it was built on
 v3.4.4, with upgrades from v3.4.4. It found eight defects, which are
 corrected (below). v3.4.5 and v3.5 were published after it, and this
@@ -758,8 +776,9 @@ test fixtures ran on the test nodes only: another node_exporter on port
 answered the requests for one host with 403 or with 503, or reset them; one
 line in the hosts file of a test head node, for 50 seconds, that sent the
 proxy's name to an address without a host; a `monitoring-role` tag with a
-wrong value; and log lines written to the log groups of the clusters behind
-the proxy. These checks passed:
+wrong value; log lines written to the log groups of the clusters behind the
+proxy; and in the third round, IPv6 switched off on a test head node, by
+sysctl and by a kernel argument. These checks passed:
 - **The upgrade from v3.5.** On the ParallelCluster head node and on the
   AWS PCS login node, neither with a proxy, the upgrade command ended
   without an error in under 30 seconds, and recreated the `prometheus`
@@ -773,7 +792,12 @@ the proxy. These checks passed:
   version. Amazon RES discovery was still on after the upgrade, and with it
   turned off the third command counted three discoveries. An hour later the
   containers of both nodes had the start times of right after the upgrade,
-  and on the head node the instance role's key had changed in between.
+  and on the head node the instance role's key had changed in between. In
+  the third round, the AWS PCS login node that had installed v3.5 from its
+  tag was upgraded to the final build the same way: without an error in
+  under 30 seconds, with `prometheus` recreated and no other container, the
+  landing page and Grafana's health endpoint answering every time, and
+  Prometheus not answering for at most 1.1 seconds.
 - **The upgrade behind a proxy.** On the head node on v3.5, Prometheus's
   EC2 service discovery found no node, cloudwatch-exporter and the cost
   collector timed out, the query of Cluster Costs' status returned -1,
@@ -845,12 +869,10 @@ the proxy. These checks passed:
   five Slurm targets were `:6817` and down, and Cluster Summary and Slurm
   Detail read "No data" in their four job panels while `squeue` showed 1
   job running and 3 pending. After the upgrade the five targets were at the
-  controller's IPv6 address and up, and the four panels showed 1 and 3.
-  nginx served HTTPS on IPv4 only then: from a compute node, a connection
-  to port 443 of the login node's IPv6 address was refused, the same
-  request to its IPv4 address was answered, and every render went through
-  SSM port forwarding. The IPv6 listener of port 443 came after this
-  validation.
+  controller's IPv6 address and up, and the four panels showed 1 and 3. In
+  the third round the new login node on v3.5 read "No data" in the four
+  panels too, with 1 job running and 3 pending, and in none of them after
+  its upgrade.
 - **A `monitoring-role` tag that names no role, on a node that AWS PCS
   launched.** On the node from the launch template with the tag `Login`,
   the user data failed with the message of Fixed, and the node had no
@@ -1020,11 +1042,66 @@ the proxy. These checks passed:
   ParallelCluster head node that was upgraded from v3.5, EC2 service
   discovery had the compute nodes, cloudwatch-exporter scraped without an
   error, and the queries of Cluster Logs answered, before and after the
-  upgrade.
-- **Tests.** The installer harness's full matrix passed on the validated
-  commit, with 104 runs. On GitHub, the seven required checks, the new
-  `Head node stack smoke test`, the installer's full matrix and code
-  scanning passed on that commit.
+  upgrade. In the third round, the landing page, the redirect, Grafana's
+  pages, `/prometheus/`, `/pushgateway/` and `/slurmexporter/` answered the
+  same before and after the upgrade on every node that it upgraded, and
+  v3.4.2's, v3.4.4's and v3.4.5's Verify commands printed the same on the
+  ParallelCluster head nodes.
+- **Tests.** The installer harness's full matrix passed on the builds of
+  the second and the third round, with 104 runs each. The head node stack
+  smoke test passed on the final build with 64 checks, which include HTTPS
+  over IPv6 and a node with IPv6 switched off. On GitHub, the seven
+  required checks, the new `Head node stack smoke test`, the installer's
+  full matrix and code scanning passed on the commits of the second and the
+  third round.
+- **In the third round: HTTPS over IPv6.** On the AWS PCS login node on
+  v3.5 and on the one with the second round's build, a compute node's HTTPS
+  requests to the login node's IPv6 address failed to connect, those to its
+  IPv4 address were answered, and the check of Fixed printed `000` twice.
+  Each upgrade reloaded nginx, whose container kept its start time, and the
+  landing page and Grafana answered on every probe. From the second round's
+  build the upgrade recreated no container, also behind the proxy with the
+  notes' proxy line. After each upgrade `ss` listed one more listening
+  socket, `[::]:443`, and no other change. From the compute node, over IPv6
+  as over IPv4, the landing page, the redirect from port 80, Grafana's
+  sign-in page and its health endpoint answered, and a caller without
+  credentials got 401 from Grafana's API, 403 from four paths of Prometheus
+  and 404 from the Pushgateway, which was off: 30 requests, each with its
+  expected answer. The check printed `200` and `401`, and the admin signed
+  in at `::1` and at the login node's IPv6 address. With the Pushgateway
+  turned on by the README's command, the install ended with `Done.`,
+  `/pushgateway/` answered the node itself, and the compute node got 403
+  there over both families. From the stand-in instance, the check of
+  `docs/public-access.md` timed out with `000` at both login nodes, and
+  from the compute node, which the login nodes' security group admits, it
+  printed `200`. On the ParallelCluster head node with IPv6 on, which has
+  no global IPv6 address, the check printed `000` twice before the upgrade
+  and `200` and `401` after it, also in a login shell, and a compute node
+  got the same 15 answers over IPv4 before and after. On the head node
+  behind the proxy, it printed the same in a login shell of the default
+  user, which has ParallelCluster's proxy variables, and the proxy logged
+  no request for `::1`. Signed in as admin through nginx, every dashboard
+  rendered without an error before and after the upgrade: on these two head
+  nodes and on the login node with the second round's build, 14, 14 and 13,
+  each with the same panels without data, and on the login node on v3.5, 12
+  and then 13. SSM port forwarding reached nginx from 127.0.0.1 throughout.
+- **In the third round: a node without IPv6.** On the other ParallelCluster
+  head node, with IPv6 switched off by `net.ipv6.conf.all.disable_ipv6=1`,
+  the upgrade command ended without an error and recreated no container,
+  and nginx listened on port 443 over IPv6 too, where nothing could reach
+  it. The landing page, Grafana and Prometheus answered on every probe, the
+  web entry's answers over IPv4 were those of before, and the check of
+  Fixed printed `000` twice, as Fixed says. An installer run and a restart
+  of nginx with IPv6 still off worked too: the landing page answered about
+  half a second after the restart began. With IPv6 on again, the check
+  printed `200` and `401`, without a restart. Booted with `ipv6.disable=1`,
+  the node had no IPv6 address family, and nginx didn't start: its log had
+  `socket() [::]:80 failed (97: Address family not supported by protocol)`.
+  The installer then ended after about a minute with exit status 1 and
+  `nginx is not serving https://127.0.0.1/ after 60 s; another process may
+  hold port 80 or 443`, a line that names another cause than nginx's own
+  lines above it. With the kernel's argument removed and a reboot, the
+  stack ran again, and the installer ended with `Done.`.
 - **In the first round: Ubuntu and apt's locks.** On Ubuntu 24.04, with the
   lock of the package lists held by another `apt-get`, v3.4.4 ended with
   exit status 100 after 1.1 seconds. This release logged its wait six
@@ -1095,18 +1172,16 @@ four panels read "No data", since v3.5's Slurm stats no longer read 0
 without a Slurm source. And the README named the eight panels that
 `--no-gpu-profiling` leaves empty by their titles of before v3.5, which
 rebuilt GPU Node Details. It now names them by the titles of this release's
-dashboard. The second round didn't look at these panels for the node with
-the option: the first round saw the eight panels of its build empty for
-that node. Neither correction changes a file that a node runs or reads.
+dashboard. Neither the second nor the third round looked at these panels
+for the node with the option: the first round saw the eight panels of its
+build empty for that node. Neither correction changes a file that a node
+runs or reads.
+
+The third round found no defect.
 
 One more change came out of the validation, before the first round's first
 check: GitHub's code scanning flagged a comparison in a new unit test,
 which now compares the host of an address. No node runs it.
-
-Not validated live, because it came after this validation: HTTPS over
-IPv6. That is the IPv6 listener of port 443 and what a client gets there,
-the upgrade that opens it with a reload, a node where IPv6 is switched
-off, and a kernel without the IPv6 address family.
 
 Not validated live: a real Amazon RES environment, and a desktop as a
 target of a head node with Amazon RES discovery on; RHEL 8's refusal; with
@@ -1115,20 +1190,31 @@ round's: Ubuntu, the EFA collector, the `monitoring-role` tag outside AWS
 PCS, a reboot under `--imds-root-only`, the requests of a second login
 node, a proxy address with a user name and a password in a variable, and
 the proxy commands on a compute node; the upgrade from v3.4.5 or an earlier
-release in one step, and without a proxy the upgrade of a node that
-installed v3.5 from its tag; an AWS PCS cluster whose API gives no address
-for the Slurm controller, which the harness covers, and a subnet with IPv6
-only; a failed install at a cluster's creation or at a compute node's boot
-on ParallelCluster, and a node lifecycle action that fails on AWS PCS: the
-failures were provoked by hand on running nodes, and as user data on AWS
-PCS; a container that doesn't stay up on a ParallelCluster compute node, a
-container other than `node-exporter` whose port is taken, and a container
-that Docker doesn't start within the installer's wait; a node with the
-Pushgateway turned on; a proxy on AWS PCS, with the README's two examples
-for it, and a `post-install.sh` hosted in Amazon S3 behind a proxy; a proxy
-that needs credentials or re-signs TLS; a node with a proxy in its
-environment and also a direct route; the removal of the saved proxy on a
-head node with another way out; GPU nodes, Ubuntu and Enterprise Linux
+release in one step; on ParallelCluster, the upgrade of a head node that
+installed v3.5 from its tag, without a proxy, and the upgrade from v3.5 to
+the final build in one step, which the third round made on AWS PCS; an AWS
+PCS cluster whose API gives no address for the Slurm controller, which the
+harness covers, and a subnet with IPv6 only; HTTPS over IPv6 from a client
+outside the VPC, for which a stand-in in the subnet stood in, and from a
+browser: the renders went through SSM port forwarding, and the sign-in at
+an IPv6 address was made with Grafana's API; a security group rule that
+admits an IPv6 address range on port 443, and the load balancer of
+`docs/public-access.md`; a ParallelCluster head node with a global IPv6
+address; SSM port forwarding whose connection to nginx comes from `::1`; a
+node that installs the final build from nothing: the fresh installs ran the
+second round's build, and the third round started nginx anew with the final
+configuration, at a node's boot and with IPv6 switched off; an earlier
+release on a kernel without the IPv6 address family; a failed install at a
+cluster's creation or at a compute node's boot on ParallelCluster, and a
+node lifecycle action that fails on AWS PCS: the failures were provoked by
+hand on running nodes, and as user data on AWS PCS; a container that
+doesn't stay up on a ParallelCluster compute node, a container other than
+`node-exporter` whose port is taken, and a container that Docker doesn't
+start within the installer's wait; a proxy on AWS PCS, with the README's
+two examples for it, and a `post-install.sh` hosted in Amazon S3 behind a
+proxy; a proxy that needs credentials or re-signs TLS; a node with a proxy
+in its environment and also a direct route; the removal of the saved proxy
+on a head node with another way out; GPU nodes, Ubuntu and Enterprise Linux
 behind a proxy; Cluster Logs with a cluster's own log lines behind a proxy;
 a download that GitHub or a registry answers with 408, 429 or a 5xx, for
 which the proxy's own 503 stood in, a reset by a proxy that is followed by
@@ -1150,16 +1236,17 @@ Amazon Linux 2023, a sign-in with EC2 Instance Connect under it, a unit
 that fails at boot, and a reboot after it is turned off; other login nodes
 with `--role compute`; the figures of `docs/slurm-metrics.md` for clusters
 with many jobs, which were measured on a development host; the Storage
-dashboard with a file system, since the Region had none in the second
-round; a head node on Ubuntu, RHEL 9 or Amazon Linux 2, and RHEL 10, Rocky
-Linux 10 and Ubuntu 26.04 on any node, where the harness's full matrix runs
-the installer; arm64; GPUs other than a Tesla T4, nodes with several GPUs,
-and GPU nodes on AWS PCS; nodes with more than one EFA device, and EFA
-counters under traffic; the AMI build, a boot from a custom AMI and the
-offline boot mode, which the harness covers with stand-ins; registry pull
-limits, and a scale-out behind one NAT address; ParallelCluster 3.14 and
-3.15, login node pools, a sign-in through Amazon Cognito, also on a node
-with a saved proxy, and the AWS GovCloud (US) and China Regions.
+dashboard with a file system, since the Region had none in the second and
+third rounds; a head node on Ubuntu, RHEL 9 or Amazon Linux 2, and RHEL 10,
+Rocky Linux 10 and Ubuntu 26.04 on any node, where the harness's full
+matrix runs the installer; arm64; GPUs other than a Tesla T4, nodes with
+several GPUs, and GPU nodes on AWS PCS; nodes with more than one EFA
+device, and EFA counters under traffic; the AMI build, a boot from a custom
+AMI and the offline boot mode, which the harness covers with stand-ins;
+registry pull limits, and a scale-out behind one NAT address;
+ParallelCluster 3.14 and 3.15, login node pools, a sign-in through Amazon
+Cognito, also on a node with a saved proxy, and the AWS GovCloud (US) and
+China Regions.
 
 ## v3.5 — 2026-12-20
 
