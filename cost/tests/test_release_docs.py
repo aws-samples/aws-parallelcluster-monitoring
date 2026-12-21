@@ -76,6 +76,10 @@
     AWS PCS cluster with IPv6 networking before the fix: 0 up to v3.4.5,
     and "No data" on v3.5, as v3.5's notes say of a Slurm stat without a
     Slurm source.
+  - The README names the panels of GPU Node Details that stay empty for a
+    node with --no-gpu-profiling by their titles in the dashboard: the
+    panels whose every query reads only DCGM_FI_PROF_* names. The release
+    notes give their number.
   - The newest section of the CHANGELOG, the release that the snippets
     name, prints the commands that the README prints, byte for byte, and
     what it says of its Verify and Check commands follows from the
@@ -1980,6 +1984,48 @@ class EfaCollectorNotesTest(unittest.TestCase):
         notes = list_item(read(CHANGELOG), "The EFA collector no longer starts a process per counter.")
         self.assertIn("with 32 EFA devices it started about %s processes every 30 seconds" % rounded,
                       " ".join(notes.split()))
+
+
+class ProfilingPanelsDocsTest(unittest.TestCase):
+    """A GPU node with --no-gpu-profiling serves no DCGM_FI_PROF_* series,
+    so the panels of GPU Node Details that read only those names have
+    nothing to show for it. The README names them by their titles in the
+    dashboard of this tree, and the release notes give their number."""
+
+    NUMBERS = "zero one two three four five six seven eight nine ten eleven twelve".split()
+
+    def profiling_panels(self):
+        """(the titles of the panels whose every query reads only profiling
+        metrics, the titles of those that read them next to other metrics)."""
+        with open(os.path.join(q.REPO, "grafana", "dashboards", "gpu.json"), encoding="utf-8") as f:
+            dashboard = json.load(f)
+        self.assertEqual(dashboard["title"], "GPU Node Details")
+        only, mixed = [], []
+        for panel in q.walk_panels(dashboard["panels"]):
+            exprs = " ".join(target.get("expr") or "" for target in panel.get("targets") or [])
+            names = set(re.findall(r"\bDCGM_[A-Z0-9_]+", exprs))
+            profiling = set(name for name in names if name.startswith("DCGM_FI_PROF_"))
+            if profiling:
+                (only if profiling == names else mixed).append(panel["title"])
+        return only, mixed
+
+    def test_the_readme_names_the_panels_that_read_only_the_profiling_metrics(self):
+        only, mixed = self.profiling_panels()
+        # A panel that read a profiling metric next to another one would
+        # lose a part of its series, and the README's sentence would not
+        # cover it.
+        self.assertEqual(mixed, [])
+        self.assertEqual(len(only), len(set(only)))
+        text = " ".join(section(read(README), "NVIDIA profilers on GPU nodes").split())
+        m = re.search(r"for those nodes, the (\w+) panels of GPU Node Details that show these metrics stay empty: "
+                      r"(.+?)\. Every other GPU metric is collected as before\.", text)
+        self.assertIsNotNone(m)
+        self.assertEqual(m.group(1), self.NUMBERS[len(only)])
+        self.assertEqual(sorted(re.findall(r"\*\*(.+?)\*\*", m.group(2))), sorted(only))
+        # The release notes give the number, without the titles.
+        note = " ".join(list_item(section(release_notes(), "Added"), "`--no-gpu-profiling`,").split())
+        self.assertIn("%s panels of GPU Node Details then stay empty for those nodes."
+                      % self.NUMBERS[len(only)].capitalize(), note)
 
 
 if __name__ == "__main__":

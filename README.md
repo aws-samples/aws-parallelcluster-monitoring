@@ -1626,11 +1626,11 @@ There are two ways around it:
   [installer option](#installer-options). dcgm-exporter then starts with a
   counters file without the ten metrics, and the profilers work next to it.
   The price: for those nodes, the eight panels of GPU Node Details that
-  show these metrics stay empty: **SM Active**, **SM Occupancy**, **Tensor
-  pipe active**, **DRAM active**, **SM Activity / Occupancy (per GPU)**,
-  **Pipeline activity: Tensor / DRAM / Graphics**, **Per-precision pipe
-  activity (FP64 / FP32 / FP16)** and **PCIe Throughput**. Every other GPU
-  metric is collected as before.
+  show these metrics stay empty: **SM activity**, **SM occupancy**,
+  **Tensor pipeline activity**, **Memory interface activity**, **SM
+  activity and occupancy by GPU**, **Tensor, memory interface and graphics
+  engine by GPU**, **Floating-point pipelines by GPU** and **PCIe traffic
+  by GPU**. Every other GPU metric is collected as before.
 - **For one session: stop the exporter,** as root, with
   `sudo docker stop nvidia-dcgm`, and start it afterwards with
   `sudo docker start nvidia-dcgm`. The GPU dashboards have a gap for that
