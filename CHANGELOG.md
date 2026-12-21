@@ -12,10 +12,10 @@ clusters with IPv6 networking get their Slurm panels, nginx answers HTTPS
 over IPv6 as over IPv4, clusters whose only way out is a proxy install and
 work, and Amazon RES desktops on Rocky Linux 9 install. Prometheus gets a
 memory limit, half of the node's memory by default, so that it can no
-longer take the memory of slurmctld or of
-the users' sessions. New: five installer options, the installed version as
-a metric, with an alert and a dashboard for compute nodes on another
-version, and a smoke test in CI that starts the head node's containers.
+longer take the memory of slurmctld or of the users' sessions. New: five
+installer options, the installed version as a metric, with an alert and a
+dashboard for compute nodes on another version, and a smoke test in CI that
+starts the head node's containers.
 Upgrade every ParallelCluster head node and AWS PCS login node. Compute
 nodes that install `latest` run this release from their next boot. Read
 the Upgrade notes first: the upgrade recreates the Prometheus container,
@@ -380,20 +380,19 @@ upgrade.
   from the tree, rendered as the installer renders it, for ParallelCluster
   and for AWS PCS, once more with the Pushgateway on, and once more with
   IPv6 switched off. It checks them as a local client through nginx: the
-  landing page, Grafana's health and
-  sign-in, the list of dashboards, Grafana's data sources and a query
-  through them, Prometheus's rules and its targets on the node, its
-  memory limit, and every route of nginx. With the Pushgateway off, which
-  is the default, it checks that nginx has no route and Prometheus no
-  target to the Pushgateway's port. Over IPv4 and over IPv6, it checks
-  what a local client gets and what any other client gets, which is 403
-  from Prometheus and the Pushgateway; that a reload opens the IPv6
-  listener of port 443 on a running nginx; and that the stack listens on
-  its ports and on no other. The containers run in a network
-  namespace of their own, so nothing listens on the runner. Until now no
-  test started a container of the stack. It catches the kind of defect
-  that v3.4.1 fixed, an nginx route to a port that nothing serves, by
-  behavior.
+  landing page, Grafana's health and sign-in, the list of dashboards,
+  Grafana's data sources and a query through them, Prometheus's rules and
+  its targets on the node, its memory limit, and every route of nginx.
+  With the Pushgateway off, which is the default, it checks that nginx has
+  no route and Prometheus no target to the Pushgateway's port. Over IPv4
+  and over IPv6, it checks what a local client gets and what any other
+  client gets, which is 403 from Prometheus, and from the Pushgateway when
+  it is on. It checks that a reload opens the IPv6 listener of port 443 on
+  a running nginx, and that the stack listens on its ports and on no
+  other. The containers run in a network namespace of their own, so
+  nothing listens on the runner. Until now no test started a container of
+  the stack. It catches the kind of defect that v3.4.1 fixed, an nginx
+  route to a port that nothing serves, by behavior.
 - **Tests.** Each fix of this release comes with a test that fails
   without it. The installer harness has ten new scenarios, for downloads
   and pulls that fail, apt's locks, the address of the Slurm controller,
@@ -505,7 +504,9 @@ upgrade.
   opens the landing page and Grafana's sign-in page to the internet. With
   the load balancer of [docs/public-access.md](docs/public-access.md),
   the node admits port 443 from the load balancer's security group only,
-  over IPv6 too.
+  over IPv6 too. A node whose security groups admit no IPv6 source on
+  port 443 is reached as before: over IPv4, and through SSM port
+  forwarding.
 
   The upgrade reloads nginx, as every run of the installer does. It
   recreates and restarts no container for the listener, and requests in
@@ -1102,30 +1103,32 @@ One more change came out of the validation, before the first round's first
 check: GitHub's code scanning flagged a comparison in a new unit test,
 which now compares the host of an address. No node runs it.
 
-Not validated live: HTTPS over IPv6, which came after the validation: the
-IPv6 listener of port 443 and what a client gets there, the upgrade that
-opens it with a reload, a node where IPv6 is switched off, and a kernel
-without the IPv6 address family; a real Amazon RES environment, and a
-desktop as a target of a head node with Amazon RES discovery on; RHEL 8's
-refusal; with this release as it is built on v3.5, what the lines above
-give as the first round's: Ubuntu, the EFA collector, the `monitoring-role`
-tag outside AWS PCS, a reboot under `--imds-root-only`, the requests of a
-second login node, a proxy address with a user name and a password in a
-variable, and the proxy commands on a compute node; the upgrade from v3.4.5
-or an earlier release in one step, and without a proxy the upgrade of a
-node that installed v3.5 from its tag; an AWS PCS cluster whose API gives
-no address for the Slurm controller, which the harness covers, and a subnet
-with IPv6 only; a failed install at a cluster's creation or at a compute
-node's boot on ParallelCluster, and a node lifecycle action that fails on
-AWS PCS: the failures were provoked by hand on running nodes, and as user
-data on AWS PCS; a container that doesn't stay up on a ParallelCluster
-compute node, a container other than `node-exporter` whose port is taken,
-and a container that Docker doesn't start within the installer's wait; a
-node with the Pushgateway turned on; a proxy on AWS PCS, with the README's
-two examples for it, and a `post-install.sh` hosted in Amazon S3 behind a
-proxy; a proxy that needs credentials or re-signs TLS; a node with a proxy
-in its environment and also a direct route; the removal of the saved proxy
-on a head node with another way out; GPU nodes, Ubuntu and Enterprise Linux
+Not validated live, because it came after this validation: HTTPS over
+IPv6. That is the IPv6 listener of port 443 and what a client gets there,
+the upgrade that opens it with a reload, a node where IPv6 is switched
+off, and a kernel without the IPv6 address family.
+
+Not validated live: a real Amazon RES environment, and a desktop as a
+target of a head node with Amazon RES discovery on; RHEL 8's refusal; with
+this release as it is built on v3.5, what the lines above give as the first
+round's: Ubuntu, the EFA collector, the `monitoring-role` tag outside AWS
+PCS, a reboot under `--imds-root-only`, the requests of a second login
+node, a proxy address with a user name and a password in a variable, and
+the proxy commands on a compute node; the upgrade from v3.4.5 or an earlier
+release in one step, and without a proxy the upgrade of a node that
+installed v3.5 from its tag; an AWS PCS cluster whose API gives no address
+for the Slurm controller, which the harness covers, and a subnet with IPv6
+only; a failed install at a cluster's creation or at a compute node's boot
+on ParallelCluster, and a node lifecycle action that fails on AWS PCS: the
+failures were provoked by hand on running nodes, and as user data on AWS
+PCS; a container that doesn't stay up on a ParallelCluster compute node, a
+container other than `node-exporter` whose port is taken, and a container
+that Docker doesn't start within the installer's wait; a node with the
+Pushgateway turned on; a proxy on AWS PCS, with the README's two examples
+for it, and a `post-install.sh` hosted in Amazon S3 behind a proxy; a proxy
+that needs credentials or re-signs TLS; a node with a proxy in its
+environment and also a direct route; the removal of the saved proxy on a
+head node with another way out; GPU nodes, Ubuntu and Enterprise Linux
 behind a proxy; Cluster Logs with a cluster's own log lines behind a proxy;
 a download that GitHub or a registry answers with 408, 429 or a 5xx, for
 which the proxy's own 503 stood in, a reset by a proxy that is followed by

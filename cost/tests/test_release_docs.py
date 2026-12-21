@@ -2001,9 +2001,11 @@ class Ipv6AccessDocsTest(unittest.TestCase):
         self.assertIn("\n  listen 443 ssl;\n  listen [::]:443 ssl;\n", read(NGINX_CONF))
 
     def test_no_doc_gives_https_as_ipv4_only(self):
+        # Up to v3.5 the README said twice that nginx serves HTTPS on IPv4
+        # only.
         for name, text in self.docs():
             with self.subTest(doc=name):
-                self.assertNotIn("on IPv4 only", " ".join(text.split()))
+                self.assertNotIn("HTTPS on IPv4 only", " ".join(text.split()))
         # The release notes no longer leave it for a later release.
         self.assertNotIn("IPv6", section(release_notes(), "Left for later releases"))
 

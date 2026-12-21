@@ -288,7 +288,7 @@ AWS, so EC2 service discovery, the CloudWatch data source and the Cluster
 Logs dashboard; the systemd units; the installer's own rendering, which the
 harness covers; compute nodes and GPUs; and a kernel without the IPv6
 address family, as one booted with `ipv6.disable=1`, where nginx can't
-open the IPv6 listeners that it has had on port 80 since the first release.
+open an IPv6 listener: port 80 has had one since the first release.
 
 ## Configuration files, dashboards and links
 
