@@ -82,7 +82,9 @@
     notes give their number.
   - The Validation subsection of the release notes names what a validation
     round found as corrected, and nothing as still to be corrected:
-    published notes stay as they are.
+    published notes stay as they are. They don't list HTTPS over IPv6 among
+    what the release doesn't have, as the record of a validation round did
+    that ran before the listener came.
   - The newest section of the CHANGELOG, the release that the snippets
     name, prints the commands that the README prints, byte for byte, and
     what it says of its Verify and Check commands follows from the
@@ -2134,16 +2136,28 @@ class ProfilingPanelsDocsTest(unittest.TestCase):
 class ValidationNotesTest(unittest.TestCase):
     """Published notes stay as they are. So the Validation subsection of
     the release notes names what a validation round found as corrected, and
-    nothing as still to be corrected."""
+    nothing as still to be corrected. And what a round's record says the
+    release doesn't have is what the release doesn't have."""
+
+    def test_the_notes_dont_list_https_over_ipv6_among_what_the_release_doesnt_have(self):
+        # The second round ran on a build whose nginx answered HTTPS over
+        # IPv4 only, and its list of what was not validated live had "HTTPS
+        # over IPv6, which this release doesn't have". The release has it
+        # since (Ipv6AccessDocsTest). A merge of the two lines of work keeps
+        # that item without a conflict.
+        self.assertNotIn("HTTPS over IPv6, which this release doesn't have", " ".join(release_notes().split()))
 
     def test_what_a_round_found_is_corrected(self):
         text = " ".join(section(release_notes(), "Validation").split())
         self.assertNotIn("not corrected", text)
-        found = re.findall(r"The \w+ round found \w+ (?:defects|errors)[^.]*\.", text)
+        # A count, in words or in digits: a round that found none has
+        # nothing to correct.
+        found = re.findall(r"The \w+ round found (?:one (?:defect|error)|(?:two|three|four|five|six|seven|eight|nine|"
+                           r"ten|[0-9]+) (?:defects|errors))[^.]*\.", text)
         self.assertGreaterEqual(len(found), 2)
         for sentence in found:
             with self.subTest(sentence=sentence):
-                self.assertIn(", which are corrected", sentence)
+                self.assertRegex(sentence, r", which (?:is|are) corrected")
 
 
 if __name__ == "__main__":
