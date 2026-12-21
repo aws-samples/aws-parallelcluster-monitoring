@@ -200,9 +200,13 @@ curl -s http://127.0.0.1:9400/metrics | grep -c '^DCGM_FI_PROF_'"""
 VERSIONS = ("curl -s 'http://127.0.0.1:9090/api/v1/query?query="
             "count%20by%20(version,instance_name)(aws_parallelcluster_monitoring_info)'")
 # On the head or login node: nginx answers over IPv6, with the landing page
-# and with Grafana's API, which wants a sign-in.
-IPV6_CHECK = r"""curl -sk -o /dev/null -w '%{http_code}\n' 'https://[::1]/'
-curl -sk -o /dev/null -w '%{http_code}\n' 'https://[::1]/grafana/api/dashboards/home'"""
+# and with Grafana's API, which wants a sign-in. --noproxy '*': on a
+# ParallelCluster cluster behind a proxy, a login shell has https_proxy, and
+# a no_proxy that names localhost and 127.0.0.1 and not ::1. Without the
+# option curl hands both requests to the proxy, and prints 000 on a node
+# whose listener works.
+IPV6_CHECK = r"""curl -sk --noproxy '*' -o /dev/null -w '%{http_code}\n' 'https://[::1]/'
+curl -sk --noproxy '*' -o /dev/null -w '%{http_code}\n' 'https://[::1]/grafana/api/dashboards/home'"""
 # From outside the VPC: the head node behind a load balancer admits no IPv6
 # client on port 443.
 IPV6_GATE_CHECK = r"""curl -sk -o /dev/null -w '%{http_code}\n' --max-time 10 'https://[<head-node-ipv6-address>]/'"""

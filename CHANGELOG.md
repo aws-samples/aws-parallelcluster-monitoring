@@ -190,8 +190,8 @@ upgrade.
   - **Check**, on the head or login node:
 
     ```bash
-    curl -sk -o /dev/null -w '%{http_code}\n' 'https://[::1]/'
-    curl -sk -o /dev/null -w '%{http_code}\n' 'https://[::1]/grafana/api/dashboards/home'
+    curl -sk --noproxy '*' -o /dev/null -w '%{http_code}\n' 'https://[::1]/'
+    curl -sk --noproxy '*' -o /dev/null -w '%{http_code}\n' 'https://[::1]/grafana/api/dashboards/home'
     ```
 
     It prints `200` and `401`: the landing page, and Grafana's API, which
