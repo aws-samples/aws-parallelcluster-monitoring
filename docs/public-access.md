@@ -99,11 +99,17 @@ aws ec2 authorize-security-group-ingress --group-id <alb-sg-id> \
 ```
 
 `<your-address-range>` is a CIDR block that your users come from, such as
-`203.0.113.0/24`. Don't use `0.0.0.0/0`.
+`203.0.113.0/24`. Don't use `0.0.0.0/0`. The load balancer of step 3 has
+IPv4 addresses only, so IPv4 ranges are all that its gate takes. A
+dual-stack load balancer also needs your IPv6 ranges in its security
+group, such as `2001:db8::/48`, and never `::/0`.
 
 Then let the head node admit port 443 from the load balancer's security
-group, and from no other address outside the VPC. `<head-node-sg-id>` is
-a security group of the head node:
+group, and from no other address outside the VPC, over IPv4 or over IPv6.
+nginx on the head node answers on port 443 of its IPv4 and IPv6 addresses,
+so a rule of the head node's own security groups that admits an outside
+range of either family on port 443 lets those clients reach Grafana around
+the gate. `<head-node-sg-id>` is a security group of the head node:
 
 ```bash
 aws ec2 authorize-security-group-ingress --group-id <head-node-sg-id> \
@@ -245,6 +251,17 @@ drops the connection, and the same commands print `000` once curl gives up
 there, the gate is open: correct the security group of step 2 before you
 use the setup.
 
+If the head node has an IPv6 address, check its own security groups as
+well, from a machine outside the VPC that reaches the internet over IPv6:
+
+```bash
+curl -sk -o /dev/null -w '%{http_code}\n' --max-time 10 'https://[<head-node-ipv6-address>]/'
+```
+
+It must print `000`. An HTTP status means that a security group of the
+head node admits IPv6 clients on port 443, around the gate: remove that
+rule.
+
 #### 9. Browse
 
 `https://grafana.example.com/grafana/` — trusted cert, no warnings.
@@ -267,7 +284,8 @@ use the setup.
   SSO in Grafana ([cognito/README.md](../cognito/README.md), with step 7
   above), and AWS WAF on the load balancer.
 - **The head node** admits port 443 from the load balancer's security
-  group (step 2), not from `0.0.0.0/0`.
+  group (step 2), not from `0.0.0.0/0` and not from `::/0`: nginx answers
+  there over IPv4 and over IPv6.
 - **What clients of the load balancer get:** the landing page and
   `/grafana/` only. `/prometheus/` returns 403, because nginx serves it to
   local clients only. `/pushgateway/` returns 404 while the Pushgateway is

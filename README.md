@@ -306,10 +306,10 @@ Ensure your security group allows port 6817 from the login node to the slurmctld
 
 Clusters with IPv6 networking (`networkType=IPV6`) are supported: the
 installer takes the controller's IPv6 address from the PCS API, and
-Prometheus scrapes Slurm's metrics there. nginx serves HTTPS on IPv4 only.
-Where you can't reach the login node at an IPv4 address, open the
-dashboards through SSM port forwarding (Option B of
-[Access Grafana](#access-grafana)).
+Prometheus scrapes Slurm's metrics there. nginx on the login node answers
+on port 443 over IPv4 and over IPv6: to open the dashboards at the login
+node's IPv6 address, see Option A of [Access Grafana](#access-grafana).
+SSM port forwarding, Option B, works as on every node.
 
 ### 2. Install on your node groups
 
@@ -694,6 +694,37 @@ open port 443 in the instance's security group to your own address range
 ```
 https://<public-ip>/grafana/
 ```
+
+nginx answers on port 443 over IPv6 as well. Where the node has an IPv6
+address that your network reaches, add a rule for port 443 from your own
+IPv6 address range, such as `2001:db8::/48`, and put the address in
+brackets:
+
+```
+https://[<ipv6-address>]/grafana/
+```
+
+A rule for IPv4 sources admits no IPv6 client, and a rule for IPv6 sources
+no IPv4 client: each family gets its own rule, with the ranges that your
+users come from. Never admit every address on port 443 of the node,
+`0.0.0.0/0` or `::/0`. An IPv6 address of a VPC is usually a public
+address: where the subnet routes `::/0` to an internet gateway, such a rule
+opens the landing page and Grafana's sign-in page to the internet. For
+access from the internet, follow
+[docs/public-access.md](docs/public-access.md), which puts a gate in front
+of Grafana first.
+
+To see that nginx answers over IPv6, on the head or login node:
+
+```bash
+curl -sk -o /dev/null -w '%{http_code}\n' 'https://[::1]/'
+curl -sk -o /dev/null -w '%{http_code}\n' 'https://[::1]/grafana/api/dashboards/home'
+```
+
+It prints `200` and `401`: the landing page, and Grafana's API, which
+answers only after a sign-in. Both print `000` on a release before vNEXT,
+where nothing listened on port 443 over IPv6, and on a node where IPv6 is
+switched off.
 
 The self-signed certificate will trigger a browser warning — click
 through it (the connection is still encrypted).
@@ -1937,7 +1968,7 @@ Health** shows the desktops' GPU faults when its Fleet selector is on RES.
 | Platform | Slurm Source | Notes |
 |----------|-------------|-------|
 | ParallelCluster 3.14–3.16 | Native OpenMetrics (slurmctld:6820) when slurmctld serves them ([3.15 and later, `MetricsType` set](#native-slurm-metrics-parallelcluster-315-and-later)); rivosinc/prometheus-slurm-exporter otherwise | AL2023, Ubuntu 22.04/24.04, RHEL 9; Amazon Linux 2 only on 3.14–3.15 (ParallelCluster 3.16 dropped it). Validated live on 3.16.3 (AL2023, Ubuntu 24.04) |
-| AWS PCS (Slurm 25.11+) | Native OpenMetrics (slurmctld:6817) | AL2023 (PCS sample AMIs) and Ubuntu 22.04/24.04 PCS AMIs, such as the PCS-ready DLAMI (Ubuntu 24.04). Validated live on Slurm 25.11, and on 26.05 after an in-place upgrade. RHEL 10, Rocky Linux 10 and Ubuntu 26.04 on custom AMIs ([requirements](#rhel-10-rocky-linux-10-and-ubuntu-2604-on-aws-pcs)), validated live on Slurm 26.05 (x86_64). Both node group configurations: [standard configuration](#standard-configuration-node-lifecycle-actions) (node lifecycle actions) and [launch templates](#launch-template-configuration-user-data) (user data). Standard configuration validated live on Slurm 26.05 with login, CPU and GPU node groups on the PCS-ready DLAMI and a CPU node group on the AL2023 sample AMI. Clusters with IPv6 networking: Prometheus scrapes Slurm's metrics at the controller's IPv6 address, and nginx serves HTTPS on IPv4 only |
+| AWS PCS (Slurm 25.11+) | Native OpenMetrics (slurmctld:6817) | AL2023 (PCS sample AMIs) and Ubuntu 22.04/24.04 PCS AMIs, such as the PCS-ready DLAMI (Ubuntu 24.04). Validated live on Slurm 25.11, and on 26.05 after an in-place upgrade. RHEL 10, Rocky Linux 10 and Ubuntu 26.04 on custom AMIs ([requirements](#rhel-10-rocky-linux-10-and-ubuntu-2604-on-aws-pcs)), validated live on Slurm 26.05 (x86_64). Both node group configurations: [standard configuration](#standard-configuration-node-lifecycle-actions) (node lifecycle actions) and [launch templates](#launch-template-configuration-user-data) (user data). Standard configuration validated live on Slurm 26.05 with login, CPU and GPU node groups on the PCS-ready DLAMI and a CPU node group on the AL2023 sample AMI. Clusters with IPv6 networking: Prometheus scrapes Slurm's metrics at the controller's IPv6 address, and nginx answers on port 443 over IPv6 as over IPv4 |
 | Amazon RES (VDI desktops) | n/a — not Slurm-managed | Add-on: desktops monitored as compute nodes via an existing ParallelCluster/PCS monitoring host; discovered by the `res:EnvironmentName` tag. Desktops on Amazon Linux 2023 and 2, RHEL 9, Rocky Linux 9, and Ubuntu 22.04 and 24.04 ([details](#2-run-the-exporters-on-the-res-desktops)). RES 2026.09 is its final release, which AWS supports until 2027-09-30: see [where Amazon RES stands](#monitoring-amazon-res-desktops) |
 
 ParallelCluster 3.10–3.13 are past their AWS end-of-support date; see the
@@ -2045,7 +2076,7 @@ Images are pinned in `compose/*.yml` and never use `latest`: every image names a
 - **Outbound connections from Grafana**: Grafana sends no usage reports to grafana.com and checks for no newer version of itself or of its plugins. Of the five apps that Grafana 13 downloads by itself, it downloads one: Metrics Drilldown, at the fixed version 3.4.0, from grafana.com, when it first starts on a new data volume. In our tests, Grafana looked up grafana.com and storage.googleapis.com for that download, and neither name afterwards. It doesn't load the other four
 - **Prometheus's API**: answers no cross-origin request. Prometheus sends no CORS header, so a web page of another origin can't read `/prometheus/` through the browser of someone who has the port forward open
 - **IMDS**: works with `Imds.Secured=true` via credential sidecar: a root timer writes the instance role's credentials to tmpfs, readable only by root and the monitoring containers, which read them through `credential_process`. Each container reads them again when its credentials expire, so a new key needs no restart — see [docs/imds-secured-design.md](docs/imds-secured-design.md)
-- **Network**: on the head/login node, Prometheus, the Pushgateway (when it is on), the Slurm exporter (when used) and cloudwatch-exporter listen on 127.0.0.1, Grafana serves HTTP only on a Unix socket, and only nginx (80/443) and node_exporter (9100) listen on the network. The socket is in `/run/aws-parallelcluster-monitoring/grafana/`, where only root and Grafana's user (uid 472) can write, so no other local account can create or replace it. nginx serves the landing page and `/grafana/`, proxied to that socket, to every client, and `/prometheus/` only to local clients (the node itself and SSM port forwarding), as it does `/pushgateway/` when the Pushgateway is on; it proxies no other path. Compute nodes run node_exporter (9100) and, on GPU nodes, dcgm-exporter (9400), which Prometheus scrapes over the network
+- **Network**: on the head/login node, Prometheus, the Pushgateway (when it is on), the Slurm exporter (when used) and cloudwatch-exporter listen on 127.0.0.1, Grafana serves HTTP only on a Unix socket, and only nginx (80/443) and node_exporter (9100) listen on the network, on the node's IPv4 and IPv6 addresses. The socket is in `/run/aws-parallelcluster-monitoring/grafana/`, where only root and Grafana's user (uid 472) can write, so no other local account can create or replace it. nginx serves the landing page and `/grafana/`, proxied to that socket, to every client, and `/prometheus/` only to local clients (the node itself, at 127.0.0.1 or ::1, and SSM port forwarding), as it does `/pushgateway/` when the Pushgateway is on; it proxies no other path. It answers an IPv6 client as it answers an IPv4 client. Which clients reach the node's ports is the choice of its security groups, where IPv4 and IPv6 sources have separate rules: keep port 443 to the address ranges that your users come from, and never admit `0.0.0.0/0` or `::/0` on it — see [Access Grafana](#access-grafana). Compute nodes run node_exporter (9100) and, on GPU nodes, dcgm-exporter (9400), which Prometheus scrapes over the network
 - **Local accounts on head and login nodes**: Prometheus (127.0.0.1:9090), the Pushgateway (127.0.0.1:9091, when it is on), cloudwatch-exporter (127.0.0.1:9106) and the Slurm exporter (127.0.0.1:9092, on ParallelCluster without native metrics) trust every process on the node. Each port is free while its service restarts, at an image upgrade, a Docker restart or a crash, and a local process could listen there and answer in its place. The same holds for node_exporter's port 9100 — see [docs/cost-estimates.md](docs/cost-estimates.md#who-can-see-the-figures-and-who-can-change-them). Prometheus scrapes these services at 127.0.0.1, the address where they listen, and not by the name `localhost`, which leads to `[::1]` first where `/etc/hosts` maps it there too. The Pushgateway is off by default: then nothing of the stack listens on port 9091, Prometheus has no scrape job for it and nginx no route to it, so a local process that listens there reaches neither. When it is on (`--pushgateway=on`), it takes pushes from every local account and every SSM port-forwarding client, under any labels. Prometheus drops pushed series named `slurm_*`, `cluster_cost_*`, `cluster:*`, `aws_efs_*`, `aws_fsx_*`, `node_textfile_*`, `aws_parallelcluster_monitoring_*` or `up`, so a push can't add to the Slurm, cost and storage panels, the recording rules or the alerts. It keeps the others, per-node names (`node_*`, `DCGM_*`) included, so a push can still add series to the panels that read node and GPU metrics
 - **Scrape targets on compute nodes and RES desktops**: these nodes run software that the stack doesn't control, and any process there, a Slurm job included, can listen on a scraped port while its exporter doesn't: port 9400 on a node without a GPU, port 9400 of a GPU node in the seconds after a reboot, before dcgm-exporter listens, and port 9100 where node_exporter isn't running. So Prometheus keeps from these targets only what an exporter serves about its own node. From port 9400 it keeps `DCGM_*` series and nothing else. From port 9100 it keeps everything except the names that only the monitoring node may supply: `slurm_*`, `cluster_cost_*`, `cluster:*`, `aws_efs_*` and `aws_fsx_*`. The ParallelCluster head node's own node_exporter keeps every name. Such a process can therefore still serve `DCGM_*` series from port 9400, or the node's own series from port 9100, under that node's labels, and they reach the panels that read node and GPU metrics, on Cluster Summary too. It can't add to the Slurm, cost and storage panels or to the recording rules, and of these targets the three alerts read only a compute node's port 9100, so it can raise them only for its own node. If you export your own series from compute nodes or RES desktops, for example through node_exporter's textfile collector, name them outside those five families: Prometheus now drops them otherwise. Prometheus refuses a scrape of a compute node or a RES desktop that holds more than 50,000 samples, or whose body is over 10 MB: it stores nothing of that scrape, the target shows as down, and for a compute node's port 9100 `ComputeNodeNotMonitored` fires after 15 minutes. A node with 192 vCPUs sends about 4,900 samples. The limit keeps one scrape from carrying millions of series. It doesn't bound what Prometheus holds over time: a target can still send up to 50,000 new series at every scrape, every 5 seconds. The head or login node's own targets have no such limit. On ParallelCluster, AWS principals that can tag instances decide what is scraped as a compute node or as the head node; the role that ParallelCluster 3.16 gives compute nodes can't tag
 - **Queue roles**: every Slurm job can use its compute node's role, because the instance metadata service answers every process there. Keep the head node's policy and `AmazonSSMManagedInstanceCore` off ParallelCluster queues and AWS PCS compute node groups: the managed policy lets any job read the Grafana admin password and the Cognito settings. For SSM access, use the policy of [iam/monitoring-compute-node-policy.json](iam/monitoring-compute-node-policy.json), which allows Session Manager and Run Command and denies those parameters; a queue or node group that needs the managed policy for other Systems Manager features gets both policies, and the deny still holds — see [iam/README.md](iam/README.md#compute-nodes)

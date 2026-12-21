@@ -87,6 +87,12 @@
     name, prints the commands that the README prints, byte for byte, and
     what it says of its Verify and Check commands follows from the
     configuration and the scripts.
+  - nginx answers on port 443 over IPv4 and over IPv6, and the docs say so:
+    no doc still gives HTTPS as IPv4 only, a section that warns against
+    admitting every IPv4 address warns against every IPv6 address too, and
+    the README, the public access guide and the release notes say whom to
+    admit over IPv6, how to check it, and what the upgrade does for the
+    listener.
 """
 import glob
 import json
@@ -100,7 +106,7 @@ from urllib.parse import urlsplit
 from . import test_queries as q
 from .test_efa_metrics import COUNTERS as EFA_COUNTERS
 from .test_manual_reload import OPEN_FENCE, docs_in_scope, fenced_blocks, read
-from .test_nginx import images
+from .test_nginx import NGINX_CONF, images, service_block
 from .test_units import shell_function
 
 README = os.path.join(q.REPO, "README.md")
@@ -114,6 +120,7 @@ COMMON_SH = os.path.join(q.REPO, "installer", "common.sh")
 HEAD_YML = os.path.join(q.REPO, "compose", "head.yml")
 COMPUTE_POLICY_FILE = os.path.join(q.REPO, "iam", "monitoring-compute-node-policy.json")
 SLURM_METRICS_DOC = os.path.join(q.REPO, "docs", "slurm-metrics.md")
+PUBLIC_ACCESS_DOC = os.path.join(q.REPO, "docs", "public-access.md")
 SNAPSHOT = os.path.join(q.REPO, "cost", "slurm_snapshot.py")
 SNAPSHOT_UNIT = os.path.join(q.REPO, "systemd", "slurm-snapshot.service")
 AMI_COMPONENT = os.path.join(q.REPO, "parallelcluster-setup", "build-custom-ami-component.sh")
@@ -192,6 +199,13 @@ GPU_CHECK = """sudo docker inspect -f '{{.Config.Image}}' nvidia-dcgm
 curl -s http://127.0.0.1:9400/metrics | grep -c '^DCGM_FI_PROF_'"""
 VERSIONS = ("curl -s 'http://127.0.0.1:9090/api/v1/query?query="
             "count%20by%20(version,instance_name)(aws_parallelcluster_monitoring_info)'")
+# On the head or login node: nginx answers over IPv6, with the landing page
+# and with Grafana's API, which wants a sign-in.
+IPV6_CHECK = r"""curl -sk -o /dev/null -w '%{http_code}\n' 'https://[::1]/'
+curl -sk -o /dev/null -w '%{http_code}\n' 'https://[::1]/grafana/api/dashboards/home'"""
+# From outside the VPC: the head node behind a load balancer admits no IPv6
+# client on port 443.
+IPV6_GATE_CHECK = r"""curl -sk -o /dev/null -w '%{http_code}\n' --max-time 10 'https://[<head-node-ipv6-address>]/'"""
 # The verify commands of the release notes that brought these sections.
 VERIFY_INSTALLER = """sudo docker inspect -f '{{.HostConfig.Memory}}' prometheus
 curl -s http://127.0.0.1:9090/metrics | grep '^go_gc_gomemlimit_bytes'
@@ -209,6 +223,8 @@ NAMED_BLOCKS = (
     ("DCGM_FI_PROF_", (GPU_CHECK,)),
     ("aws_parallelcluster_monitoring_info", (VERSIONS,)),
     ("monitoring_version.prom", (VERIFY_INSTALLER,)),
+    ("https://[::1]/", (IPV6_CHECK,)),
+    ("<head-node-ipv6-address>", (IPV6_GATE_CHECK,)),
 )
 
 
@@ -1397,7 +1413,7 @@ class CommandBlocksTest(unittest.TestCase):
     def test_the_readme_prints_each_block_once(self):
         blocks = fenced_blocks(read(README))
         for block in (MEMORY_SET, MEMORY_CHECK, PROXY_CHECK, PROXY_SET, PROXY_OFF, PROXY_SET_RES, PROXY_OFF_RES,
-                      IMDS_CHECK, IMDS_OFF, GPU_CHECK, VERSIONS):
+                      IMDS_CHECK, IMDS_OFF, GPU_CHECK, VERSIONS, IPV6_CHECK):
             with self.subTest(block=block.split("\n")[0]):
                 self.assertEqual(blocks.count(block), 1)
 
@@ -1586,7 +1602,7 @@ class FixedEntriesTest(unittest.TestCase):
         # The upgrade command and the verify commands come first, as in the
         # notes of the release before, then the fixes.
         self.assertEqual(self.titles[:2], ["Upgrade.", "Verify"])
-        self.assertEqual(len(self.titles), 10)
+        self.assertEqual(len(self.titles), 11)
         for entry, title in list(zip(self.entries, self.titles))[2:]:
             for item, pattern in (("the affected releases", r"^  - \*\*Affected releases\.\*\*"),
                                   ("the fix", r"^  - \*\*The fix\.\*\*"),
@@ -1969,6 +1985,84 @@ class VersionSkewDocsTest(unittest.TestCase):
         note = " ".join(list_item(release_notes(), "A new alert, `MonitoringVersionSkew`.").split())
         self.assertIn("on a newer release than the head or login node", note)
         self.assertIn("until the head or login node is upgraded", note)
+
+
+class Ipv6AccessDocsTest(unittest.TestCase):
+    """nginx answers on port 443 over IPv4 and over IPv6. Up to v3.5 it
+    answered there over IPv4 only, and the docs said so. They now say whom
+    to admit over IPv6, and the release notes what the upgrade does."""
+
+    def docs(self):
+        """The docs without the CHANGELOG, whose Validation subsections keep
+        what a validated commit served."""
+        return [(name, text) for name, text in docs_in_scope() if not name.startswith("CHANGELOG.md")]
+
+    def test_nginx_listens_on_port_443_of_both_address_families(self):
+        self.assertIn("\n  listen 443 ssl;\n  listen [::]:443 ssl;\n", read(NGINX_CONF))
+
+    def test_no_doc_gives_https_as_ipv4_only(self):
+        for name, text in self.docs():
+            with self.subTest(doc=name):
+                self.assertNotIn("on IPv4 only", " ".join(text.split()))
+        # The release notes no longer leave it for a later release.
+        self.assertNotIn("IPv6", section(release_notes(), "Left for later releases"))
+
+    def test_a_section_that_names_every_ipv4_address_names_every_ipv6_address(self):
+        # A warning against 0.0.0.0/0 on a port that nginx serves leaves a
+        # node open to IPv6 clients unless it names ::/0 as well.
+        found = 0
+        for name, text in self.docs():
+            lines = text.split("\n")
+            marks = [line for line, _, _ in headings(text)] + [len(lines)]
+            for start, end in zip(marks, marks[1:]):
+                part = "\n".join(lines[start:end])
+                if "0.0.0.0/0" in part:
+                    found += 1
+                    with self.subTest(doc=name, section=lines[start]):
+                        self.assertIn("::/0", part)
+        self.assertGreaterEqual(found, 4)
+
+    def test_access_grafana_says_whom_to_admit_over_ipv6(self):
+        text = " ".join(section(read(README), "Access Grafana").split())
+        self.assertIn("add a rule for port 443 from your own IPv6 address range, such as `2001:db8::/48`, and "
+                      "put the address in brackets:", text)
+        self.assertIn("Never admit every address on port 443 of the node, `0.0.0.0/0` or `::/0`.", text)
+        self.assertIn("For access from the internet, follow [docs/public-access.md](docs/public-access.md), which "
+                      "puts a gate in front of Grafana first.", text)
+        self.assertIn("It prints `200` and `401`: the landing page, and Grafana's API, which answers only after a "
+                      "sign-in.", text)
+
+    def test_the_public_access_guide_keeps_ipv6_clients_behind_the_gate(self):
+        guide = read(PUBLIC_ACCESS_DOC)
+        prose = " ".join(guide.split())
+        self.assertIn("and from no other address outside the VPC, over IPv4 or over IPv6.", prose)
+        self.assertIn("not from `0.0.0.0/0` and not from `::/0`", prose)
+        self.assertEqual(fenced_blocks(guide).count(IPV6_GATE_CHECK), 1)
+        self.assertIn("It must print `000`.", prose)
+
+    def test_the_release_notes_print_the_readmes_check(self):
+        entry = list_item(section(release_notes(), "Fixed"), "nginx didn't answer HTTPS over IPv6.")
+        self.assertEqual(fenced_blocks(entry), [IPV6_CHECK])
+        self.assertIn("It prints `200` and `401`", " ".join(entry.split()))
+
+    def test_the_upgrade_note_says_whom_the_listener_admits_and_what_the_upgrade_restarts(self):
+        notes = release_notes()
+        self.assertIn("It also makes nginx listen on port 443 over IPv6: look at the IPv6 rules of the node's "
+                      "security groups before you upgrade.", " ".join(notes.split()))
+        note = " ".join(list_item(notes, "nginx listens on port 443 over IPv6,").split())
+        self.assertIn("keep port 443 to the address ranges that your users come from, and remove a rule that admits "
+                      "`::/0` on it.", note)
+        self.assertIn("The upgrade reloads nginx, as every run of the installer does. It recreates and restarts no "
+                      "container for the listener,", note)
+        # The listener is a line of a file in the directory that the nginx
+        # container mounts, which the installer's reload reads. Compose
+        # recreates a container when the definition of its service changes,
+        # and that definition names no port.
+        nginx = service_block(read(HEAD_YML), "nginx")
+        self.assertIn("      - '__MONITORING_HOME__/nginx/conf.d:/etc/nginx/conf.d/'\n", nginx)
+        self.assertNotIn("443", nginx)
+        self.assertNotIn("ports:", nginx)
+        self.assertEqual([line.strip() for line in read(INSTALL_SH).split("\n")].count("reload_nginx"), 1)
 
 
 class EfaCollectorNotesTest(unittest.TestCase):
