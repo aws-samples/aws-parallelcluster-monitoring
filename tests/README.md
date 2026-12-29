@@ -261,7 +261,12 @@ prints one `ok` or `FAIL` line per check:
 14. no container restarted or exited;
 15. every `location` of the nginx configuration reaches a service;
 16. no container is on the host network or publishes a port, and the host
-    got no listening socket with the stack.
+    got no listening socket with the stack;
+17. Grafana reports the version that `compose/head.yml` pins, and has its
+    settings: no usage reports, no update checks, the `Secure` cookie,
+    Metrics Drilldown at its version as the one preinstalled app, the four
+    other apps off, and HTTP on its socket only. It runs before the stack
+    is removed for check 16.
 
 **Nothing listens on the host.** `compose/head.yml` puts the containers on
 the host network. The test adds a Compose override that puts them in one

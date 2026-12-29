@@ -67,6 +67,11 @@
 #   15  every location of the nginx configuration reaches a service
 #   16  no container is on the host network or publishes a port, and the
 #       host got no listening socket with the stack
+#   17  Grafana reports the version that compose/head.yml pins, and has its
+#       settings: no usage reports, no update checks, the Secure cookie,
+#       Metrics Drilldown at its version as the one preinstalled app, the
+#       four other apps off, and HTTP on its socket only. It runs before
+#       the stack is removed for check 16
 #
 # Not covered: cloudwatch-exporter and everything that calls AWS (EC2
 # service discovery, the CloudWatch data source, the Cluster Logs
@@ -434,6 +439,31 @@ query_through_grafana() {
         | jq -r 'select(.status == "success") | .data.result | length' 2>/dev/null)" || n=""
     [[ "${n}" =~ ^[1-9][0-9]*$ ]] && return 0
     DETAIL="the query up returns '${n:-no answer}' series"
+    return 1
+}
+
+# The running Grafana against the grafana service of compose/head.yml, as
+# Compose merged it: the version that Grafana reports against the image's
+# tag, where Grafana writes +security-NN for a tag's -security-NN, and the
+# settings that Grafana reports to its admin against the values that the
+# service's environment gives them. Grafana reports each value as text.
+grafana_runs_its_pin() {
+    local want got expected settings
+    want="$(jq -r '.services.grafana.image' "${TMP}/${project}/merged.json" | sed -E 's|^[^:]+:([^@]+)@.*$|\1|; s|-security-|+security-|')"
+    got="$(http_get /grafana/api/health 2>/dev/null | jq -r .version 2>/dev/null)" || got=""
+    if [[ "${got}" != "${want}" ]]; then
+        DETAIL="Grafana reports '${got}', and compose/head.yml pins ${want}"
+        return 1
+    fi
+    expected="$(jq -c '.services.grafana.environment | {reporting: "false", updates: "false", plugin_updates: "false",
+        cookie: "true", auto_update: "false", protocol: "socket", preinstall: .GF_PLUGINS_PREINSTALL,
+        disabled: .GF_PLUGINS_DISABLE_PLUGINS, socket: .GF_SERVER_SOCKET}' "${TMP}/${project}/merged.json")"
+    settings="$(grafana_api /api/admin/settings 2>/dev/null | jq -c '{reporting: .analytics.reporting_enabled,
+        updates: .analytics.check_for_updates, plugin_updates: .analytics.check_for_plugin_updates,
+        cookie: .security.cookie_secure, auto_update: .plugins.preinstall_auto_update, protocol: .server.protocol,
+        preinstall: .plugins.preinstall, disabled: .plugins.disable_plugins, socket: .server.socket}' 2>/dev/null)" || settings=""
+    [[ -n "${settings}" && "${settings}" == "${expected}" ]] && return 0
+    DETAIL="Grafana's settings are ${settings:-not readable}, and compose/head.yml gives ${expected}"
     return 1
 }
 
@@ -830,6 +860,7 @@ run_layout() {
     check 13 "the stack listens on $(stack_listeners), and on no other port" listeners_as_listed
     check 14 "no container restarted or exited" containers_stayed_up
     check 15 "every location of the nginx configuration reaches a service" locations_served
+    check 17 "Grafana runs the version that compose/head.yml pins, with its settings: no usage reports, no update checks, the Secure cookie, Metrics Drilldown at its version, the four other apps off, HTTP on its socket only" grafana_runs_its_pin
 
     on_host=""
     mapfile -t ids < <(compose "${project}" ps -a -q)
