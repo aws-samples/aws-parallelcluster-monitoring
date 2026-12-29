@@ -10,7 +10,9 @@ These tests use no network and no Docker. They check that the script reads
 every pin of the repository, and run its comparisons on fixed lists of tags
 and on fixed manifests: a "v" before the version, nginx's release- tags and
 its stable branches, dcgm-exporter's two-part tag, Grafana's security
-releases, and a pin that stays within its minor version.
+releases, and a pin that stays within its minor version. And they check
+that the pinned Grafana is not below the release of its minor version that
+has the fixes of the CVEs that Grafana published on 2026-12-22.
 """
 import contextlib
 import importlib.util
@@ -29,6 +31,12 @@ IMAGES = ["grafana/grafana", "nginx", "nvcr.io/nvidia/k8s/dcgm-exporter", "prom/
           "prom/prometheus", "prom/pushgateway", "quay.io/prometheus/node-exporter"]
 DIGEST = "sha256:" + "a" * 64
 OTHER_DIGEST = "sha256:" + "b" * 64
+# The first release of each minor version of Grafana whose release notes
+# list the fixes of the CVEs that Grafana published on 2026-12-22: v13.0.16,
+# v13.1.13, v13.2.9 and v13.3.4 list the eight, v13.4.1 seven of them. A
+# later minor version came out after them.
+GRAFANA_FIXED = {(13, 0): (13, 0, 16), (13, 1): (13, 1, 13), (13, 2): (13, 2, 9), (13, 3): (13, 3, 4),
+                 (13, 4): (13, 4, 1)}
 
 
 def load():
@@ -134,6 +142,17 @@ class RepositoryPinsTest(unittest.TestCase):
                          ["Slurm exporter"])
         self.assertRegex(pinned["Slurm exporter repository"], r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
         self.assertRegex(pinned["Python"], r"^3\.\d+$")
+
+    def test_grafana_is_not_below_the_release_with_the_fixes_of_2026_12_22(self):
+        # A pin within one of these minor versions is at that release or a
+        # later one, and a pin of another minor version is of a later one:
+        # no release of a minor version before 13.0 lists the eight.
+        pinned = check.version(check.UPSTREAMS["Grafana"].pin, check.pins()["Grafana"])
+        self.assertIsNotNone(pinned)
+        if pinned[:2] in GRAFANA_FIXED:
+            self.assertGreaterEqual(pinned[:3], GRAFANA_FIXED[pinned[:2]])
+        else:
+            self.assertGreater(pinned[:2], max(GRAFANA_FIXED))
 
 
 class CompareTest(unittest.TestCase):

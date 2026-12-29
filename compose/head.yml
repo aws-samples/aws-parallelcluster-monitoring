@@ -229,7 +229,7 @@ services:
       # needs the group here. Root owns the directory and the files:
       # Grafana reads its secrets and can't replace them.
       - '472'
-    image: grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64
+    image: grafana/grafana:13.3.4@sha256:c6919b5b2ffb5faddc76c9080460a7048ae24b88978458248756841e510121b5
 
   prometheus-node-exporter:
     container_name: node-exporter

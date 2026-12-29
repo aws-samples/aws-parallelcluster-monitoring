@@ -10,7 +10,9 @@
     same blocks wherever the docs print them, and they name the file and
     the marker lines that the installer uses.
   - Every row of the README's Components table names the version that
-    compose/*.yml or installer/common.sh pins.
+    compose/*.yml or installer/common.sh pins, and the design doc of the
+    containers' AWS credentials names the pinned Prometheus,
+    cloudwatch-exporter and Grafana, whose AWS SDKs it describes.
   - Every install snippet names one release, in the script's address and
     in its argument, and `latest` is documented once, as the other choice.
   - No doc and no example names one of the five broad AWS-managed policies
@@ -492,6 +494,15 @@ class ComponentsTest(unittest.TestCase):
                 self.assertRegex(tag, r"^v?\d+\.\d+\.\d+(-alpine|-\d+\.\d+\.\d+)?$")
         self.assertRegex(pinned_in_common_sh("COMPOSE_PLUGIN_VERSION"), r"^v\d+\.\d+\.\d+$")
         self.assertRegex(pinned_in_common_sh("SLURM_EXPORTER_VERSION"), r"^\d+\.\d+\.\d+$")
+
+    def test_the_design_doc_names_the_pinned_images(self):
+        # 12.11.5 is the CloudWatch plugin of Grafana 13.3.3 and 13.3.4,
+        # the same files in both images.
+        tags = pinned_tags()
+        text = " ".join(read(os.path.join(q.REPO, "docs", "imds-secured-design.md")).split())
+        self.assertIn("With the pinned images (Prometheus %s, cloudwatch-exporter %s and the CloudWatch plugin "
+                      "12.11.5 of Grafana %s), each SDK" % (tags["prom/prometheus"], tags["prom/cloudwatch-exporter"],
+                                                             tags["grafana/grafana"]), text)
 
 
 RAW = "https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/"

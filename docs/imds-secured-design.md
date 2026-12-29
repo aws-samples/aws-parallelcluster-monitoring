@@ -97,7 +97,7 @@ service's place: for Grafana, at the origin that nginx serves Grafana at.
 Credentials from `credential_process` carry an `Expiration`, and the SDKs
 refresh them on their own. With the pinned images (Prometheus v3.17.0,
 cloudwatch-exporter v0.19.0 and the CloudWatch plugin 12.11.5 of Grafana
-13.3.3), each SDK keeps a key until its `Expiration` (the Java SDK of
+13.3.4), each SDK keeps a key until its `Expiration` (the Java SDK of
 cloudwatch-exporter 10 to 20 seconds before it), then runs the command
 again.
 A key that the timer writes earlier changes nothing until then. This was
