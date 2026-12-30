@@ -8,7 +8,7 @@ import cluster_cost as cc
 
 from . import fakes
 
-BASE = {"PLATFORM": "pcs", "CLUSTER_ID": "pcs_5jo3rv4lr8", "REGION": "us-east-1"}
+BASE = {"PLATFORM": "pcs", "CLUSTER_ID": "pcs_abc123def4", "REGION": "us-east-1"}
 
 
 def env(**overrides):
@@ -24,7 +24,7 @@ def env(**overrides):
 class LoadConfigTest(unittest.TestCase):
     def test_valid_with_defaults(self):
         c = cc.load_config(env())
-        self.assertEqual((c.platform, c.cluster_id, c.region), ("pcs", "pcs_5jo3rv4lr8", "us-east-1"))
+        self.assertEqual((c.platform, c.cluster_id, c.region), ("pcs", "pcs_abc123def4", "us-east-1"))
         self.assertEqual(c.state_dir, "/var/lib/aws-parallelcluster-monitoring/cost")
         self.assertEqual(c.textfile_dir, "/var/lib/prometheus/node-exporter")
         self.assertFalse(c.debug)
@@ -46,7 +46,7 @@ class LoadConfigTest(unittest.TestCase):
                 cc.load_config(env(PLATFORM=bad))
 
     def test_cluster_id(self):
-        for good in ("mycluster", "pcs_5jo3rv4lr8", "a", "A-b_c", "x" * 128):
+        for good in ("mycluster", "pcs_abc123def4", "a", "A-b_c", "x" * 128):
             self.assertEqual(cc.load_config(env(CLUSTER_ID=good)).cluster_id, good)
         for bad in (None, "", "-leading", "_leading", "has space", "x" * 129, "a,b", "a=b", "a/b"):
             with self.assertRaises(cc.ConfigError, msg=bad):

@@ -51,7 +51,7 @@ cat "$STUB/account"
 Platform = collections.namedtuple("Platform", "name options template placeholder cluster parameters sids")
 PLATFORMS = (
     Platform("parallelcluster", (), os.path.join(q.REPO, "iam", "monitoring-head-node-policy.json"),
-             "ClusterName", "hpc-prod", "/parallelcluster/hpc-prod/grafana/",
+             "ClusterName", "mycluster", "/parallelcluster/mycluster/grafana/",
              ["EC2DescribeForPrometheusSdAndCostMetrics", "PricingReadForCostMetrics", S3_SID,
               "SSMReadTheGrafanaParametersOfThisCluster", "SSMCreateTheGrafanaAdminPasswordOnce",
               "SSMNeverOverwriteTheGrafanaParameters", "CloudWatchMetricsReadForStorageDashboard",
@@ -219,11 +219,11 @@ class RenderPolicyTest(RenderCase):
         self.assertEqual(self.aws_calls(), [])
 
     def test_the_default_platform_is_parallelcluster(self):
-        default = self.render("hpc-prod", "us-east-1", ACCOUNT)
+        default = self.render("mycluster", "us-east-1", ACCOUNT)
         self.assertEqual(default.returncode, 0, default.stderr)
         for options in (("--platform", "parallelcluster"), ("--platform=parallelcluster",)):
             with self.subTest(options=options):
-                named = self.render(*(options + ("hpc-prod", "us-east-1", ACCOUNT)))
+                named = self.render(*(options + ("mycluster", "us-east-1", ACCOUNT)))
                 self.assertEqual((named.returncode, named.stdout, named.stderr), (0, default.stdout, ""))
         # Both forms of the option select the login node's policy.
         pcs = self.render("--platform", "pcs", LOGIN.cluster, "us-east-1", ACCOUNT)
@@ -235,7 +235,7 @@ class RenderPolicyTest(RenderCase):
         # AWS PCS puts the cluster's ID, not its name, in the cluster's ARN,
         # and the installer puts it in the parameters' names. A policy
         # rendered for the name would allow nothing that the node asks for.
-        for name in ("hpc-prod", "my_cluster", "PCS_ABC123", "pcs_", "pcs_abc-1", "pcs_abc123/*", "pcs_abc123 "):
+        for name in ("mycluster", "my_cluster", "PCS_ABC123", "pcs_", "pcs_abc-1", "pcs_abc123/*", "pcs_abc123 "):
             for options in (("--platform", "pcs"), ("--platform=pcs",)):
                 with self.subTest(name=name, options=options):
                     result = self.render(*(options + (name, "us-east-1", ACCOUNT)))
@@ -243,19 +243,19 @@ class RenderPolicyTest(RenderCase):
                     self.assertTrue(result.stderr.startswith(NOT_AN_ID % name), result.stderr)
                     self.assertIn("aws pcs list-clusters --region us-east-1", result.stderr)
         # Refused before any AWS call, also without the account argument.
-        result = self.render("--platform", "pcs", "hpc-prod", "us-east-1")
+        result = self.render("--platform", "pcs", "mycluster", "us-east-1")
         self.assertEqual((result.returncode, result.stdout), (1, ""))
         self.assertEqual(self.aws_calls(), [])
 
     def test_another_platform_is_refused(self):
-        cluster = ("hpc-prod", "us-east-1", ACCOUNT)
+        cluster = ("mycluster", "us-east-1", ACCOUNT)
         refused = "--platform must be parallelcluster or pcs, not '%s'\n"
         for args, message in ((("--platform", "res") + cluster, refused % "res"),
                               (("--platform=res",) + cluster, refused % "res"),
                               (("--platform", "PCS") + cluster, refused % "PCS"),
                               (("--platform=",) + cluster, refused % ""),
                               # The option without its value.
-                              (("--platform",) + cluster, refused % "hpc-prod"),
+                              (("--platform",) + cluster, refused % "mycluster"),
                               (("--platform",), "")):
             with self.subTest(args=args):
                 result = self.render(*args)
@@ -336,7 +336,7 @@ class GrafanaParametersTest(RenderCase):
                     self.assertEqual(self.allowed(policy, action, resource, overwrite), expected)
 
     def test_no_other_parameter_and_no_other_cluster(self):
-        others = {"parallelcluster": "/parallelcluster/hpc-prod-2/grafana/admin-password",
+        others = {"parallelcluster": "/parallelcluster/mycluster-2/grafana/admin-password",
                   "pcs": "/pcs/pcs_abc123def45/grafana/admin-password"}
         for platform in PLATFORMS:
             policy = self.rendered(platform)
@@ -408,25 +408,25 @@ class ClusterScopeTest(RenderCase):
         arn = "arn:aws:logs:us-east-1:%s:log-group:" % ACCOUNT
         # ParallelCluster names a cluster's log group <cluster>-<12 digits>,
         # the time of its creation.
-        self.assertEqual(logs["Resource"], [arn + "/aws/parallelcluster/hpc-prod-????????????",
-                                            arn + "/aws/parallelcluster/hpc-prod-????????????:*"])
+        self.assertEqual(logs["Resource"], [arn + "/aws/parallelcluster/mycluster-????????????",
+                                            arn + "/aws/parallelcluster/mycluster-????????????:*"])
         self.assertEqual(logs["Action"], ["logs:StartQuery", "logs:GetLogGroupFields", "logs:FilterLogEvents",
                                           "logs:GetLogEvents"])
 
         def matched(name):
             return any(policies.matches(pattern, arn + name) for pattern in logs["Resource"])
-        for name in ("/aws/parallelcluster/hpc-prod-202612181234", "/aws/parallelcluster/hpc-prod-202612181234:*",
-                     "/aws/parallelcluster/hpc-prod-202612181234:log-stream:"
+        for name in ("/aws/parallelcluster/mycluster-202612181234", "/aws/parallelcluster/mycluster-202612181234:*",
+                     "/aws/parallelcluster/mycluster-202612181234:log-stream:"
                      "ip-10-0-0-10.i-0123456789abcdef0.slurmctld"):
             with self.subTest(name=name):
                 self.assertTrue(matched(name))
         # Up to v3.4.4 the resource was <cluster>*, which also matched the
         # log groups of every cluster whose name starts with this one's.
-        for name in ("/aws/parallelcluster/hpc-prod-2-202612181234", "/aws/parallelcluster/hpc-prod-2-202612181234:*",
-                     "/aws/parallelcluster/hpc-prod2-202612181234", "/aws/parallelcluster/hpc-production-202612181234",
-                     "/aws/parallelcluster/hpc-prod", "/aws/parallelcluster/hpc-prod-",
-                     "/aws/parallelcluster/hpc-prod-20261218123", "/aws/parallelcluster/other-202612181234",
-                     "/aws/other/hpc-prod-????????????"):
+        for name in ("/aws/parallelcluster/mycluster-2-202612181234", "/aws/parallelcluster/mycluster-2-202612181234:*",
+                     "/aws/parallelcluster/mycluster2-202612181234", "/aws/parallelcluster/myclusters-202612181234",
+                     "/aws/parallelcluster/mycluster", "/aws/parallelcluster/mycluster-",
+                     "/aws/parallelcluster/mycluster-20261218123", "/aws/parallelcluster/other-202612181234",
+                     "/aws/other/mycluster-????????????"):
             with self.subTest(name=name):
                 self.assertFalse(matched(name))
         # The log statements that can't name a log group are limited to the
