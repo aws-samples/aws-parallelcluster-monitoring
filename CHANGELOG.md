@@ -359,15 +359,16 @@ effect now fails.
     placeholder is replaced with a range in CIDR notation. Its comment, and
     the README's [Create the cluster](README.md#create-the-cluster), say what
     to put there: your own network's range, or the VPC's, for a bastion
-    host inside it or for SSM port forwarding alone. The SSH tunnel of
-    [Access Grafana](README.md#access-grafana) says that the head node
-    admits SSH from that range only. The test clusters of `test-clusters/`
-    admit the range of `SSH_ALLOWED_IPS`, by default the IPv4 range of
-    their subnet's VPC.
+    host inside it or for SSM port forwarding alone. That section and the
+    SSH tunnel of [Access Grafana](README.md#access-grafana) say who else
+    reaches the port: the cluster's compute nodes, to which ParallelCluster
+    opens every port of the head node, whatever `AllowedIps` says. The test
+    clusters of `test-clusters/` admit the range of `SSH_ALLOWED_IPS`, by
+    default the IPv4 range of their subnet's VPC.
   - **Clusters that exist don't change:** the head node admits what its
-    configuration said at the creation. To see what the security group that
-    ParallelCluster made for the head node admits on port 22, from your
-    workstation:
+    configuration said at the creation. To see which address ranges the
+    security group that ParallelCluster made for the head node admits on
+    port 22, from your workstation:
 
     ```bash
     aws ec2 describe-security-groups --region <region> \
@@ -379,6 +380,8 @@ effect now fails.
 
     It prints `0.0.0.0/0` for a cluster whose configuration has no
     `AllowedIps`, and the range or the prefix list that it names otherwise.
+    It doesn't print the rule for the cluster's compute nodes, which names
+    their security group and no address range.
     A security group of your own that the head node has as well, such as
     the additional security group of Option A, admits what its own rules
     say: none of them should admit every address on port 22, `0.0.0.0/0`

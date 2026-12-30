@@ -349,10 +349,12 @@ them, put the address range that may reach the head node's SSH port in
 VPC's, for a bastion host inside it or when you reach the node through SSM
 alone. ParallelCluster opens port 22 of the head node to that range, and to
 every IPv4 address, `0.0.0.0/0`, when `AllowedIps` is missing, also without
-a key pair. The setting takes an IPv4 range, or the ID of a prefix list. A
-security group of your own on the head node must not admit every address
-on the port either, `0.0.0.0/0` or `::/0`. Then create the cluster from
-your configuration file, here `pcluster.yaml`:
+a key pair. The setting takes an IPv4 range, or the ID of a prefix list. The
+cluster's compute nodes reach the port whatever the range is:
+ParallelCluster opens every port of the head node to them. A security
+group of your own on the head node must not admit every address on the
+port either, `0.0.0.0/0` or `::/0`. Then create the cluster from your
+configuration file, here `pcluster.yaml`:
 
 ```bash
 pcluster create-cluster --region <region> --cluster-name <cluster-name> --cluster-configuration pcluster.yaml
@@ -876,7 +878,8 @@ Then browse: `https://localhost:8443/grafana/`
 Cluster users who reach the head or login node with SSH can open the
 dashboards through an SSH tunnel. They need no AWS credentials, and the
 node needs no rule for port 443. On ParallelCluster, the head node admits
-SSH from the range of `HeadNode/Ssh/AllowedIps` only: see
+SSH from the range of `HeadNode/Ssh/AllowedIps`, and from the cluster's
+compute nodes, whatever that range is: see
 [Create the cluster](#create-the-cluster). On AWS PCS, the login node's
 security groups decide:
 

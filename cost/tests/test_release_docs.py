@@ -3689,6 +3689,10 @@ class SshRangeDocsTest(unittest.TestCase):
                       prose)
         self.assertIn("ParallelCluster opens port 22 of the head node to that range, and to every IPv4 address, "
                       "`0.0.0.0/0`, when `AllowedIps` is missing, also without a key pair.", prose)
+        # The range is not all: ParallelCluster's own rule admits the
+        # cluster's compute nodes on every port of the head node.
+        self.assertIn("The cluster's compute nodes reach the port whatever the range is: ParallelCluster opens every "
+                      "port of the head node to them.", prose)
         quickstart = " ".join(section(read(README), "Quickstart — ParallelCluster").split())
         self.assertIn("replace the placeholders: the subnet, the key pair, the address range that may reach the head "
                       "node's SSH port, the account ID, the cluster name, and the head node's additional security "
@@ -3709,8 +3713,13 @@ class SshRangeDocsTest(unittest.TestCase):
 
     def test_the_ssh_tunnel_agrees(self):
         prose = " ".join(section(read(README), "Access Grafana").split())
-        self.assertIn("On ParallelCluster, the head node admits SSH from the range of `HeadNode/Ssh/AllowedIps` "
-                      "only: see [Create the cluster](#create-the-cluster).", prose)
+        self.assertIn("On ParallelCluster, the head node admits SSH from the range of `HeadNode/Ssh/AllowedIps`, "
+                      "and from the cluster's compute nodes, whatever that range is: see "
+                      "[Create the cluster](#create-the-cluster).", prose)
+        # No doc says that the range alone decides who reaches the port.
+        for name, text in docs_in_scope():
+            with self.subTest(doc=name):
+                self.assertNotRegex(" ".join(text.split()), r"`HeadNode/Ssh/AllowedIps` only|from that range only")
 
     def test_the_notes_say_how_to_see_and_narrow_it(self):
         version, text = newest_section()
@@ -3721,6 +3730,15 @@ class SshRangeDocsTest(unittest.TestCase):
         prose = " ".join(text.split())
         self.assertIn("Clusters that exist don't change", prose)
         self.assertIn("It prints `0.0.0.0/0` for a cluster whose configuration has no `AllowedIps`", prose)
+        # The command prints address ranges and prefix lists. The rule for
+        # the compute nodes names a security group, and the notes say that
+        # it is not among them.
+        self.assertIn("IpRanges[].CidrIp, PrefixListIds[].PrefixListId", SSH_RANGE_CHECK)
+        self.assertNotIn("UserIdGroupPairs", SSH_RANGE_CHECK)
+        self.assertIn("It doesn't print the rule for the cluster's compute nodes, which names their security group "
+                      "and no address range.", prose)
+        self.assertIn("the cluster's compute nodes, to which ParallelCluster opens every port of the head node, "
+                      "whatever `AllowedIps` says", prose)
         # The logical ID of ParallelCluster's security group for the head
         # node, and the update policy of the setting: pcluster itself reads
         # that resource of the stack at an update.
