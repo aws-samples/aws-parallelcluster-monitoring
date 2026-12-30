@@ -147,6 +147,11 @@ What the script does:
   - IPv4 addresses become `10.0.0.10`, `10.0.0.11` and so on, and a host
     name such as `ip-10-0-0-10` follows its address. 127.0.0.1 and 0.0.0.0
     stay;
+  - IPv6 addresses, in full or with `::`, become `2001:db8::10`,
+    `2001:db8::11` and so on. `::1` stays, and a time such as 12:34:56 is
+    not taken for an address;
+  - AWS PCS IDs, of a cluster or of a node group, become `pcs_ng00000001`
+    and the IDs that follow it;
   - file system, VPC and subnet IDs get the same 17 digits after their
     prefix;
   - every 12-digit number, as an AWS account ID is one, becomes

@@ -11,9 +11,10 @@
 // The script signs in to Grafana as admin, opens each page in headless
 // Chrome at 1920 px wide, in kiosk mode and with a fixed time range, and
 // writes one PNG per page. Before each shot it rewrites the page's text:
-// instance IDs, IPv4 addresses, ip-a-b-c-d host names, file system, VPC and
-// subnet IDs, 12-digit numbers and the names given with --replace become
-// placeholders. It fails when the page's text still holds one afterwards.
+// instance IDs, IPv4 and IPv6 addresses, ip-a-b-c-d host names, AWS PCS
+// IDs, file system, VPC and subnet IDs, 12-digit numbers and the names given
+// with --replace become placeholders. It fails when the page's text still
+// holds one afterwards.
 //
 // The admin password is read from Parameter Store with the AWS CLI into
 // memory. It is never printed and never written to a file.
@@ -186,6 +187,14 @@ function rewritePage(names, state) {
             ["ip-host-name", "\\bip-\\d{1,3}-\\d{1,3}-\\d{1,3}-\\d{1,3}\\b"],
             ["ipv4-address", "\\b\\d{1,3}(?:\\.\\d{1,3}){3}\\b"],
             ["12-digit-number", "\\b\\d{12}\\b"],
+            // A cluster's or a node group's ID.
+            ["pcs-id", "\\bpcs_[a-z0-9]{10}\\b"],
+            // Eight groups, or a form with "::" and a group on each side, a
+            // prefix that ends in "::", or "::" and two groups or more. A
+            // time such as 12:34:56 has neither, and ::1 has one group.
+            ["ipv6-address", "(?<![\\w:.])(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}"
+                + "|(?:[0-9A-Fa-f]{1,4}:){1,7}(?::[0-9A-Fa-f]{1,4}){1,7}|(?:[0-9A-Fa-f]{1,4}:){1,7}:"
+                + "|::(?:[0-9A-Fa-f]{1,4}:){1,6}[0-9A-Fa-f]{1,4})(?![\\w:]|\\.\\d)"],
         ];
         const escaped = names
             .map((name) => name.from)
@@ -225,6 +234,10 @@ function rewritePage(names, state) {
                     let made;
                     if (kind === "ipv4-address") {
                         made = address(n);
+                    } else if (kind === "ipv6-address") {
+                        made = `2001:db8::${(0x10 + n).toString(16)}`;
+                    } else if (kind === "pcs-id") {
+                        made = "pcs_ng" + String(n + 1).padStart(8, "0");
                     } else if (kind === "12-digit-number") {
                         made = String(123456789012 + n);
                     } else {
