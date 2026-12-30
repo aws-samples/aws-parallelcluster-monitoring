@@ -44,9 +44,106 @@ now fails.
   upgrade makes the nginx container again. From an earlier release, the
   Upgrade notes of the releases in between apply too. `latest` resolves to
   vNEXT once it is released.
+- **A head or login node whose kernel has no IPv6 address family didn't
+  install.** On a kernel booted with `ipv6.disable=1`, as some hardened
+  images are, no program can open a socket of the IPv6 address family.
+  nginx's configuration has listened on IPv6 for port 80 since the first
+  release, and for port 443 since v3.6, so nginx stopped at its start with
+  `nginx: [emerg] socket() [::]:80 failed (97: Address family not supported by protocol)`,
+  and Docker started it again and again. The install ended after a minute
+  with
+  `[monitoring-install][ERROR] nginx is not serving https://127.0.0.1/ after 60 s; another process may hold port 80 or 443`,
+  a line that names another cause, and the web entry never answered. On
+  ParallelCluster, the head node's failed install fails the cluster's
+  creation.
+  - **Affected releases.** Every release, on ParallelCluster head nodes and
+    AWS PCS login nodes booted with `ipv6.disable=1`. A node where IPv6 is
+    only switched off with `net.ipv6.conf.all.disable_ipv6=1`, and a node
+    without an IPv6 address, have the address family: they install and
+    answer as before. Compute nodes and Amazon RES desktops run no nginx.
+  - **The fix.** Before the stack starts, the installer asks the kernel for
+    one socket of the IPv6 address family. Where the kernel has none, it
+    turns the two IPv6 listen lines of
+    `/opt/aws-parallelcluster-monitoring/nginx/conf.d/nginx.conf` into
+    comments, and logs
+    `[monitoring-install] This node's kernel has no IPv6 address family (booted with ipv6.disable=1, for example): nginx listens on ports 80 and 443 over IPv4 only`.
+    nginx then listens on ports 80 and 443 of the node's IPv4 addresses,
+    with the same locations and rules. On every other node the file is the
+    release's, byte for byte, and the install logs
+    `[monitoring-install] nginx listens on ports 80 and 443 over IPv4 and IPv6`.
+    A later run on a kernel that has the family again gives the file its
+    two lines back. Where the installer can't tell, it warns with
+    `[monitoring-install][WARN] Could not tell whether this node's kernel has the IPv6 address family (python3 exited with <status>): nginx keeps its IPv6 listeners, and doesn't start on a kernel without that family`
+    and keeps the listeners.
+  - **A container that restarts in a loop.** On such a node, the nginx
+    container of an earlier release restarts again and again, and Docker
+    waits up to 60 s between two starts: Compose's `up -d` doesn't start it
+    sooner. When the installer finds the nginx container restarting, it
+    makes it again with `docker compose … up -d --force-recreate nginx`, so
+    that nginx starts at once with the new configuration, and logs
+    `[monitoring-install] The nginx container is restarting, as it does when nginx can't start: it is made again, so that it starts now with this run's configuration`.
+    A restarting nginx holds no port, so this frees none.
+  - **Upgrade.** Run this release's upgrade command on the head or login
+    node. On ParallelCluster, a cluster whose creation failed for this
+    reason is created again with this release.
+  - **Check**, on the head or login node:
+    ```bash
+    ss -Hltn '( sport = :80 or sport = :443 )'
+    sudo grep -E '^\[monitoring-install\].*(nginx listens on ports 80 and 443|IPv6 address family|nginx did not apply)' /var/log/parallelcluster-monitoring-install.log
+    ```
+    1. The first prints four sockets on a node whose kernel has the IPv6
+       address family, IPv6 switched off by a setting included: ports 80
+       and 443 on `0.0.0.0` and on `[::]`. On a kernel without the family it
+       prints two: `0.0.0.0:80` and `0.0.0.0:443`.
+    2. The second prints the install's line on the address families:
+       `[monitoring-install] nginx listens on ports 80 and 443 over IPv4 and IPv6`,
+       or the line above for a kernel without the family. The log holds the
+       last run of `post-install.sh`, at the cluster's creation or at an
+       upgrade: a re-run of
+       `sudo bash /opt/aws-parallelcluster-monitoring/installer/install.sh`
+       prints the same lines in its own output, and doesn't write the log.
+- **A reload of nginx that didn't take effect was reported as done.** Every
+  run of the installer reloads nginx, so that it loads the release's
+  configuration and certificate. `nginx -s reload` exits 0 once nginx has
+  the signal, also when nginx can't apply the new configuration: when
+  another process holds the address of a listener that the new
+  configuration adds, nginx logs
+  `bind() to [::]:443 failed (98: Address in use)` and
+  `still could not bind()`, and goes on with the configuration of before.
+  The installer logged
+  `[monitoring-install] nginx reloaded its configuration and certificate`
+  all the same, and ended with `Done.`.
+  - **Affected releases.** v3.4.1 to v3.6, on head and login nodes. It
+    shows only when the reload has to open a listener that another process
+    holds. Of the published upgrades, only the one to v3.6 opens a
+    listener, `[::]:443`.
+  - **The fix.** nginx applies a new configuration with new worker
+    processes. After the reload, the installer looks for a worker process
+    of the nginx container that wasn't there before: at once, and every
+    0.5 s for 10 s. A reload that takes effect at once adds no wait.
+    Without a new worker, the installer prints nginx's log since the
+    reload, without its access log, and the listeners on ports 80 and 443,
+    and the install fails with
+    `[monitoring-install][ERROR] nginx did not apply this run's configuration: it still runs the configuration and the certificate that it had before (no new worker process within 10 s of the reload). Its log since the reload is above. When another process holds port 80 or 443, stop it and run the installer again`.
+    nginx keeps serving with the configuration of before, the containers
+    stay up, and the install ends before Prometheus reloads, as it does
+    when `nginx -s reload` itself fails.
+  - **Check:** the second command of the entry above prints that error
+    line too, when a reload didn't take effect at the last run of
+    `post-install.sh`.
 
 ### Changed
 
+- **Seven unused images left `docs/`:** `Costs.png`, `HeadNode.png`,
+  `List.png`, `Login1.png`, `Login2.png`, `Logs.png` and
+  `ParallelCluster.png`. No page has shown them since v2.0; the README's
+  screenshots are in `docs/screenshots/`. Four of them showed instance IDs,
+  a private address and a file system ID of a cluster of 2020.
+  - **Affected releases.** Four of them were in every release from
+    v0.1-alpha, all seven from v0.9 to v3.6.
+  - **Who is affected.** Nobody who runs the stack: no page, script or
+    installer step reads them. They were 4.6 MB of the source archive
+    that a node downloads.
 - **The source archive holds what a node uses.** `.gitattributes` marks
   `tests/`, `cost/tests/`, `prometheus/tests/`, `test-clusters/`, `.github/`
   and `docs/screenshots/` `export-ignore`, and GitHub leaves them out of the
@@ -68,6 +165,16 @@ now fails.
 
 ### Documentation
 
+- `docs/public-access.md`: the example of the names in nginx's
+  certificate gives the host name `ip-10-0-0-10` and the address
+  `10.0.0.10`, the made-up address of the other examples. From v2.0 to
+  v3.6 it gave a private address outside their made-up range.
+- `cost/tests/fixtures/README.md` (new) says how the output of a command
+  on a live cluster becomes a test fixture: the fields that a test reads
+  stay, every identifier gets a made-up value of the same form, and names
+  that identify nothing, such as a queue, a node or `ec2-user`, can stay.
+- `test-clusters/README.md` lists the two kinds of identifiers that the
+  screenshot tool now replaces too (see Tests and CI).
 - README:
   - new sections: "Requirements", for your workstation and for the nodes;
     "Upgrading", with what an upgrade keeps, replaces and leaves, the
@@ -106,6 +213,100 @@ now fails.
 
 ### Tests and CI
 
+- **The installer harness has two scenarios more:** `no-inet6`, a head and
+  a login node whose kernel has no IPv6 address family, at the first boot
+  and at the upgrade of a node whose nginx restarts in a loop; and
+  `nginx-reload`, a reload of nginx that doesn't take effect. The
+  container of `no-inet6` runs under the seccomp profile
+  `tests/installer/no-inet6.json`, in place of Docker's default one: every
+  socket of the IPv6 address family fails with `EAFNOSUPPORT`, as on a
+  kernel booted with `ipv6.disable=1`. Every head and login run also checks
+  that the installed `nginx.conf` is the release's, byte for byte, or, in
+  `no-inet6`, the release's with its two IPv6 listen lines as comments, that
+  the install logged which address families nginx listens on, and that the
+  installer read nginx's worker processes before and after the reload. The
+  set `pr` has 80 runs, and `full` 108.
+- **The harness tests the files that a node downloads.** Without `--ref`,
+  it leaves out what `.gitattributes` marks `export-ignore`, as
+  `git archive`, and so the source archive of a release, does.
+- **The head node stack smoke test has a fifth layout,** `pc-noinet6`, a
+  ParallelCluster head node on a kernel without the IPv6 address family:
+  every container of the stack runs under the same seccomp profile, and
+  `nginx.conf` is rendered as the installer renders it there. The stack
+  answers over IPv4, the installer's reload takes effect, and the stack
+  listens on ports 80, 443 and 9100 of every IPv4 address and on
+  `127.0.0.1:9090`, and on nothing else. **Check 17**, in the four layouts
+  with the address family: nginx runs without the IPv6 listener of port
+  443, as nginx of v3.5 does, and another process holds `[::]:443` in the
+  stack's private network namespace. The installer's reload of the
+  release's `nginx.conf` then fails with its error while nginx serves on,
+  and takes effect once that process is gone. The test prints
+  `== 84 checks, 0 failed`.
+- **Made-up values in the tests and fixtures.** None of the values that
+  they replace was a credential.
+  - `cost/tests/test_config.py` used the ID of an AWS PCS cluster of a
+    test run, deleted since (v3.0 to v3.6). It uses `pcs_abc123def4`, as
+    the other tests do.
+  - The ten Slurm fixtures that were captured on live clusters
+    (`cost/tests/fixtures/slurm/`: `parallelcluster-3.16.3-*`,
+    `pcs-slurm-*` and `sdiag-*`) held the names of the clusters and jobs
+    of those test runs, deleted since, the Slurm IDs of the jobs and, in
+    the AWS PCS nodes of Slurm 26.05.5, the Availability Zone ID of the
+    subnet (v3.0 to v3.6; the `sdiag` files from v3.4). They hold made-up
+    values of the same form: the clusters `mycluster` and `mypcs`, the
+    jobs `job-a` and `job-b`. No test reads these fields, and the files
+    are otherwise unchanged, byte for byte.
+  - `cost/tests/test_iam_policy.py` names its cluster `mycluster`, as the
+    other tests do. Each name that a case derives from it keeps its role:
+    a cluster whose name starts with this one's still doesn't match its
+    log groups and Grafana parameters.
+  - **Who is affected.** Nobody who runs the stack: these files are not
+    part of what a node installs. The tests test what they tested, and
+    their number is unchanged by these edits.
+- **A check that every identifier in the repository is made up or
+  public.** `.github/ci/check-identifiers.py` reads every tracked text
+  file and fails on each IPv4 or IPv6 address, `ip-a-b-c-d` or
+  `ec2-a-b-c-d` host name, AWS resource ID, AWS PCS ID, 12-digit number,
+  UUID, MAC address or Amazon Cognito user pool ID that
+  `.github/ci/identifiers-allowed.txt` doesn't list. The list holds the
+  made-up values and the public constants that the repository has, such
+  as `10.0.0.10`, `2001:db8::10`, `i-0123456789abcdef0`, `123456789012`
+  and `127.0.0.1`. A change that adds a made-up value adds it to the list,
+  so that its reviewer sees it. The check can't tell a made-up name from a
+  real one, and it doesn't look into images. The job "Dashboards and
+  Markdown links" runs it as the step "Identifiers: made-up values only";
+  no job was added, renamed or removed.
+  - **Check**, in a clone of the repository at this release (the source
+    archive has no `.github/` and no tests):
+
+    ```bash
+    python3 .github/ci/check-identifiers.py
+    ```
+
+    It prints one line that ends with
+    `not in .github/ci/identifiers-allowed.txt: 0`, and exits 0.
+    `python3 .github/ci/check-identifiers.py --list` prints every value
+    that it finds, with its first place.
+- **The screenshot tool replaces AWS PCS IDs and IPv6 addresses.**
+  `test-clusters/screenshots.js` rewrites the identifiers of a page before
+  each shot of the README's screenshots, and keeps no image of a page that
+  still holds one. From v3.5 to v3.6 it didn't know the IDs of AWS PCS
+  clusters and node groups, nor IPv6 addresses. It now replaces them with
+  `pcs_ng00000001`, `2001:db8::10` and the values that follow. A time such
+  as 12:34:56 and the loopback address `::1` stay.
+  `cost/tests/test_screenshots_tool.py` (new) reads the tool's table of
+  identifiers out of the script and checks what each kind finds and what
+  stays.
+  - **Check**, in a clone of the repository:
+
+    ```bash
+    python3 -B -m unittest discover -s cost/tests -t cost -p test_screenshots_tool.py
+    ```
+
+    It ends with `OK` after `Ran 3 tests`.
+- **New unit tests:** `cost/tests/test_identifiers_check.py` (the check's
+  shapes, its list and its exit status) and
+  `cost/tests/test_screenshots_tool.py`.
 - `cost/tests/test_release_docs.py` holds the new sections to the code:
   the ports and tools of Requirements, the MIME document of the user data,
   the settings that Upgrading says an upgrade keeps, every unit, program,
@@ -119,6 +320,37 @@ now fails.
 
 ### Upgrade notes
 
+- **An install fails where nginx keeps its configuration of before after
+  the reload,** with the error of Fixed, where earlier releases ended with
+  `Done.`. nginx keeps serving meanwhile. Stop the process that holds the
+  port, which the lines above the error list, and run the installer again.
+- **On a kernel without the IPv6 address family, nginx listens on ports 80
+  and 443 over IPv4 only.** The node's
+  `/opt/aws-parallelcluster-monitoring/nginx/conf.d/nginx.conf` then has
+  its two IPv6 listen lines as comments, each ending with
+  `# no IPv6 address family on this node (nginx_ipv6_listeners)`. Every
+  other node gets the release's file, as before.
+- **The installer stops when `nginx.conf` lacks one of its two IPv6 listen
+  lines,** with
+  `[monitoring-install][ERROR] /opt/aws-parallelcluster-monitoring/nginx/conf.d/nginx.conf has no line 'listen [::]:80 default_server;' or 'listen [::]:443 ssl;', in either form: it is not the nginx.conf of this release`,
+  where earlier releases started nginx with the file as it was. That
+  happens only to a re-run of
+  `sudo bash /opt/aws-parallelcluster-monitoring/installer/install.sh` on a
+  node where the file was edited by hand, for example to remove those
+  lines: the upgrade command puts the release's file in place first.
+- **An nginx container that restarts in a loop is made again,** and gets a
+  new container ID. No other container is made again for this.
+- **Every install logs which address families nginx listens on,** and the
+  installer reads the processes of the nginx container (`docker top`) at
+  every reload.
+- **Nothing changes on a cluster** with these changes: they touch tests,
+  fixtures, CI, the screenshot tool, one example of a document, and
+  images that nothing showed. A node's download no longer has the seven
+  images.
+- **Contributors:** a pull request that adds an address, an ID or a
+  12-digit number fails the check "Dashboards and Markdown links" until
+  `.github/ci/identifiers-allowed.txt` lists the value. Use the made-up
+  values that the list holds where one fits.
 - **New clusters:** use the snippets of this release's README, which name
   `vNEXT` in both the Script URL and Args, or `latest` to follow the
   newest release.
