@@ -1902,6 +1902,9 @@ and logs an error when it gets no answer: no dashboard of the stack uses
 that app. Its CloudWatch data source asks `oam.<region>.amazonaws.com`
 whether the account is a monitoring account of CloudWatch cross-account
 observability, and takes it for an ordinary account when it gets no answer.
+The HeadNode's policy allows that question, `oam:ListSinks`, so that
+CloudTrail records no refusal for it. Without an answer from that host, the
+question fails before it reaches AWS.
 
 Compute nodes call no AWS API for monitoring, and pull nothing from Docker
 Hub (`registry-1.docker.io`), which limits anonymous pulls per source

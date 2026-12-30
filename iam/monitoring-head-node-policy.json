@@ -5,6 +5,7 @@
       "Sid": "EC2DescribeForPrometheusSdAndCostMetrics",
       "Effect": "Allow",
       "Action": [
+        "ec2:DescribeAvailabilityZones",
         "ec2:DescribeInstances",
         "ec2:DescribeSpotPriceHistory",
         "ec2:DescribeVolumes"
@@ -102,6 +103,19 @@
         "logs:DescribeLogGroups",
         "logs:GetQueryResults",
         "logs:StopQuery"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "${Region}"
+        }
+      }
+    },
+    {
+      "Sid": "OamListSinksForClusterLogs",
+      "Effect": "Allow",
+      "Action": [
+        "oam:ListSinks"
       ],
       "Resource": "*",
       "Condition": {

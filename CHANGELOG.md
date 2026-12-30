@@ -211,6 +211,87 @@ now fails.
 
     It prints `1`. The command above for a reload by hand prints its line
     there too.
+- **AWS refused two reads of the stack's components, whenever they were
+  made, and CloudTrail recorded each refusal.** No figure was missing: both
+  components go on without the answer. But an alarm on unauthorized API
+  calls, which many accounts have, counts them.
+  - **`ec2:DescribeAvailabilityZones`.** Prometheus's EC2 service discovery
+    reads the Region's Availability Zones, to label each target with its
+    zone's ID, and after a refusal asks again at every refresh. With the
+    three EC2 discoveries of v3.6, that is 3 refused calls a minute, about
+    4,300 a day for one cluster; v3.5 and v3.4.5 refreshed every 10 s and
+    made 18 a minute, about 26,000 a day. On ParallelCluster head nodes and
+    AWS PCS login nodes alike.
+  - **`oam:ListSinks`.** Before each CloudWatch Logs query, Grafana's
+    CloudWatch data source asks whether the account is a monitoring account
+    of CloudWatch cross-account observability. The Cluster Logs dashboard of
+    a ParallelCluster cluster with CloudWatch logs on, ParallelCluster's
+    default, runs such queries: up to 5 refused calls at each load of the
+    dashboard, and a warning in Grafana's log for each,
+    `OAM lookup failed, treating account as not a monitoring account`.
+    Grafana has no setting that leaves the question out: in the code of the
+    CloudWatch plugin that Grafana 13.3.3 and 13.3.4 bundle, 12.11.5, every
+    Logs query asks it, and only a failed answer is asked again, a minute
+    later.
+  - **Affected releases.** The policies of `iam/` have named neither action
+    since they came, with v2.1. The refused calls were measured on v3.4.5,
+    v3.5 and v3.6, on ParallelCluster 3.16.3 and 3.16.4; v3.6.1 has the same
+    policies. Whether the Prometheus and Grafana of earlier releases make
+    them was not checked.
+  - **The fix.** The EC2 statement of both policies,
+    `iam/monitoring-head-node-policy.json` and
+    `iam/monitoring-login-node-policy.json`, allows
+    `ec2:DescribeAvailabilityZones`, in the cluster's Region as its other
+    reads. The head node's policy has a statement more,
+    `OamListSinksForClusterLogs`, which allows `oam:ListSinks` in the
+    cluster's Region and nothing else of that service: it tells whether the
+    account has a sink, and the role can read no other account's data. The
+    login node's policy doesn't get it: no dashboard of AWS PCS runs a Logs
+    query. With the answers, Prometheus asks once per discovery when it
+    loads its configuration, and Grafana once while it runs.
+    [iam/README.md](iam/README.md) says what calls each action.
+  - **Existing clusters.** Nothing changes for a cluster until its role has
+    the new policy: the calls stay refused, and every figure stays. The
+    upgrade of the node doesn't change the policy. At the top of a clone of
+    this release:
+    - On ParallelCluster, render the head node's policy again and make it
+      the default version of the policy that the head node has:
+
+      ```bash
+      ./iam/render-policy.sh <cluster-name> <region> > policy.json
+      aws iam create-policy-version \
+          --policy-arn arn:aws:iam::<account-id>:policy/pcluster-monitoring-<cluster-name> \
+          --policy-document file://policy.json --set-as-default
+      ```
+
+    - On AWS PCS, the same for the login node's policy, with the cluster's
+      ID (`pcs_...`):
+
+      ```bash
+      ./iam/render-policy.sh --platform pcs <cluster-id> <region> > login-policy.json
+      aws iam create-policy-version \
+          --policy-arn arn:aws:iam::<account-id>:policy/pcs-monitoring-<cluster-name> \
+          --policy-document file://login-policy.json --set-as-default
+      ```
+
+    A managed policy keeps at most five versions. If yours has five, delete
+    an old one that is not the default first, with
+    `aws iam delete-policy-version`. If you host `post-install.sh` in your
+    own S3 bucket, give `render-policy.sh` the account ID and the bucket
+    too, as when you created the policy. The containers need no restart:
+    the next call gets the answer.
+  - **Check** the node's role with the IAM policy simulator:
+
+    ```bash
+    aws iam simulate-principal-policy --policy-source-arn <node-role-arn> \
+        --action-names ec2:DescribeAvailabilityZones oam:ListSinks \
+        --context-entries ContextKeyName=aws:RequestedRegion,ContextKeyValues=<region>,ContextKeyType=string \
+        --query 'EvaluationResults[].[EvalActionName,EvalDecision]' --output text
+    ```
+
+    For a head node's role it prints `allowed` on both lines, and for a
+    login node's role `allowed` and `implicitDeny`. With the earlier
+    policy it prints `implicitDeny` on both lines.
 
 ### Changed
 
@@ -432,6 +513,12 @@ now fails.
   fixtures, CI, the screenshot tool, one example of a document, and
   images that nothing showed. A node's download no longer has the seven
   images.
+- **The IAM policies of `iam/` allow two reads more:**
+  `ec2:DescribeAvailabilityZones` on head and login nodes, and
+  `oam:ListSinks` on ParallelCluster head nodes (Fixed). A cluster's role
+  keeps the policy it has until you update it, with the commands of that
+  entry. Until then AWS goes on refusing the two calls, and nothing else
+  changes.
 - **Contributors:** a pull request that adds an address, an ID or a
   12-digit number fails the check "Dashboards and Markdown links" until
   `.github/ci/identifiers-allowed.txt` lists the value. Use the made-up

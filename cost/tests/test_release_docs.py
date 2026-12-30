@@ -1531,13 +1531,21 @@ class ProxyDocsTest(unittest.TestCase):
             with self.subTest(setting=setting):
                 self.assertIn("\n      - '%s'\n" % setting, head)
         self.assertNotIn("for newer versions", words)
-        # The node's role, as the docs give it, has no action of that
-        # service: the data source's question gets no yes on any node.
+        # The HeadNode's policy answers the data source's question, with
+        # oam:ListSinks and no other action of that service, so that
+        # CloudTrail records no refusal. No other policy of iam/ names the
+        # service: only the HeadNode's Cluster Logs dashboard runs Logs
+        # queries, and the question comes with them. Up to v3.6.1 no
+        # policy had it, and AWS refused it at every load of Cluster Logs.
+        self.assertIn("The HeadNode's policy allows that question, `oam:ListSinks`, so that CloudTrail records no "
+                      "refusal for it. Without an answer from that host, the question fails before it reaches AWS.",
+                      words)
         policies = [name for name in sorted(os.listdir(IAM_DIR)) if name.endswith(".json")]
         self.assertGreater(len(policies), 0)
         for name in policies:
             with self.subTest(policy=name):
-                self.assertNotIn('"oam:', read(os.path.join(IAM_DIR, name)))
+                expected = ['"oam:ListSinks"'] if name == "monitoring-head-node-policy.json" else []
+                self.assertEqual(re.findall(r'"oam:[A-Za-z]*"', read(os.path.join(IAM_DIR, name))), expected)
 
     def test_the_upgrade_note_on_a_proxy_in_the_environment_names_grafana(self):
         lines = release_notes().split("\n")

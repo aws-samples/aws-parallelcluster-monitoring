@@ -26,8 +26,11 @@ grants what the stack calls and nothing else:
   role can read, and of which it can create the admin password once
 - CloudFormation: nothing. The monitoring stack makes no CloudFormation
   calls
-- Amazon EC2: only `ec2:DescribeInstances`, `ec2:DescribeVolumes` and
+- Amazon EC2: only `ec2:DescribeAvailabilityZones`,
+  `ec2:DescribeInstances`, `ec2:DescribeVolumes` and
   `ec2:DescribeSpotPriceHistory`, in the cluster's region
+- CloudWatch cross-account observability: only `oam:ListSinks`, in the
+  cluster's region
 
 Attach it to the **HeadNode only**. Compute nodes run only node_exporter
 (and dcgm-exporter on GPU nodes) and make no AWS calls for monitoring.
@@ -40,7 +43,7 @@ policy: see [Compute nodes](#compute-nodes).
 
 | Sid | Actions and what calls them | Resource scope |
 |---|---|---|
-| EC2DescribeForPrometheusSdAndCostMetrics | `ec2:DescribeInstances`: Prometheus EC2 service discovery and the cost collector (`cluster-cost-collector`). `ec2:DescribeVolumes` and `ec2:DescribeSpotPriceHistory`: the cost collector, for the EBS volumes of cluster instances and Spot prices | Region-scoped via condition |
+| EC2DescribeForPrometheusSdAndCostMetrics | `ec2:DescribeInstances`: Prometheus EC2 service discovery and the cost collector (`cluster-cost-collector`). `ec2:DescribeAvailabilityZones`: Prometheus EC2 service discovery, which reads the Region's Availability Zones once, when Prometheus loads its configuration, to label each target with its zone's ID. `ec2:DescribeVolumes` and `ec2:DescribeSpotPriceHistory`: the cost collector, for the EBS volumes of cluster instances and Spot prices | Region-scoped via condition |
 | PricingReadForCostMetrics | `pricing:GetProducts`: the cost collector, for EC2, EBS and AWS PCS list prices | Global (pricing is a global service) |
 | S3ReadPostInstallBucketOnly | `s3:GetObject`, `s3:GetObjectVersion`, `s3:ListBucket`: only if you host the HeadNode's `post-install.sh` in your own S3 bucket. `render-policy.sh` adds this statement only when you pass the bucket | Only that bucket |
 | SSMReadTheGrafanaParametersOfThisCluster | `ssm:GetParameter`: the installer and the password refresh read the Grafana admin password; the installer and, at every boot, `grafana-cognito-refresh.service` read the optional Cognito config | Only `/parallelcluster/${ClusterName}/grafana/*` |
@@ -49,6 +52,16 @@ policy: see [Compute nodes](#compute-nodes).
 | CloudWatchMetricsReadForStorageDashboard | `cloudwatch:ListMetrics`, `cloudwatch:GetMetricStatistics`: cloudwatch-exporter (FSx and EFS metrics for the Storage dashboard) and the Grafana CloudWatch datasource health check | Region-scoped via condition |
 | CloudWatchLogsReadForClusterLogs | `logs:StartQuery`, `logs:GetLogGroupFields`, `logs:FilterLogEvents`, `logs:GetLogEvents`: the Cluster Logs dashboard, which runs Logs Insights queries through the Grafana CloudWatch datasource | Only the cluster's log group and its streams. ParallelCluster names the group `/aws/parallelcluster/${ClusterName}-` and 12 digits, the time of its creation; the resource has one `?` per digit |
 | CloudWatchLogsQueryAndListForClusterLogs | `logs:DescribeLogGroups`, `logs:GetQueryResults`, `logs:StopQuery`: the log group list, Logs Insights results, and the datasource health check | Region-scoped via condition. `DescribeLogGroups` and `StopQuery` can't be scoped to a log group |
+| OamListSinksForClusterLogs | `oam:ListSinks`: the Grafana CloudWatch datasource, before the Logs Insights queries of the Cluster Logs dashboard. It asks whether the account is a monitoring account of CloudWatch cross-account observability, which only a monitoring account's sink makes it, and keeps the answer while Grafana runs. Grafana has no setting that leaves the question out | Region-scoped via condition. `ListSinks` can't be scoped to a resource |
+
+Up to v3.6.1 the policy had neither `ec2:DescribeAvailabilityZones` nor
+`oam:ListSinks`. Nothing was missing from a dashboard, because both
+components go on without the answer, but AWS refused each call and
+CloudTrail recorded every refusal: Prometheus asked again at every refresh
+of its EC2 discovery, about 4,300 times a day on v3.6 and 26,000 times on
+v3.5, and Grafana at each load of Cluster Logs. A role that has the
+earlier policy goes on that way until you make the new document its
+default version, as [How to use it](#how-to-use-it) says.
 
 The policy has no AWS KMS statement. The installer creates the admin
 password as a SecureString under the account's default key for Parameter
@@ -71,8 +84,12 @@ shows such a statement. This case was not validated.
 
 - Writing CloudWatch metrics or logs (Grafana and cloudwatch-exporter only
   read)
-- EC2 actions besides DescribeInstances, DescribeVolumes and
-  DescribeSpotPriceHistory
+- EC2 actions besides DescribeAvailabilityZones, DescribeInstances,
+  DescribeVolumes and DescribeSpotPriceHistory
+- Any action of CloudWatch cross-account observability (`oam:`) besides
+  `oam:ListSinks`, which tells whether the account has a sink. The role
+  can't read another account's metrics or logs, link an account or create
+  a sink
 - CloudFormation or FSx API calls (FSx metrics come from CloudWatch)
 - Any IAM action, and any AWS KMS action
 - S3 access, unless you pass a bucket to `render-policy.sh`; then only read
@@ -200,13 +217,15 @@ features needs more: see below.
 | PcsReadThisCluster | `pcs:GetCluster`: the installer, to find the slurmctld endpoint, and the cost collector, for the AWS PCS fees | Only the cluster, by its ID |
 | PcsListNodeGroupsOfThisCluster | `pcs:ListComputeNodeGroups`: the cost collector, for the node group names | Only the cluster and its node groups, by the cluster's ID. AWS PCS checks this action against the cluster's node groups (`cluster/<cluster-id>/computenodegroup/*`), while its reference names the cluster: with the cluster alone, the call is denied. The statement names both |
 | PcsRegisterLoginNodeOfThisCluster | `pcs:RegisterComputeNodeGroupInstance`: AWS PCS requires it of every node group's role, and the login node uses it when its node group launches it | Only the cluster, by its ID |
-| EC2DescribeForPrometheusSdAndCostMetrics, PricingReadForCostMetrics, CloudWatchMetricsReadForStorageDashboard | The same statements as on the HeadNode | As on the HeadNode |
+| EC2DescribeForPrometheusSdAndCostMetrics, PricingReadForCostMetrics, CloudWatchMetricsReadForStorageDashboard | The same statements as on the HeadNode: Prometheus EC2 service discovery also asks `ec2:DescribeAvailabilityZones` here, which the login node's policy allows from this release on | As on the HeadNode |
 | S3ReadPostInstallBucketOnly | The same statement as on the HeadNode: only if you host `post-install.sh` in your own S3 bucket, where AWS PCS reads a node lifecycle script with the node's role. `render-policy.sh` adds this statement only when you pass the bucket | Only that bucket |
 | SSMReadTheGrafanaParametersOfThisCluster, SSMCreateTheGrafanaAdminPasswordOnce, SSMNeverOverwriteTheGrafanaParameters | The same three statements as on the HeadNode: the role reads the cluster's two Grafana parameters, creates the admin password at the first install, and can never replace either | Only `/pcs/${ClusterId}/grafana/*`; the creation only `/pcs/${ClusterId}/grafana/admin-password` |
 | SsmAgentSessionManagerAndRunCommand | The first statement of the [compute nodes' policy](#compute-nodes): what the SSM agent needs for Session Manager, port forwarding included, and for Run Command, without any parameter action | `*` |
 
 The policy has no CloudWatch Logs statement: the Cluster Logs dashboard
-reads ParallelCluster's log group. It has no AWS KMS statement either, for
+reads ParallelCluster's log group. So it has no `oam:ListSinks` either,
+which Grafana asks only before a Logs query. It has no AWS KMS statement
+either, for
 the same reason as the HeadNode's. With a customer managed key on the
 Cognito config, add the statement that
 [What the policy grants](#what-the-policy-grants) describes.

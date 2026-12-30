@@ -18,6 +18,16 @@ replace the password or the Cognito settings. No statement names AWS KMS:
 the parameters are under the account's default key, which needs none. And
 the log groups, on ParallelCluster, and the AWS PCS actions are those of
 the cluster alone.
+
+And they check that the policies allow the calls that the stack's
+components make: up to v3.6.1 AWS refused two of them, whenever they were
+made, and CloudTrail recorded each refusal. Prometheus's EC2 service
+discovery reads the Region's Availability Zones, and asked again at every
+refresh after a refusal. Grafana's CloudWatch data source asks before each
+CloudWatch Logs query whether the account is a monitoring account of
+CloudWatch cross-account observability, and has no setting that leaves the
+question out. The Logs queries are those of the Cluster Logs dashboard, on
+ParallelCluster only.
 """
 import collections
 import json
@@ -55,7 +65,8 @@ PLATFORMS = (
              ["EC2DescribeForPrometheusSdAndCostMetrics", "PricingReadForCostMetrics", S3_SID,
               "SSMReadTheGrafanaParametersOfThisCluster", "SSMCreateTheGrafanaAdminPasswordOnce",
               "SSMNeverOverwriteTheGrafanaParameters", "CloudWatchMetricsReadForStorageDashboard",
-              "CloudWatchLogsReadForClusterLogs", "CloudWatchLogsQueryAndListForClusterLogs"]),
+              "CloudWatchLogsReadForClusterLogs", "CloudWatchLogsQueryAndListForClusterLogs",
+              "OamListSinksForClusterLogs"]),
     Platform("pcs", ("--platform", "pcs"), os.path.join(q.REPO, "iam", "monitoring-login-node-policy.json"),
              "ClusterId", "pcs_abc123def4", "/pcs/pcs_abc123def4/grafana/",
              ["PcsReadThisCluster", "PcsListNodeGroupsOfThisCluster", "PcsRegisterLoginNodeOfThisCluster",
@@ -383,6 +394,59 @@ class GrafanaParametersTest(RenderCase):
             # One Deny, and it is the overwrite.
             self.assertEqual([s["Sid"] for s in template["Statement"] if s["Effect"] != "Allow"],
                              ["SSMNeverOverwriteTheGrafanaParameters"])
+
+    def test_the_ec2_reads_are_those_of_the_discovery_and_the_cost_collector(self):
+        # ec2:DescribeAvailabilityZones: Prometheus's EC2 service discovery,
+        # once per discovery when Prometheus loads its configuration. AWS
+        # refused it up to v3.6.1, and the discovery then asked again at
+        # every refresh: 3 times a minute on v3.6, 18 on v3.5.
+        for platform in PLATFORMS:
+            with self.subTest(platform=platform.name):
+                template = json.loads(q.read(platform.template))
+                ec2 = [s for s in template["Statement"] if s["Sid"] == "EC2DescribeForPrometheusSdAndCostMetrics"]
+                self.assertEqual(len(ec2), 1)
+                self.assertEqual(actions(ec2[0]), ["ec2:DescribeAvailabilityZones", "ec2:DescribeInstances",
+                                                   "ec2:DescribeSpotPriceHistory", "ec2:DescribeVolumes"])
+                self.assertEqual(resources(ec2[0]), ["*"])
+                self.assertEqual(ec2[0]["Condition"], {"StringEquals": {"aws:RequestedRegion": "${Region}"}})
+                self.assertEqual([a for s in template["Statement"] for a in actions(s) if a.startswith("ec2:")],
+                                 actions(ec2[0]))
+
+    def test_the_head_node_answers_grafanas_question_on_cross_account_observability(self):
+        # oam:ListSinks, and no other action of that service: only a
+        # monitoring account has a sink. Grafana's Logs queries ask it, so
+        # the HeadNode's policy, whose Cluster Logs dashboard runs them, has
+        # it, in the cluster's Region; the login node runs no Logs query.
+        head = json.loads(q.read(HEAD.template))
+        oam = [s for s in head["Statement"] if any(a.startswith("oam:") for a in actions(s))]
+        self.assertEqual([s["Sid"] for s in oam], ["OamListSinksForClusterLogs"])
+        self.assertEqual(oam[0]["Effect"], "Allow")
+        self.assertEqual(actions(oam[0]), ["oam:ListSinks"])
+        self.assertEqual(resources(oam[0]), ["*"])
+        self.assertEqual(oam[0]["Condition"], {"StringEquals": {"aws:RequestedRegion": "${Region}"}})
+        login = json.loads(q.read(LOGIN.template))
+        self.assertEqual([a for s in login["Statement"] for a in actions(s) if a.startswith(("oam:", "logs:"))], [])
+        # The policy renders as the others do.
+        rendered = self.rendered(HEAD, "eu-central-1")
+        self.assertEqual([s["Condition"] for s in rendered["Statement"] if s["Sid"] == "OamListSinksForClusterLogs"],
+                         [{"StringEquals": {"aws:RequestedRegion": "eu-central-1"}}])
+
+    def test_the_guide_names_the_ec2_and_oam_actions(self):
+        # In the table of the HeadNode's statements, with what calls each,
+        # and in the list of what the policy doesn't grant.
+        guide = q.read(IAM_README)
+        grants = guide.split("\n## What the policy grants\n", 1)[1].split("\n## ", 1)[0]
+        not_granted = " ".join(guide.split("\n## What the policy does NOT grant\n", 1)[1].split("\n## ", 1)[0].split())
+        head = json.loads(q.read(HEAD.template))
+        named = [a for s in head["Statement"] for a in actions(s) if a.startswith(("ec2:", "oam:"))]
+        self.assertEqual(len(named), 5)
+        for action in named:
+            with self.subTest(action=action):
+                self.assertIn("`%s`" % action, grants)
+        self.assertIn("- EC2 actions besides DescribeAvailabilityZones, DescribeInstances, DescribeVolumes and "
+                      "DescribeSpotPriceHistory", not_granted)
+        self.assertIn("- Any action of CloudWatch cross-account observability (`oam:`) besides `oam:ListSinks`",
+                      not_granted)
 
     def test_the_statements_that_both_policies_have_are_the_same(self):
         head = dict((s["Sid"], s) for s in json.loads(q.read(HEAD.template))["Statement"])
