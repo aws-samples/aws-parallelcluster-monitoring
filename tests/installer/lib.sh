@@ -127,10 +127,14 @@ harness_downloads() {
 # tree_tarball <file> [<git-ref>]: writes the tree under test as a tarball
 # whose top directory is tree/, as GitHub's tag tarballs have one, and sets
 # TREE_LABEL. Without a ref it is the working tree: the tracked files and
-# the untracked ones that git doesn't ignore, as they are on disk.
+# the untracked ones that git doesn't ignore, as they are on disk, less
+# what git archive leaves out of a release's archive, which is what a node
+# downloads: each path that .gitattributes marks export-ignore, and
+# everything below such a directory. With a ref, git archive itself.
 # shellcheck disable=SC2034  # TREE_LABEL is for the scripts that source this file
 tree_tarball() {
-    local file="$1" ref="${2:-}" list f d
+    local file="$1" ref="${2:-}" list f d value
+    local -A ignored=()
     if [[ -n "${ref}" ]]; then
         git -C "${REPO_ROOT}" archive --format=tar.gz --prefix=tree/ "${ref}" > "${file}" \
             || harness_error "could not archive '${ref}'"
@@ -149,6 +153,18 @@ tree_tarball() {
         done
         printf '%s\0' "${f}"
     done | LC_ALL=C sort -z -u > "${list}"
+    # check-attr -z prints "<path> NUL export-ignore NUL <value> NUL" per path.
+    while IFS= read -r -d '' f && IFS= read -r -d '' _ && IFS= read -r -d '' value; do
+        if [[ "${value}" == set ]]; then ignored["${f}"]=1; fi
+    done < <(cd "${REPO_ROOT}" && git check-attr -z --stdin export-ignore < "${list}")
+    if [[ ${#ignored[@]} -gt 0 ]]; then
+        while IFS= read -r -d '' f; do
+            d="${f}"
+            while [[ -z "${ignored["${d}"]:-}" && "${d}" == */* ]]; do d="${d%/*}"; done
+            [[ -n "${ignored["${d}"]:-}" ]] || printf '%s\0' "${f}"
+        done < "${list}" > "${list}.kept"
+        mv -f "${list}.kept" "${list}"
+    fi
     if [[ ! -s "${list}" ]] || ! tar -C "${REPO_ROOT}" --null --no-recursion -T "${list}" \
             --transform 'flags=r;s,^,tree/,' --owner=0 --group=0 --numeric-owner --mode='a+rX,ug+w,o-w' \
             -czf "${file}"; then
