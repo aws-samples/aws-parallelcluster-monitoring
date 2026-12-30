@@ -10,10 +10,11 @@
 # together, through nginx, as a local client and as a client that is not
 # local: with the ParallelCluster layout (pc), with the AWS PCS layout
 # (pcs), with the ParallelCluster layout as post-install.sh
-# --pushgateway=on renders it (pc-pushgateway), and with the
-# ParallelCluster layout on a node where IPv6 is switched off (pc-noipv6).
-# The first two and the last have the Pushgateway off, which is the
-# default.
+# --pushgateway=on renders it (pc-pushgateway), with the ParallelCluster
+# layout on a node where IPv6 is switched off (pc-noipv6), and with the
+# ParallelCluster layout on a kernel without the IPv6 address family
+# (pc-noinet6). All but pc-pushgateway have the Pushgateway off, which is
+# the default.
 #
 # Nothing listens on the host. compose/head.yml puts the containers on the
 # host network. An override file puts them in one network namespace of
@@ -21,10 +22,16 @@
 # (network_mode: none), and the checks run from a container that joins it.
 # The override sets whether that namespace has IPv6: on, with ::1 on its
 # loopback interface, or switched off as net.ipv6.conf.all.disable_ipv6=1
-# switches it off on a node, in a layout whose name ends with -noipv6. A
-# container adds one address of each family to the loopback interface, as
-# the node's own: a request to one of them comes from it, so nginx sees a
-# client that is not local.
+# switches it off on a node, in a layout whose name ends with -noipv6 or
+# -noinet6. A layout whose name ends with -noinet6 stands for a kernel
+# booted with ipv6.disable=1, which has no IPv6 address family: every
+# container of the stack runs under the seccomp profile
+# tests/installer/no-inet6.json, under which every socket of the family
+# fails with EAFNOSUPPORT, and nginx.conf is rendered as the installer
+# renders it there, without its IPv6 listeners (nginx_ipv6_listeners of
+# installer/common.sh). A container adds one address of each family to the
+# loopback interface, as the node's own: a request to one of them comes
+# from it, so nginx sees a client that is not local.
 # The override also replaces the host paths under /run, /etc and /var with
 # directories of a temporary one, which a container creates with the owners
 # and modes that the installer gives them: the test reads and writes
@@ -58,11 +65,15 @@
 #       is on and 404 where it is off. Without IPv6: over IPv4
 #   12  a reload gives a running nginx the IPv6 listener of port 443, in
 #       the same container: what an upgrade from a release without that
-#       listener does
+#       listener does. Without the IPv6 address family: the installer's
+#       reload_nginx of the rendered file takes effect, with new worker
+#       processes in the same container, and nginx listens over IPv4 only
 #   13  the stack listens on ports 80 and 443 of every IPv4 and IPv6
 #       address (nginx), on port 9100 of every address (node_exporter), on
 #       127.0.0.1:9090 (Prometheus) and, with the Pushgateway on, on
-#       127.0.0.1:9091, and on no other port. Without IPv6 too
+#       127.0.0.1:9091, and on no other port. Without IPv6 too. Without the
+#       IPv6 address family: ports 80, 443 and 9100 of every IPv4 address,
+#       and 127.0.0.1:9090
 #   14  no container restarted or exited
 #   15  every location of the nginx configuration reaches a service
 #   16  no container is on the host network or publishes a port, and the
@@ -72,17 +83,27 @@
 #       Metrics Drilldown at its version as the one preinstalled app, the
 #       four other apps off, and HTTP on its socket only. It runs before
 #       the stack is removed for check 16
+#   18  in a layout with the IPv6 address family, a reload that can't take
+#       effect is not taken for one: nginx runs without the IPv6 listener
+#       of port 443, as nginx of v3.5 does, and another process holds
+#       [::]:443, IPv6 only, in the stack's network namespace (a container
+#       of nginx's image that answers nothing there). The installer's
+#       reload_nginx of the tree's file fails with its error, and nginx
+#       still serves. With that process gone, reload_nginx takes effect,
+#       and nginx listens on [::]:443. Check 18 runs after check 12, so
+#       that checks 13 and 14 see what it leaves
 #
 # Not covered: cloudwatch-exporter and everything that calls AWS (EC2
 # service discovery, the CloudWatch data source, the Cluster Logs
 # dashboard), the systemd units, the installer's own rendering (the
-# installer harness has it), compute nodes and GPUs, and a kernel without
-# the IPv6 address family (booted with ipv6.disable=1).
+# installer harness has it), and compute nodes and GPUs.
 #
 # Usage: .github/ci/smoke-head-stack.sh [LAYOUT]...   (from the repository
-# root; default: pc pcs pc-pushgateway pc-noipv6). A layout is pc or pcs,
-# pc-pushgateway or pcs-pushgateway for the same with the Pushgateway on,
-# and pc-noipv6 or pcs-noipv6 for the same with IPv6 switched off.
+# root; default: pc pcs pc-pushgateway pc-noipv6 pc-noinet6). A layout is
+# pc or pcs, pc-pushgateway or pcs-pushgateway for the same with the
+# Pushgateway on, pc-noipv6 or pcs-noipv6 for the same with IPv6 switched
+# off, and pc-noinet6 or pcs-noinet6 for the same on a kernel without the
+# IPv6 address family.
 # Needs docker, jq, openssl and ss. Runs $COMPOSE (default: docker
 # compose), as check-configs.sh does. SMOKE_PROJECT names the Compose
 # project and its containers (default: monitoring-smoke-<pid>), with the
@@ -113,11 +134,17 @@ SERVICES=(nginx grafana prometheus prometheus-node-exporter)
 CONTAINERS=(nginx grafana prometheus node-exporter)
 # How long a layout's checks wait, in all, for the stack to come up.
 WAIT=180
+# The seccomp profile of the layouts without the IPv6 address family, which
+# the installer harness's scenario no-inet6 uses too.
+NO_INET6_PROFILE="${PWD}/tests/installer/no-inet6.json"
 # What stands for the node's own addresses in the stack's network
 # namespace, one of each address family (add_node_addresses). Nothing else
 # has them: the namespace has no interface but loopback.
 NODE_IPV4=10.0.0.11
 NODE_IPV6=2001:db8::10
+# The error of installer/common.sh's reload_nginx for a reload that didn't
+# take effect.
+NOT_APPLIED="[monitoring-install][ERROR] nginx did not apply this run's configuration: it still runs the configuration and the certificate that it had before (no new worker process within 10 s of the reload). Its log since the reload is above. When another process holds port 80 or 443, stop it and run the installer again"
 # The one warning of Grafana's provisioning that every node has: the tree's
 # grafana/alerting holds a README.md, which keeps the directory in place
 # and is no provisioning file, and Grafana says that it skips it.
@@ -167,7 +194,7 @@ compose() { # compose PROJECT ARGS...
 }
 
 remove_project() {
-    docker rm -f "$1-client" "$1-addresses" >/dev/null 2>&1 || true
+    docker rm -f "$1-client" "$1-addresses" "$1-holder" >/dev/null 2>&1 || true
     [[ -f "${TMP}/$1/override.yml" ]] || return 0
     compose "$1" down --volumes --timeout 10
 }
@@ -196,9 +223,10 @@ no_placeholders() {
 }
 
 # The tree of a head node (pc) or a login node (pcs) in $2, rendered with
-# the steps of installer/install.sh, with the Pushgateway on or off ($3).
+# the steps of installer/install.sh, with the Pushgateway on or off ($3), and
+# nginx's IPv6 listeners on or off ($4).
 render() {
-    local platform="$1" tree="$2" pushgateway="$3" subdir
+    local platform="$1" tree="$2" pushgateway="$3" inet6="$4" subdir
     mkdir -p "${tree}/compose"
     cp compose/head.yml "${tree}/compose/head.yml"
     cp -R prometheus grafana nginx www "${tree}/"
@@ -226,6 +254,10 @@ render() {
             || fail "${layout}: prometheus.yml has no pushgateway block for the job of prometheus/scrape-pushgateway.yml"
         install -m 0644 "${tree}/nginx/pushgateway.location" "${tree}/nginx/conf.d/pushgateway.location"
     fi
+    # nginx's IPv6 listeners, as nginx_ipv6_listeners of installer/common.sh
+    # leaves them where the kernel has the IPv6 address family, or hasn't.
+    ( . installer/common.sh && nginx_ipv6_listeners "${tree}/nginx/conf.d/nginx.conf" "${inet6}" ) >/dev/null \
+        || fail "${layout}: nginx_ipv6_listeners could not set the IPv6 listeners of nginx.conf ${inet6}"
     sed -i -e "s|__MONITORING_HOME__|${tree}|g" -e "s|__CREDS_GID__|${CREDS_GID}|g" \
         -e "s|__PROMETHEUS_MEMORY_LIMIT__|${PROMETHEUS_MEMORY_LIMIT}|g" "${tree}/compose/head.yml"
     # The platform's dashboards next to the shared ones, in one directory:
@@ -280,14 +312,21 @@ make_host_dirs() {
 # Compose profile, so its lines count only in a layout with it on. $4 is
 # the value of net.ipv6.conf.all.disable_ipv6 in the stack's network
 # namespace, 0 or 1: without it, a namespace that has no network gets IPv6
-# or not by the version of Docker.
+# or not by the version of Docker. $5, when it is set, is the security_opt
+# entry of every started service: the seccomp profile of a kernel without
+# the IPv6 address family.
 write_override() {
-    local project="$1" host="$2" env="$3" disable_ipv6="$4"
+    local project="$1" host="$2" env="$3" disable_ipv6="$4" seccomp="${5:-}" security=""
+    if [[ -n "${seccomp}" ]]; then
+        security="    security_opt:
+      - '${seccomp}'"
+    fi
     cat > "${TMP}/${project}/override.yml" <<EOF
 services:
   nginx:
     container_name: ${project}-nginx
     network_mode: none
+${security}
     sysctls:
       net.ipv6.conf.all.disable_ipv6: '${disable_ipv6}'
     volumes:
@@ -295,6 +334,7 @@ services:
   grafana:
     container_name: ${project}-grafana
     network_mode: 'service:nginx'
+${security}
     env_file: !override
       - '${env}/cognito.env'
       - '${env}/proxy.env'
@@ -306,6 +346,7 @@ services:
   prometheus:
     container_name: ${project}-prometheus
     network_mode: 'service:nginx'
+${security}
     env_file: !override
       - '${env}/proxy.env'
     volumes:
@@ -314,9 +355,11 @@ services:
   pushgateway:
     container_name: ${project}-pushgateway
     network_mode: 'service:nginx'
+${security}
   prometheus-node-exporter:
     container_name: ${project}-node-exporter
     network_mode: 'service:nginx'
+${security}
     volumes:
       - '${host}/var/lib/prometheus/node-exporter:/textfile:ro'
   # Not started. Compose reads every service's env_file, so this one names
@@ -332,15 +375,20 @@ EOF
 # host: a private network namespace, no published port, and no host path
 # but the temporary directory and node_exporter's read-only view of /. A
 # new mount or env_file of compose/head.yml needs a line in write_override.
+# $2 is the one security_opt entry that every started service has, in a
+# layout without the IPv6 address family; no other is accepted.
 check_override() {
-    local project="$1" left
+    local project="$1" seccomp="${2:-}" left
     compose "${project}" config --format json > "${TMP}/${project}/merged.json"
-    left="$(jq -r --arg tmp "${TMP}/" --argjson services "$(printf '%s\n' "${services[@]}" | jq -R . | jq -s .)" '
+    left="$(jq -r --arg tmp "${TMP}/" --arg seccomp "${seccomp}" \
+            --argjson services "$(printf '%s\n' "${services[@]}" | jq -R . | jq -s .)" '
         .services | to_entries[] | select(.key as $k | $services | index($k) != null)
         | .key as $k | .value
         | (if (.network_mode == "none" or .network_mode == "service:nginx") then empty
            else "\($k): network_mode \(.network_mode)" end),
           (if .ports == null then empty else "\($k): ports" end),
+          (if (.security_opt // []) == (if $seccomp == "" then [] else [$seccomp] end) then empty
+           else "\($k): security_opt \(.security_opt // [] | join(" "))" end),
           ((.volumes // [])[] | select(.type == "bind" and (.source | startswith($tmp) | not)
                                        and ((.source == "/" and .read_only == true) | not))
            | "\($k): host path \(.source)")' "${TMP}/${project}/merged.json")"
@@ -620,6 +668,11 @@ listeners() {
 # socket, and nothing on a UDP port. A new listener needs a line here.
 stack_listeners() {
     local -a sockets=('tcp 0.0.0.0:80' 'tcp :::80' 'tcp 0.0.0.0:443' 'tcp :::443' 'tcp :::9100' 'tcp 127.0.0.1:9090')
+    # Without the IPv6 address family: no IPv6 socket, so node_exporter
+    # listens on port 9100 of every IPv4 address.
+    if [[ "${inet6}" == off ]]; then
+        sockets=('tcp 0.0.0.0:80' 'tcp 0.0.0.0:443' 'tcp 0.0.0.0:9100' 'tcp 127.0.0.1:9090')
+    fi
     if [[ "${pushgateway}" == on ]]; then sockets+=('tcp 127.0.0.1:9091'); fi
     printf '%s\n' "${sockets[@]}" | LC_ALL=C sort | paste -s -d ',' | sed 's/,/, /g'
 }
@@ -683,6 +736,103 @@ upgrade_by_reload() {
         return 1
     fi
     # The listener serves: a local client gets its answers there.
+    answers_as local "${local_hosts[@]}"
+}
+
+# nginx_conf_back FILE: puts FILE in place of the tree's nginx.conf, as
+# reload_nginx_with does, without a reload.
+nginx_conf_back() {
+    cp "$1" "${tree}/nginx/nginx.conf.new" && chmod a+r "${tree}/nginx/nginx.conf.new" \
+        && mv -f "${tree}/nginx/nginx.conf.new" "${tree}/nginx/conf.d/nginx.conf"
+}
+
+# installer_reload_nginx OUT: the installer's reload_nginx on the stack's
+# nginx, with its output in OUT.
+installer_reload_nginx() {
+    local capture="$1"
+    ( . installer/common.sh && reload_nginx "${project}-nginx" ) > "${capture}" 2>&1
+}
+
+# Check 12 without the IPv6 address family: the installer's reload of the
+# rendered file takes effect, in the same container, and nginx listens over
+# IPv4 only.
+reload_ipv4_only() {
+    local started out="${TMP}/${project}/reload.out"
+    started="$(docker inspect -f '{{.State.StartedAt}}' "${project}-nginx" 2>/dev/null)" || started=""
+    if ! installer_reload_nginx "${out}"; then
+        DETAIL="reload_nginx failed: $(grep -m 1 -F '[ERROR]' "${out}" || tail -n 1 "${out}")"
+        return 1
+    fi
+    if ! grep -q -x -F '[monitoring-install] nginx reloaded its configuration and certificate' "${out}"; then
+        DETAIL="reload_nginx printed: $(tr '\n' ' ' < "${out}")"
+        return 1
+    fi
+    if [[ -z "${started}" || "$(docker inspect -f '{{.State.StartedAt}}' "${project}-nginx" 2>/dev/null)" != "${started}" ]]; then
+        DETAIL="the nginx container is not the one that started with the stack"
+        return 1
+    fi
+    if [[ ", $(listeners)," == *', tcp :::'* ]]; then
+        DETAIL="the stack listens over IPv6: $(listeners)"
+        return 1
+    fi
+    answers_as local "${local_hosts[@]}"
+}
+
+# Check 18: a reload that can't take effect, because another process holds
+# [::]:443 while nginx runs without that listener, is reported, and nginx
+# serves on; once the port is free, the reload takes effect. The other
+# process is a container of nginx's image in the stack's network namespace,
+# which has no interface but loopback: it listens on [::]:443, IPv6 only, and
+# closes every connection without an answer.
+reload_that_cannot_take_effect() {
+    local current="${TMP}/${project}/nginx-current.conf" earlier="${TMP}/${project}/nginx-earlier.conf"
+    local holder="${project}-holder" out="${TMP}/${project}/reload-held.out" started rc=0
+    started="$(docker inspect -f '{{.State.StartedAt}}' "${project}-nginx" 2>/dev/null)" || started=""
+    cp "${tree}/nginx/conf.d/nginx.conf" "${current}"
+    sed '/^ *listen \[::\]:443 ssl;$/d' "${current}" > "${earlier}"
+    if ! reload_nginx_with "${earlier}" || ! ipv6_https_listener no; then
+        DETAIL="a reload without the IPv6 listener of port 443 left nginx listening on $(listeners)"
+        return 1
+    fi
+    printf 'events {}\nhttp { server { listen [::]:443; return 444; } }\n' > "${TMP}/${project}/holder.conf"
+    chmod a+r "${TMP}/${project}/holder.conf"
+    if ! docker run -d --name "${holder}" --network "container:${project}-nginx" \
+            -v "${TMP}/${project}/holder.conf:/etc/nginx/holder.conf:ro" --entrypoint nginx "${nginx_image}" \
+            -c /etc/nginx/holder.conf -g 'daemon off;' >/dev/null || ! ipv6_https_listener yes; then
+        DETAIL="no process of the holder's container listens on [::]:443: $(listeners)"
+        rc=1
+    fi
+    if [[ "${rc}" == 0 ]]; then
+        nginx_conf_back "${current}"
+        if installer_reload_nginx "${out}"; then
+            DETAIL="reload_nginx succeeded while another process holds [::]:443: $(tr '\n' ' ' < "${out}")"
+            rc=1
+        elif ! grep -q -x -F "${NOT_APPLIED}" "${out}"; then
+            DETAIL="reload_nginx failed without its error: $(tail -n 1 "${out}")"
+            rc=1
+        elif ! landing_page; then
+            DETAIL="after the reload that can't take effect, ${DETAIL}"
+            rc=1
+        fi
+    fi
+    docker rm -f "${holder}" >/dev/null 2>&1 || true
+    if [[ "${rc}" != 0 ]]; then
+        # The later checks then find nginx as it was before this one.
+        reload_nginx_with "${current}" && ipv6_https_listener yes || true
+        return 1
+    fi
+    if ! ipv6_https_listener no; then
+        DETAIL="the holder's [::]:443 is still there: $(listeners)"
+        return 1
+    fi
+    if ! installer_reload_nginx "${out}" || ! ipv6_https_listener yes; then
+        DETAIL="with [::]:443 free, reload_nginx printed '$(tail -n 1 "${out}")', and the stack listens on $(listeners)"
+        return 1
+    fi
+    if [[ -z "${started}" || "$(docker inspect -f '{{.State.StartedAt}}' "${project}-nginx" 2>/dev/null)" != "${started}" ]]; then
+        DETAIL="the nginx container is not the one that started with the stack"
+        return 1
+    fi
     answers_as local "${local_hosts[@]}"
 }
 
@@ -756,7 +906,7 @@ show_containers() {
 
 run_layout() {
     local layout="$1" project="${SMOKE_PROJECT}-$1" tree host env client password deadline
-    local platform="${1%-*}" pushgateway=off ipv6=on title
+    local platform="${1%-*}" pushgateway=off ipv6=on inet6=on seccomp="" nginx_image title
     local listeners_before listeners_up new_listeners on_host project_removed=0 layout_failed=0 service image id try
     local -a node_jobs ids services=("${SERVICES[@]}") containers=("${CONTAINERS[@]}")
     # The addresses of a local client, and those of a client that is not.
@@ -786,9 +936,15 @@ run_layout() {
         node_hosts=("${NODE_IPV4}")
         title+=" on a node where IPv6 is switched off"
     fi
+    if [[ "${layout}" == *-noinet6 ]]; then
+        ipv6=off inet6=off seccomp="seccomp=${NO_INET6_PROFILE}"
+        local_hosts=(127.0.0.1)
+        node_hosts=("${NODE_IPV4}")
+        title+=" on a kernel without the IPv6 address family"
+    fi
     echo "== ${title} (project ${project})"
     mkdir -p "${TMP}/${project}" "${env}"
-    render "${platform}" "${tree}" "${pushgateway}"
+    render "${platform}" "${tree}" "${pushgateway}" "${inet6}"
     # What the installer writes for Compose before it starts the stack: the
     # root URL of a node without Cognito (refresh-grafana-cognito.sh), and
     # the empty file of a node without a proxy. On a node they are in
@@ -799,13 +955,14 @@ run_layout() {
     if [[ "${ipv6}" == on ]]; then
         write_override "${project}" "${host}" "${env}" 0
     else
-        write_override "${project}" "${host}" "${env}" 1
+        write_override "${project}" "${host}" "${env}" 1 "${seccomp}"
     fi
-    check_override "${project}"
+    check_override "${project}" "${seccomp}"
     for service in "${services[@]}"; do
         image="$(jq -r --arg s "${service}" '.services[$s].image' "${TMP}/${project}/merged.json")"
         pull_image "${image}"
         if [[ "${service}" == grafana ]]; then HELPER_IMAGE="${image}"; fi
+        if [[ "${service}" == nginx ]]; then nginx_image="${image}"; fi
     done
     password="$(openssl rand -hex 16)"
     printf '%s' "${password}" | make_host_dirs "${host}"
@@ -856,7 +1013,12 @@ run_layout() {
         check 10 "a local client gets its answers over IPv4, at ${local_hosts[*]}, and nothing answers at [::1]" local_client
     fi
     check 11 "a client that is not local gets them too, but 403 from Prometheus and from a Pushgateway that is on, at ${node_hosts[*]}" remote_client
-    check 12 "a reload gives a running nginx the IPv6 listener of port 443, in the same container" upgrade_by_reload
+    if [[ "${inet6}" == on ]]; then
+        check 12 "a reload gives a running nginx the IPv6 listener of port 443, in the same container" upgrade_by_reload
+        check 18 "a reload that can't take effect, as when another process holds [::]:443, fails with the installer's error while nginx serves on, and takes effect once the port is free" reload_that_cannot_take_effect
+    else
+        check 12 "a reload of the rendered file takes effect: new worker processes, the same container, IPv4 listeners only" reload_ipv4_only
+    fi
     check 13 "the stack listens on $(stack_listeners), and on no other port" listeners_as_listed
     check 14 "no container restarted or exited" containers_stayed_up
     check 15 "every location of the nginx configuration reaches a service" locations_served
@@ -880,11 +1042,11 @@ for tool in docker jq openssl ss; do
     command -v "${tool}" >/dev/null || fail "this script needs docker, jq, openssl and ss: ${tool} is missing"
 done
 [[ -f compose/head.yml ]] || fail "run this script from the repository root"
-[[ $# -gt 0 ]] || set -- pc pcs pc-pushgateway pc-noipv6
+[[ $# -gt 0 ]] || set -- pc pcs pc-pushgateway pc-noipv6 pc-noinet6
 for layout in "$@"; do
     case "${layout}" in
-        pc|pcs|pc-pushgateway|pcs-pushgateway|pc-noipv6|pcs-noipv6) ;;
-        *) fail "usage: $0 [pc|pcs|pc-pushgateway|pcs-pushgateway|pc-noipv6|pcs-noipv6]..." ;;
+        pc|pcs|pc-pushgateway|pcs-pushgateway|pc-noipv6|pcs-noipv6|pc-noinet6|pcs-noinet6) ;;
+        *) fail "usage: $0 [pc|pcs|pc-pushgateway|pcs-pushgateway|pc-noipv6|pcs-noipv6|pc-noinet6|pcs-noinet6]..." ;;
     esac
 done
 "${COMPOSE_CMD[@]}" version
