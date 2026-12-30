@@ -116,7 +116,8 @@
     finds what a node is: on the node where ParallelCluster's file or the
     instance tags say it, and through the node group on an AWS PCS login
     node in standard configuration, whose saved identity the Uninstalling
-    commands remove.
+    commands remove. Troubleshooting deletes a cluster whose creation
+    failed before it creates the cluster again.
   - Each row of the README's table of operating systems agrees with the
     installer, and each validated cell names the newest release that
     docs/validation-matrix.md records, whose quote is in that release's
@@ -262,6 +263,9 @@ CREATE_CLUSTER = ("pcluster create-cluster --region <region> --cluster-name <clu
 CLUSTER_STATUS = ("pcluster describe-cluster --region <region> --cluster-name <cluster-name> --query clusterStatus\n"
                   "pcluster describe-cluster --region <region> --cluster-name <cluster-name> "
                   "--query headNode.instanceId")
+# Troubleshooting: a cluster whose creation failed is deleted before it is
+# created again.
+DELETE_CLUSTER = "pcluster delete-cluster --region <region> --cluster-name <cluster-name>"
 INSTALL_DONE = r"sudo grep -c '^\[monitoring-install\] Done\.$' /var/log/parallelcluster-monitoring-install.log"
 INSTALL_MESSAGES = (r"sudo grep '^\[monitoring-install\]' /var/log/parallelcluster-monitoring-install.log"
                     " | tail -n 20")
@@ -3128,8 +3132,38 @@ class TroubleshootingDocsTest(unittest.TestCase):
         self.assertIn("| `%s` |" % line, self.text)
         self.assertIn("`sudo docker logs nginx`", self.text)
 
+    def test_a_failed_cluster_is_deleted_before_it_is_created_again(self):
+        # ParallelCluster keeps a cluster whose creation failed until it is
+        # deleted, and creates no cluster of that name before. So the delete
+        # command comes first, and names the cluster as the create command
+        # does.
+        start = self.text.index("\n**A ParallelCluster cluster whose creation fails.** ")
+        end = self.text.index("\n**The lines that end an install on a head or login node,**")
+        text = self.text[start:end]
+        self.assertEqual(fenced_blocks(text), [DELETE_CLUSTER])
+        self.assertEqual(fenced_blocks(read(README)).count(DELETE_CLUSTER), 1)
+        options = " --region <region> --cluster-name <cluster-name>"
+        self.assertEqual(DELETE_CLUSTER, "pcluster delete-cluster" + options)
+        self.assertTrue(CREATE_CLUSTER.startswith("pcluster create-cluster" + options + " "))
+        prose = " ".join(text.split())
+        again = prose.index("`--rollback-on-failure false`")
+        self.assertIn("The failed cluster stays until you delete it, and until then ParallelCluster creates no "
+                      "cluster of that name.", prose)
+        self.assertLess(prose.index("first delete the failed cluster"), again)
+        self.assertLess(prose.index(DELETE_CLUSTER), again)
+        # The command that shows when the cluster is gone is the first one
+        # of the check under Create the cluster.
+        self.assertTrue(CLUSTER_STATUS.split("\n")[0].endswith(" --query clusterStatus"))
+        gone = ("The `--query clusterStatus` command of [Create the cluster](#create-the-cluster) prints "
+                '`"DELETE_IN_PROGRESS"` while ParallelCluster deletes it, and a message that the cluster does not '
+                "exist once it is gone.")
+        self.assertIn(gone, prose)
+        self.assertLess(prose.index(gone), again)
+        # The second cluster stays after its failure, so it is deleted too.
+        self.assertLess(again, prose.index("Delete that cluster too, with the command above,"))
+
     def test_the_section_prints_the_checks_of_the_notes(self):
-        self.assertEqual(fenced_blocks(self.text), [INSTALL_MESSAGES, NGINX_FAMILIES])
+        self.assertEqual(fenced_blocks(self.text), [INSTALL_MESSAGES, DELETE_CLUSTER, NGINX_FAMILIES])
         pattern = re.search(r"grep -E '([^']+)'", NGINX_FAMILIES).group(1)
         for line in NGINX_MESSAGES:
             with self.subTest(line=line[:70]):

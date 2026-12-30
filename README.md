@@ -2350,10 +2350,22 @@ says.
 
 **A ParallelCluster cluster whose creation fails.** When the head node's
 install fails, the creation fails, and ParallelCluster deletes the head
-node with its log. To read the log, create the cluster again with
-`--rollback-on-failure false` added to the command of
-[Create the cluster](#create-the-cluster): ParallelCluster then keeps the
-head node after the failure. Delete the cluster once you have read the log.
+node with its log. The failed cluster stays until you delete it, and
+until then ParallelCluster creates no cluster of that name. So, to read
+the log, first delete the failed cluster, from your workstation:
+
+```bash
+pcluster delete-cluster --region <region> --cluster-name <cluster-name>
+```
+
+The `--query clusterStatus` command of
+[Create the cluster](#create-the-cluster) prints `"DELETE_IN_PROGRESS"`
+while ParallelCluster deletes it, and a message that the cluster does not
+exist once it is gone. Then create the cluster again, with
+`--rollback-on-failure false` added to the create command of that section:
+ParallelCluster then keeps the head node after the failure. Delete that
+cluster too, with the command above, once you have read the log.
+
 A compute node whose install fails is replaced:
 [Failed installs on compute nodes](#failed-installs-on-compute-nodes) says
 where its error shows, and how to let such a node join the cluster.
