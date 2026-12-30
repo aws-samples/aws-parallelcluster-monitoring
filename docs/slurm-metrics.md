@@ -203,13 +203,18 @@ snapshot keeps feeding its panels until the re-run.
 After the re-run nothing reads double. The node counts read 0 for a
 moment instead: in our tests of v3.4.3, Total Nodes read 0 for 35 seconds,
 until Prometheus's first scrape of the Slurm exporter. Since v3.4.2 the
-installer reloads Prometheus, where earlier releases restarted it, and the
-series of the native scrape jobs end shortly after the reload. The upgrade
-to v3.4, whose installer still restarted Prometheus, could show v3.3's
-series next to the snapshot's for up to 5 minutes, on AWS PCS and on
-ParallelCluster with native metrics. CPUs Allocated, CPUs Idle and CPU
-Allocation are not affected: they read `cluster:slurm_cpus:sum`, which
-records from one source at a time.
+installer reloads Prometheus, where earlier releases restarted it. After a
+reload, Prometheus ends a series as soon as a target that it still scrapes
+no longer serves it. The snapshot stops exporting its node counts once the
+Slurm exporter is back, so in that test they were gone within half a
+minute of the re-run. The scrape jobs of native metrics, which the re-run
+removes, keep their own series longer: in the same test their `up` series
+stayed for 4 to 5 minutes, and until they are gone the expression above
+can still list these jobs. The upgrade to v3.4, whose installer still
+restarted Prometheus, could show v3.3's series next to the snapshot's for
+up to 5 minutes, on AWS PCS and on ParallelCluster with native metrics.
+CPUs Allocated, CPUs Idle and CPU Allocation are not affected: they read
+`cluster:slurm_cpus:sum`, which records from one source at a time.
 
 To keep the Slurm exporter on a cluster, don't set `MetricsType`.
 
