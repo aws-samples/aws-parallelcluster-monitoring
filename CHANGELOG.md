@@ -569,6 +569,16 @@ effect now fails.
 - **The harness tests the files that a node downloads.** Without `--ref`,
   it leaves out what `.gitattributes` marks `export-ignore`, as
   `git archive`, and so the source archive of a release, does.
+- **A registry that refuses a pull doesn't fail the installer jobs at once.**
+  Amazon ECR Public refused the pulls of CI's runners for more than ten
+  minutes, and the job "Installer in OS containers" failed three times in a
+  row on `main` without a fault in the repository. Each operating system image
+  of `tests/installer/images` now names a second registry that holds the same
+  digest, and the harness pulls from it as soon as the first refuses. For
+  that, Amazon Linux and Ubuntu are now the Docker official images, which
+  Amazon ECR Public and Docker Hub hold under one digest. `tests/README.md`
+  says what each job does when a registry refuses. No job was added, renamed
+  or removed.
 - **The head node stack smoke test has a fifth layout,** `pc-noinet6`, a
   ParallelCluster head node on a kernel without the IPv6 address family:
   every container of the stack runs under the same seccomp profile, and
@@ -650,8 +660,10 @@ effect now fails.
 
     It ends with `OK` after `Ran 3 tests`.
 - **New unit tests:** `cost/tests/test_identifiers_check.py` (the check's
-  shapes, its list and its exit status) and
-  `cost/tests/test_screenshots_tool.py`.
+  shapes, its list and its exit status),
+  `cost/tests/test_screenshots_tool.py`, and
+  `cost/tests/test_harness_images.py` (the two registries of each operating
+  system image of the harness, and a pull that the first one refuses).
 - `cost/tests/test_release_docs.py` holds the new sections to the code:
   the ports and tools of Requirements, the MIME document of the user data,
   the settings that Upgrading says an upgrade keeps, every unit, program,

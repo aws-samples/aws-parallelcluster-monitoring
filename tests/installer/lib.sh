@@ -5,8 +5,9 @@
 #
 # Shared by run.sh, matrix.sh and image.sh, which source it: where the
 # repository is, the tree under test, the image of each operating system
-# (the file images), the two files that the installer downloads from GitHub
-# releases, and the prepared images (Dockerfile, prepare.sh).
+# and its second registry (the file images), the two files that the
+# installer downloads from GitHub releases, and the prepared images
+# (Dockerfile, prepare.sh).
 #
 # A setup error prints "ERROR: ..." on stderr and exits 2.
 
@@ -41,6 +42,14 @@ os_image() {
     local line
     line="$(image_line "$1")" || exit 2
     awk '{ print $2 }' <<<"${line}"
+}
+
+# os_image_second <os>: the same image, by its digest, in its second
+# repository, which is in another registry: <repository>@sha256:<digest>.
+os_image_second() {
+    local line
+    line="$(image_line "$1")" || exit 2
+    awk 'NF >= 3 { print $3 "@" substr($2, index($2, "@") + 1) }' <<<"${line}"
 }
 
 # scenario_network <scenario>: bridge for the scenarios that install from
@@ -188,33 +197,57 @@ prometheus_image() {
         found && $1 == "image:" { gsub(/["\047]/, "", $2); print $2; exit }' <<<"${head}"
 }
 
-# ensure_image <image>: pulls the image unless it is present. A registry can
-# refuse an anonymous pull for a while, so the pull is tried three times.
-ensure_image() {
-    local try
-    docker image inspect "$1" >/dev/null 2>&1 && return 0
+# pulled_image <image> [<image>]: prints the first of the images that is
+# present, after pulling one when none is. Two images are one image, by its
+# digest, in the repositories of two registries. A registry can refuse an
+# anonymous pull, and go on refusing for longer than a run can wait, so a
+# pull that fails goes on to the next registry at once. Every registry is
+# tried three times.
+pulled_image() {
+    local image try
+    for image in "$@"; do
+        if docker image inspect "${image}" >/dev/null 2>&1; then
+            echo "${image}"
+            return 0
+        fi
+    done
     for try in 1 2 3; do
-        docker pull -q "$1" >&2 && return 0
+        for image in "$@"; do
+            if docker pull -q "${image}" >&2; then
+                echo "${image}"
+                return 0
+            fi
+        done
         [[ "${try}" == 3 ]] || sleep 20
     done
-    harness_error "could not pull $1"
+    harness_error "could not pull $1${2:+, or $2}"
+}
+
+# ensure_image <image>: pulls the image unless it is present, in three
+# tries. Prints nothing but an error.
+ensure_image() {
+    pulled_image "$1" >/dev/null
 }
 
 # prepared_image <os> <base|head>: the tag of the prepared image. It names
-# what the image is built from, so a change to the operating system's line in
-# the file images, to the Dockerfile or to prepare.sh gives a new tag.
+# what the image is built from, so a change to the operating system's image
+# in the file images, to the Dockerfile or to prepare.sh gives a new tag. The
+# registry that served the image is not part of it.
 prepared_image() {
-    local os="$1" flavor="$2" line hash
-    line="$(image_line "${os}")" || exit 2
-    hash="$( { echo "${line}"; cat "${HARNESS_DIR}/Dockerfile" "${HARNESS_DIR}/prepare.sh"; } | sha256sum | cut -c 1-12)"
+    local os="$1" flavor="$2" image hash
+    image="$(os_image "${os}")" || exit 2
+    hash="$( { echo "${os} ${image}"; cat "${HARNESS_DIR}/Dockerfile" "${HARNESS_DIR}/prepare.sh"; } | sha256sum | cut -c 1-12)"
     echo "monitoring-installer-test:${os}-${flavor}-${hash}"
 }
 
 # ensure_prepared_image <os> <base|head>: builds the prepared image unless
-# its tag is present, and prints the tag on stdout. The build installs
+# its tag is present, and prints the tag on stdout. It pulls the operating
+# system's image first, from its second registry when the first refuses
+# (pulled_image), and builds from the one that the pull left, so that the
+# build needs nothing from a registry that refused. The build installs
 # packages, so it needs the network, and it is tried three times.
 ensure_prepared_image() {
-    local os="$1" flavor="$2" image tag log try
+    local os="$1" flavor="$2" image second tag log try
     case "${flavor}" in
         base|head) ;;
         *) harness_error "unknown image flavor '${flavor}': base or head" ;;
@@ -222,6 +255,8 @@ ensure_prepared_image() {
     image="$(os_image "${os}")" || exit 2
     tag="$(prepared_image "${os}" "${flavor}")" || exit 2
     if ! docker image inspect "${tag}" >/dev/null 2>&1; then
+        second="$(os_image_second "${os}")" || exit 2
+        image="$(pulled_image "${image}" ${second:+"${second}"})" || exit 2
         log="$(mktemp)"
         for try in 1 2 3; do
             if docker build --build-arg "BASE=${image}" --target "${flavor}" --label monitoring-installer-test=1 \

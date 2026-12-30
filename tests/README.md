@@ -60,6 +60,10 @@ What they cover:
 - **The scripts in `custom-metrics/`** (`test_credentials.py`,
   `test_grafana_secrets.py`, `test_efa_metrics.py`,
   `test_imds_root_only.py`).
+- **The images of the installer harness** (`test_harness_images.py`): each
+  operating system's image is pinned by digest and has a second registry,
+  and a pull that the first registry refuses goes to the second, with a
+  stand-in for docker.
 - **Files that must agree with each other**: the Prometheus configs, rules
   and dashboard queries, the systemd units, the nginx configuration, the IAM
   policy templates and what they allow, the pinned versions, and the
@@ -83,7 +87,10 @@ installer ran and what it logged. `promtool` then checks every
 It needs an x86_64 Linux host with Docker, bash, git and curl. It uses the
 network to download the Compose plugin and the Slurm exporter once, to pull
 the OS images, and to build one prepared image per operating system. After
-that, the runs of the set `pr` have no network at all.
+that, the runs of the set `pr` have no network at all. Each OS image has two
+registries that hold it under one digest, and the harness pulls from the
+second as soon as the first refuses
+([When a registry refuses a pull](#when-a-registry-refuses-a-pull)).
 
 ```bash
 tests/installer/matrix.sh pr
@@ -471,6 +478,29 @@ A weekly run that fails without a change in this repository shows that
 something has changed upstream: a package, a repository, a download or
 GitHub's redirect that a node boot depends on, an image that its registry
 no longer serves as pinned, or a pinned version that has a newer release.
+
+### When a registry refuses a pull
+
+Every image that a job pulls is pinned by digest. A registry can refuse an
+anonymous pull, and go on refusing for longer than a job can wait: Amazon
+ECR Public has answered CI's runners with `429 Too Many Requests` and
+`toomanyrequests: Data limit exceeded` for more than ten minutes. What each
+job then does:
+
+| Job | Images | Registry | When it refuses |
+|---|---|---|---|
+| Installer in OS containers; Installer in OS containers, with the OS bootstrap; Unit tests (Amazon Linux 2, bash 4.2 and gawk 4.0) | The operating systems' images of `tests/installer/images` | Amazon ECR Public for Amazon Linux and Ubuntu, Red Hat's registry for RHEL, Quay for Rocky Linux | The harness pulls the same digest from the image's second registry, Docker Hub, at once. It tries the two three times, 20 seconds apart, and then fails |
+| The two installer jobs | Prometheus, for `promtool` | Docker Hub | Three tries, 20 seconds apart, then the job fails |
+| Cost collector unit tests | `python:<version>-slim` | Docker Hub | The job pulls the same digest from Amazon ECR Public at once, and fails when both refuse |
+| Prometheus, Compose, nginx and cloudwatch-exporter configs | Prometheus, nginx and cloudwatch-exporter | Docker Hub | Three tries, 20 seconds apart, then the job fails |
+| Head node stack smoke test | nginx, Grafana, Prometheus and the Pushgateway; node_exporter | Docker Hub; Quay | Three tries, 20 seconds apart, then the job fails |
+| Pinned versions against upstream | None: it reads the manifests of the images of `compose/*.yml` | Docker Hub, Quay and nvcr.io | Three tries, 5 seconds apart. Then the image counts as not checked, and the job fails |
+
+The other jobs pull no image. The configuration checks and the smoke test
+pull the stack's images by the names of `compose/head.yml`, from the
+registry that a node pulls them from. A job that fails this way prints the
+registry's answer, and nothing in the change under test caused it: run the
+job again.
 
 ## What no test covers
 
