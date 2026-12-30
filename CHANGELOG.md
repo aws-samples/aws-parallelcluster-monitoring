@@ -33,9 +33,11 @@ repository is made up or public.
 Upgrade every ParallelCluster head node and AWS PCS login node: from v3.6.1
 the upgrade recreates the `grafana` container, once. Then update the IAM
 policy of each such node's role, which the upgrade doesn't change (Fixed).
-Compute nodes need nothing: the fixes concern the head and login nodes.
-Read the Upgrade notes first: an install whose reload of nginx doesn't take
-effect now fails.
+On compute nodes this release runs what v3.6.1 runs: the fixes concern the
+head and login nodes. A day after that upgrade, `MonitoringVersionSkew`
+lists the compute nodes that report another version, until they install
+this release too (Upgrade notes). Read the Upgrade notes first: an install
+whose reload of nginx doesn't take effect now fails.
 
 ### Fixed
 
@@ -757,7 +759,26 @@ effect now fails.
   newest release.
 - **Running clusters:** run the upgrade under Fixed on the ParallelCluster
   head node or the AWS PCS login node. Compute nodes keep working on the
-  release that their queue or node group names.
+  release that their queue or node group names, and show in the version
+  alert (next note).
+- **The version alert lists the compute nodes on another release.** A day
+  after the upgrade of the head or login node, `MonitoringVersionSkew`
+  lists the compute nodes that report another version
+  ([Installed versions](README.md#installed-versions)). The alert came with
+  v3.6, and this release doesn't change it. To clear it, move the compute
+  nodes to this release: change the version that their queue or node group
+  names, as step 2 of the README's [Upgrading](README.md#upgrading) says,
+  or, for a queue in the offline boot mode, whose nodes report the version
+  that their AMI holds, follow the steps under Upgrades in
+  [docs/custom-ami.md](docs/custom-ami.md#upgrades), which start with a new
+  AMI. A node that runs keeps its release, and its place in the alert,
+  until it is replaced or installs this release. For a compute node on
+  v3.6.1, the move changes the version that it reports and the archive that
+  it downloads, and nothing that it runs: `post-install.sh`,
+  `compose/compute.yml`, `compose/compute.gpu.yml`, `custom-metrics/`,
+  `dcgm/`, `systemd/`, `installer/os/` and `installer/platform/` are
+  v3.6.1's, byte for byte, and the changes of `installer/install.sh` and
+  `installer/common.sh` are in the steps of head and login nodes.
 - **Each node downloads less.** The archive of this release holds the files
   that a node uses and the docs: about 0.5 MB, where v3.6.1's held 6.9 MB. It
   no longer has `tests/`, `cost/tests/`, `prometheus/tests/`,

@@ -3709,12 +3709,21 @@ class ParallelClusterVersionsDocsTest(unittest.TestCase):
                                         "validated live, and on which ParallelCluster version."), 2)
 
 
+# What a compute node's install reads and runs, next to the installer's two
+# scripts, whose changes of the release after v3.6.1 are in the steps of head
+# and login nodes: that release changed none of these.
+COMPUTE_NODE_FILES = ("post-install.sh", "compose/compute.yml", "compose/compute.gpu.yml", "custom-metrics/", "dcgm/",
+                      "systemd/", "installer/os/", "installer/platform/")
+
+
 class PrometheusSignalNoteTest(unittest.TestCase):
     """The release after v3.6.1 has the installer send Prometheus's SIGHUP
     from inside the container. Its Upgrade notes say what a user of an
     earlier release meets: one more docker exec at every run on a head or
     login node, the line of a signal that Docker couldn't send, and the
-    README's command, next to the one of v3.4.3's notes."""
+    README's command, next to the one of v3.4.3's notes. They also name the
+    version alert that follows an upgrade of the head or login node alone,
+    as the notes of v3.6 and of v3.6.1 did."""
 
     def note(self, lead):
         """The Upgrade note of that release which starts with these words
@@ -3763,6 +3772,78 @@ class PrometheusSignalNoteTest(unittest.TestCase):
                          "check, the screenshot tool and the seven images that left `docs/` change nothing on a "
                          "cluster:")
         self.assertIn("no node runs or shows any of them", note)
+
+    def test_the_version_alert_after_an_upgrade_of_the_head_or_login_node_alone(self):
+        # An operator who upgrades the head or login node, as the notes say,
+        # has the compute nodes on the release that their queues or node
+        # groups name. The stack's own rule lists each of them 24 hours
+        # later. The note says so, and what clears it: the compute nodes'
+        # version, which is step 2 of the README's Upgrading, or a new AMI
+        # for a queue in the offline boot mode.
+        rules = read(os.path.join(q.PROMETHEUS, "rules", "monitoring-health.yml"))
+        alert = rules[rules.index("      - alert: MonitoringVersionSkew\n"):].split("\n      - alert: ")[0]
+        self.assertIn("\n        for: 24h\n", alert)
+        note = self.note("The version alert lists the compute nodes on another release.")
+        self.assertIn("A day after the upgrade of the head or login node, `MonitoringVersionSkew` lists the compute "
+                      "nodes that report another version ([Installed versions](README.md#installed-versions)).", note)
+        self.assertIn("change the version that their queue or node group names, as step 2 of the README's "
+                      "[Upgrading](README.md#upgrading) says", note)
+        self.assertIn("2. **Compute nodes.** Change the version in each queue's `Script` and `Args`, or in the AWS PCS "
+                      "node groups' lifecycle action or user data", " ".join(section(read(README), "Upgrading").split()))
+        self.assertIn("for a queue in the offline boot mode, whose nodes report the version that their AMI holds, "
+                      "follow the steps under Upgrades in [docs/custom-ami.md](docs/custom-ami.md#upgrades), which "
+                      "start with a new AMI.", note)
+        self.assertIn("1. Rebuild the AMI", section(read(CUSTOM_AMI), "Upgrades"))
+        self.assertIn("or, with `--offline`, the version that the AMI holds",
+                      " ".join(section(read(README), "Installed versions").split()))
+        # The note on running clusters points to it, and the summary no
+        # longer says that compute nodes need nothing.
+        self.assertIn("Compute nodes keep working on the release that their queue or node group names, and show in "
+                      "the version alert (next note).", self.note("Running clusters:"))
+        version, text = archive_release()
+        summary = " ".join(text.split("\n### ", 1)[0].split())
+        self.assertNotIn("Compute nodes need nothing", summary)
+        self.assertIn("A day after that upgrade, `MonitoringVersionSkew` lists the compute nodes that report another "
+                      "version, until they install this release too (Upgrade notes).", summary)
+
+    def test_a_compute_node_runs_what_it_ran_on_the_release_before(self):
+        # The note says what the move changes for a compute node on v3.6.1:
+        # the version that it reports and the archive that it downloads. It
+        # names the files of a compute node's install. Where git has the
+        # tag of that release, and while the tree is this release's, each of
+        # them has the tag's bytes, and so has the compute nodes' branch of
+        # installer/install.sh.
+        note = self.note("The version alert lists the compute nodes on another release.")
+        self.assertIn("For a compute node on %s, the move changes the version that it reports and the archive that "
+                      "it downloads, and nothing that it runs: %s and `%s` are %s's, byte for byte, and the changes "
+                      "of `installer/install.sh` and `installer/common.sh` are in the steps of head and login nodes."
+                      % (WHOLE_TREE_RELEASE, ", ".join("`%s`" % path for path in COMPUTE_NODE_FILES[:-1]),
+                         COMPUTE_NODE_FILES[-1], WHOLE_TREE_RELEASE), note)
+        for path in COMPUTE_NODE_FILES:
+            with self.subTest(path=path):
+                self.assertEqual(os.path.isdir(os.path.join(q.REPO, path)), path.endswith("/"))
+                self.assertEqual(os.path.isfile(os.path.join(q.REPO, path)), not path.endswith("/"))
+
+        def compute_branch(text):
+            return text.split("\n    compute)\n", 1)[1].split("\n    *)\n", 1)[0]
+        self.assertIn("compose_up_compute", compute_branch(read(INSTALL_SH)))
+        version, text = archive_release()
+        if newest_section()[0] != version:
+            self.skipTest("the tree is that of a later release than %s" % version)
+        if shutil.which("git") is None or not os.path.exists(os.path.join(q.REPO, ".git")):
+            self.skipTest("needs git and a checkout")
+
+        def git(*args):
+            return subprocess.run(["git", "-C", q.REPO] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if git("rev-parse", "--verify", "--quiet", WHOLE_TREE_RELEASE + "^{commit}").returncode:
+            self.skipTest("git has no tag %s" % WHOLE_TREE_RELEASE)
+        changed = git("diff", "--name-only", WHOLE_TREE_RELEASE, "--",
+                      *[path.rstrip("/") for path in COMPUTE_NODE_FILES])
+        self.assertEqual((changed.returncode, changed.stdout.decode("utf-8"), changed.stderr.decode("utf-8")),
+                         (0, "", ""))
+        before = git("show", "%s:installer/install.sh" % WHOLE_TREE_RELEASE)
+        self.assertEqual(before.returncode, 0)
+        self.assertEqual(compute_branch(read(INSTALL_SH)), compute_branch(before.stdout.decode("utf-8")))
 
 
 # The release after v3.6.1: what a cluster's head node admits on its SSH
