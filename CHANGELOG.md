@@ -6,10 +6,18 @@ A fix release, and the sections that the README lacked. nginx starts on a
 head or login node whose kernel has no IPv6 address family, as one booted
 with `ipv6.disable=1`: there it listens on ports 80 and 443 over IPv4 only,
 where no earlier release started it. On every other node it listens as in
-v3.6. A reload of nginx that doesn't take effect, because the new
+v3.6.1. A reload of nginx that doesn't take effect, because the new
 configuration needs an address that another process holds, now fails the
 install and says why, where the install ended with `Done.` and nginx kept
-its configuration of before. The README gets the sections Requirements,
+its configuration of before. On Ubuntu, an installer run that AWS Systems
+Manager starts, from Session Manager or through Run Command, reloads
+Prometheus, where v3.4.2 to v3.6.1 ended with an error at that reload. The
+IAM policies allow two reads that AWS refused at every call:
+`ec2:DescribeAvailabilityZones`, and `oam:ListSinks` on ParallelCluster
+head nodes. Grafana Live is off, so Grafana's pages no longer ask for a
+websocket that nginx refused. The example cluster configuration no longer
+opens the head node's SSH port to every address: pcluster refuses it until
+you put your address range in it. The README gets the sections Requirements,
 Upgrading, Troubleshooting and Uninstalling, a table of the operating
 systems of each platform, which says what is validated, what the installer
 accepts without a validation and what it refuses, and an SSH tunnel for
@@ -21,10 +29,12 @@ instance. The tests and the docs no longer hold names, IDs or an address of
 earlier test clusters, and CI checks that every address and ID in the
 repository is a made-up one.
 
-Upgrade every ParallelCluster head node and AWS PCS login node. Compute
-nodes need nothing: the fixes concern the head and login nodes. Read the
-Upgrade notes first: an install whose reload of nginx doesn't take effect
-now fails.
+Upgrade every ParallelCluster head node and AWS PCS login node: from v3.6.1
+the upgrade recreates the `grafana` container, once. Then update the IAM
+policy of each such node's role, which the upgrade doesn't change (Fixed).
+Compute nodes need nothing: the fixes concern the head and login nodes.
+Read the Upgrade notes first: an install whose reload of nginx doesn't take
+effect now fails.
 
 ### Fixed
 
