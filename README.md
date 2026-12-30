@@ -2285,10 +2285,10 @@ TLS, are not.
 
 Each cell of this table has one of three values:
 
-- **Validated** in a release: the newest release whose live validation ran
-  that operating system in that node role. The
-  [validation matrix](docs/validation-matrix.md) quotes that release's
-  record of the run.
+- **Validated** in a release: the newest release that was validated live
+  on that operating system in that node role, before it was published or
+  after. The [validation matrix](docs/validation-matrix.md) quotes the
+  record of the run, and names the release whose notes hold it.
 - **Accepted, not validated:** the installer accepts it, and no release
   recorded a live run of it.
 - **Refused:** the installer stops before it installs Docker or the stack,
@@ -2300,9 +2300,9 @@ Each cell of this table has one of three values:
 | ParallelCluster | Amazon Linux 2023, x86_64, a kernel without the IPv6 address family | Validated: vNEXT | Accepted, not validated | Accepted, not validated | A kernel booted with `ipv6.disable=1`: nginx listens on IPv4 only. Compute nodes run no nginx |
 | ParallelCluster | Amazon Linux 2023, arm64 | Accepted, not validated | Accepted, not validated | Accepted, not validated | Graviton instances. [`build-ami.sh --arch arm64`](docs/custom-ami.md) builds a custom AMI for them |
 | ParallelCluster | Amazon Linux 2 | Validated: v3.4.4 | Accepted, not validated | Accepted, not validated | ParallelCluster 3.14 and 3.15 only. Amazon Linux 2 reached its end of support on 2026-06-30 |
-| ParallelCluster | Ubuntu 24.04 | Validated: v3.2 | Accepted, not validated | Accepted, not validated | |
-| ParallelCluster | Ubuntu 22.04 | Accepted, not validated | Accepted, not validated | Accepted, not validated | ParallelCluster's notes of 3.16.2 call it the last release that supports Ubuntu 22.04; 3.16.3 and 3.16.4 still offer it |
-| ParallelCluster | RHEL 9 | Validated: v3.4.5 | Accepted, not validated | Accepted, not validated | |
+| ParallelCluster | Ubuntu 24.04 | Validated: v3.6 | Validated: v3.6 | Validated: v3.6 | Validated after the release of v3.6, on ParallelCluster 3.16.4 |
+| ParallelCluster | Ubuntu 22.04 | Validated: v3.6 | Validated: v3.6 | Validated: v3.6 | Validated after the release of v3.6, on ParallelCluster 3.16.4. ParallelCluster's notes of 3.16.2 call it the last release that supports Ubuntu 22.04; 3.16.3 and 3.16.4 still offer it |
+| ParallelCluster | RHEL 9 | Validated: v3.6 | Validated: v3.6 | Validated: v3.6 | Validated after the release of v3.6, on ParallelCluster 3.16.4, with RHEL 9.9 |
 | ParallelCluster | Rocky Linux 9 | Accepted, not validated | Accepted, not validated | Accepted, not validated | |
 | ParallelCluster | RHEL 8, Rocky Linux 8 | Refused | Refused | Refused | |
 | AWS PCS | Amazon Linux 2023, x86_64 (the PCS sample AMI) | Validated: vNEXT | Validated: vNEXT | Accepted, not validated | |

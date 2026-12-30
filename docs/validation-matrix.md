@@ -2,15 +2,17 @@
 
 The record behind the table of operating systems in the README's
 [Supported platforms](../README.md#supported-platforms). A cell of that
-table that reads "Validated" names a release: the newest one whose live
-validation ran that operating system in that node role. This file has that
-release's row, with the words of its notes that record the run.
+table that reads "Validated" names a release: the newest one that was
+validated live on that operating system in that node role. This file has
+that release's row, with the words of the notes that record the run.
 
 What the section of a release holds:
 
 - **v3.6 and later releases:** one row per operating system and node role
   that the release's notes record as validated live. Each release adds its
-  section when its validation is written.
+  section when its validation is written. A release that was also
+  validated live after it was published has a second table, with the rows
+  that a later release's notes record: v3.6 has one.
 - **v3.5 and earlier releases:** only the rows that the README's table
   names, those for which the release is the newest one. These releases
   validated more than their rows here: v3.5, for example, also ran
@@ -50,11 +52,6 @@ Validation:
 
 ## v3.6
 
-After its release, v3.6 was also validated live on ParallelCluster 3.16.4,
-on more operating systems and node roles than the rows below: the notes of
-vNEXT in [CHANGELOG.md](../CHANGELOG.md), under Documentation, record what
-ran. The rows below are those of its own validation.
-
 Recorded in the notes of [v3.6](../CHANGELOG.md#v36--2026-12-21), under
 Validation:
 
@@ -67,6 +64,23 @@ Validation:
 | AWS PCS | Amazon Linux 2023, x86_64 (the PCS sample AMI) | compute node | "The compute nodes ran this release's installer at their first boot: a c6i.xlarge from a launch template" |
 | Amazon RES | Amazon Linux 2023, Rocky Linux 9 | desktop | "two stand-in instances, installed with the README's command for an Amazon RES desktop: one with Rocky Linux 9.9, and one with Amazon Linux 2023 behind the proxy" |
 
+Recorded in the notes of vNEXT in [CHANGELOG.md](../CHANGELOG.md), under
+Documentation: v3.6 was validated live on these operating systems after
+its release, on ParallelCluster 3.16.4. That validation also ran Amazon
+Linux 2023, whose rows are above.
+
+| Platform | Operating system | Node | Record |
+|---|---|---|---|
+| ParallelCluster | Ubuntu 24.04 | head or login node | "Ubuntu 24.04: a head node, a CPU and a GPU compute node, with native Slurm metrics, CloudWatch logs off and only the README's policies on the roles" |
+| ParallelCluster | Ubuntu 24.04 | compute node | "Ubuntu 24.04: a head node, a CPU and a GPU compute node, with native Slurm metrics, CloudWatch logs off and only the README's policies on the roles" |
+| ParallelCluster | Ubuntu 24.04 | GPU compute node | "Ubuntu 24.04: a head node, a CPU and a GPU compute node, with native Slurm metrics, CloudWatch logs off and only the README's policies on the roles" |
+| ParallelCluster | Ubuntu 22.04 | head or login node | "Ubuntu 22.04: a head node, a CPU and a GPU compute node, with the Slurm exporter, and with native Slurm metrics after the switch" |
+| ParallelCluster | Ubuntu 22.04 | compute node | "Ubuntu 22.04: a head node, a CPU and a GPU compute node, with the Slurm exporter, and with native Slurm metrics after the switch" |
+| ParallelCluster | Ubuntu 22.04 | GPU compute node | "Ubuntu 22.04: a head node, a CPU and a GPU compute node, with the Slurm exporter, and with native Slurm metrics after the switch" |
+| ParallelCluster | RHEL 9 | head or login node | "RHEL 9.9: a head node, a CPU and a GPU compute node, with native Slurm metrics" |
+| ParallelCluster | RHEL 9 | compute node | "RHEL 9.9: a head node, a CPU and a GPU compute node, with native Slurm metrics" |
+| ParallelCluster | RHEL 9 | GPU compute node | "RHEL 9.9: a head node, a CPU and a GPU compute node, with native Slurm metrics" |
+
 ## v3.5
 
 Recorded in the notes of [v3.5](../CHANGELOG.md#v35--2026-12-20), under
@@ -76,15 +90,6 @@ Validation:
 |---|---|---|---|
 | AWS PCS | Ubuntu 24.04 | GPU compute node | "a static g4dn.xlarge GPU node on Ubuntu 24.04" |
 
-## v3.4.5
-
-Recorded in the notes of [v3.4.5](../CHANGELOG.md#v345--2026-12-19), under
-Validation:
-
-| Platform | Operating system | Node | Record |
-|---|---|---|---|
-| ParallelCluster | RHEL 9 | head or login node | "ParallelCluster 3.16.3, RHEL 9.9, native Slurm metrics, no compute node: created with v3.4.4 and upgraded in place" |
-
 ## v3.4.4
 
 Recorded in the notes of [v3.4.4](../CHANGELOG.md#v344--2026-12-18), under
@@ -93,15 +98,6 @@ Validation:
 | Platform | Operating system | Node | Record |
 |---|---|---|---|
 | ParallelCluster | Amazon Linux 2 | head or login node | "ParallelCluster 3.15.1, Amazon Linux 2, the Slurm exporter path, no compute node: created with v3.4.1 and upgraded in place" |
-
-## v3.2
-
-Recorded in the notes of [v3.2](../CHANGELOG.md#v32--2026-11-27), under
-Validation:
-
-| Platform | Operating system | Node | Record |
-|---|---|---|---|
-| ParallelCluster | Ubuntu 24.04 | head or login node | "an Amazon Linux 2023 and an Ubuntu 24.04 cluster that ran v3.0 with `MetricsType` set, upgraded in place, with static and dynamic c6i.large nodes in two queues" |
 
 ## v3.1
 

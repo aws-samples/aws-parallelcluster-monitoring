@@ -457,7 +457,9 @@ effect now fails.
     roles of each platform: validated, in which release, accepted without
     a validation, or refused. The new
     [docs/validation-matrix.md](docs/validation-matrix.md) quotes, for each
-    validated cell, the record of the release that the cell names;
+    validated cell, the record of the release that the cell names. For
+    Ubuntu 22.04, Ubuntu 24.04 and RHEL 9 on ParallelCluster that is v3.6,
+    which was validated on them after its release (below);
   - the ParallelCluster quickstart creates the cluster and checks the
     install, and the AWS PCS launch templates show the whole MIME document
     of their user data;

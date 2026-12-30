@@ -120,8 +120,9 @@
     failed before it creates the cluster again.
   - Each row of the README's table of operating systems agrees with the
     installer, and each validated cell names the newest release that
-    docs/validation-matrix.md records, whose quote is in that release's
-    notes.
+    docs/validation-matrix.md records, whose quote is in the notes that
+    the matrix names: that release's, or a later release's for a
+    validation that ran after the release.
   - The source archive that .gitattributes describes keeps every file that
     the node-side code reads and every path that the docs name on a node.
     RELEASING.md names the checks that main requires by the jobs of ci.yml,
@@ -3241,29 +3242,57 @@ def node_roles(platform):
     return ("head or login node", "compute node", "GPU compute node")
 
 
+# The sentence that starts each table of the matrix, with the notes that
+# record its rows: a release's own, by a link to its section or as "this
+# release" for the one in the making, or a later release's, by its name.
+RECORDED_IN = re.compile(r"Recorded in the notes of (?:\[(v[^\]]+)\]\(\.\./CHANGELOG\.md#[^)]+\)|"
+                         r"(v\S+|this release) in \[CHANGELOG\.md\]\(\.\./CHANGELOG\.md\))")
+
+
 def matrix_sections():
     """[(release, the release whose notes record it, {(platform, operating
-    system, node): record})] of docs/validation-matrix.md, in its order."""
+    system, node): record})] of docs/validation-matrix.md, in its order:
+    one entry per table. The section of a release has one table for the
+    rows that its own notes record, and one more where a later release's
+    notes record a validation that ran after the release."""
     text = read(MATRIX)
     found = []
     for part in re.split(r"^## ", text, flags=re.M)[1:]:
         release = part.split("\n", 1)[0].strip()
-        prose = " ".join(part.split())
-        m = re.search(r"Recorded in the notes of \[(v[^\]]+)\]\(\.\./CHANGELOG\.md#[^)]+\)", prose)
-        recorded_in = m.group(1) if m else None
-        if recorded_in is None and "Recorded in the notes of this release in [CHANGELOG.md](../CHANGELOG.md)" in prose:
-            recorded_in = release
-        rows = {}
-        for line in part.split("\n"):
-            if line.startswith("| ") and not line.startswith("| Platform |") and not line.startswith("|---"):
-                cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-                if len(cells) != 4:
-                    raise AssertionError("a row of %s has %d cells: %s" % (release, len(cells), line))
-                if tuple(cells[:3]) in rows:
-                    raise AssertionError("%s has the row %s twice" % (release, cells[:3]))
-                rows[tuple(cells[:3])] = cells[3]
-        found.append((release, recorded_in, rows))
+        tables = re.split(r"^(?=Recorded in the notes of )", part, flags=re.M)
+        if len(tables) < 2 or any(line.startswith("| ") for line in tables[0].split("\n")):
+            raise AssertionError("%s has rows before it says whose notes record them" % release)
+        seen = set()
+        for table in tables[1:]:
+            m = RECORDED_IN.match(" ".join(table.split()))
+            if m is None:
+                raise AssertionError("%s doesn't say whose notes record its rows: %s"
+                                     % (release, table.split("\n")[0]))
+            recorded_in = m.group(1) or m.group(2)
+            if recorded_in == "this release":
+                recorded_in = release
+            rows = {}
+            for line in table.split("\n"):
+                if line.startswith("| ") and not line.startswith("| Platform |") and not line.startswith("|---"):
+                    cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+                    if len(cells) != 4:
+                        raise AssertionError("a row of %s has %d cells: %s" % (release, len(cells), line))
+                    if tuple(cells[:3]) in seen:
+                        raise AssertionError("%s has the row %s twice" % (release, cells[:3]))
+                    seen.add(tuple(cells[:3]))
+                    rows[tuple(cells[:3])] = cells[3]
+            found.append((release, recorded_in, rows))
     return found
+
+
+def matrix_releases(matrix):
+    """The releases of the matrix in its order, each once: the tables of a
+    release stand together."""
+    releases = []
+    for release, _, _ in matrix:
+        if releases[-1:] != [release]:
+            releases.append(release)
+    return releases
 
 
 def changelog_sections():
@@ -3339,7 +3368,7 @@ class SupportTableTest(unittest.TestCase):
         sections, order = changelog_sections()
         newest = {}
         matrix = matrix_sections()
-        self.assertEqual([release for release, _, _ in matrix],
+        self.assertEqual(matrix_releases(matrix),
                          [release for release in order if release in {r for r, _, _ in matrix}])
         for release, _, records in matrix:
             for key in records:
@@ -3375,6 +3404,44 @@ class SupportTableTest(unittest.TestCase):
                 for key in sorted(records):
                     with self.subTest(release=release, row=key):
                         self.assertEqual(newest[key], release)
+
+    def test_a_validation_after_a_release_is_in_a_later_releases_notes(self):
+        # v3.6 was validated live on ParallelCluster 3.16.4 after it was
+        # published, and v3.0 on three more operating systems of AWS PCS.
+        # The notes of a later release record each, the matrix has those
+        # rows in a table of their own, and the README's cells name the
+        # release that ran.
+        _, order = changelog_sections()
+        matrix = matrix_sections()
+        later = [(release, recorded_in) for release, recorded_in, _ in matrix if recorded_in != release]
+        self.assertEqual([release for release, _ in later], ["v3.6", "v3.0"])
+        for release, recorded_in in later:
+            with self.subTest(release=release):
+                self.assertIn(recorded_in, order)
+                self.assertLess(order.index(recorded_in), order.index(release))
+        # v3.6's own validation has its table too, before that one.
+        self.assertEqual([recorded_in for release, recorded_in, _ in matrix if release == "v3.6"][0], "v3.6")
+        check = [records for release, recorded_in, records in matrix if release == "v3.6" and recorded_in != "v3.6"]
+        self.assertEqual(len(check), 1)
+        self.assertEqual(sorted(check[0]), sorted(("ParallelCluster", system, node)
+                                                  for system in ("Ubuntu 24.04", "Ubuntu 22.04", "RHEL 9")
+                                                  for node in node_roles("ParallelCluster")))
+        intro = normalized(read(MATRIX).split("\n## ", 1)[0])
+        self.assertIn("A release that was also validated live after it was published has a second table, with the "
+                      "rows that a later release's notes record: v3.6 has one.", intro)
+        prose = normalized(section(read(README), "Operating systems and node roles"))
+        self.assertIn("**Validated** in a release: the newest release that was validated live on that operating "
+                      "system in that node role, before it was published or after.", prose)
+        self.assertIn("**Accepted, not validated:** the installer accepts it, and no release recorded a live run of "
+                      "it.", prose)
+        # A row of the README's table with a cell that rests on that
+        # validation of v3.6 says so in its notes. The cells themselves are
+        # held to the matrix by the test of the newest release above.
+        systems = {key[:2] for key in check[0]}
+        for cells in os_table():
+            if tuple(cells[:2]) in systems and "Validated: v3.6" in cells[2:5]:
+                with self.subTest(row=cells[1]):
+                    self.assertIn("Validated after the release of v3.6, on ParallelCluster 3.16.4", cells[5])
 
     def test_each_release_from_v3_6_on_has_its_section(self):
         # A release adds its section when its Validation is written
@@ -3463,6 +3530,16 @@ class ParallelClusterVersionsDocsTest(unittest.TestCase):
                       "and 3.15, "
                       "the last live run was v3.4.4's, on 3.15.1 with Amazon Linux 2.", row[0])
         self.assertNotIn("Validated live on 3.16.3 (AL2023, Ubuntu 24.04)", row[0])
+        # "with this release": once the notes of the newest release have
+        # their Validation subsection, what it validated live, before "Not
+        # validated live", names ParallelCluster 3.16.4. Without that, the
+        # row would go on claiming a version that the release didn't run.
+        version, notes = newest_section()
+        if "\n### Validation\n" in notes:
+            validated = notes.split("\n### Validation\n", 1)[1].split("\nNot validated live", 1)[0]
+            self.assertIn("ParallelCluster 3.16.4", validated,
+                          "the README's row says \"Validated live on 3.16.4 with this release\", and the Validation "
+                          "of %s doesn't record ParallelCluster 3.16.4" % version)
         # Each release from v3.2 to the one before this one ran on 3.16.3,
         # and v3.4.4 also on 3.15.1 with Amazon Linux 2.
         sections, order = changelog_sections()
