@@ -15,7 +15,7 @@ systems of each platform, which says what is validated, what the installer
 accepts without a validation and what it refuses, and an SSH tunnel for
 cluster users without AWS credentials. The source archive that every node
 downloads at every boot leaves out the tests, the CI files and the
-screenshots: about 0.5 MB, where v3.6's was 6.9 MB.
+screenshots: about 0.5 MB, where v3.6.1's was 6.9 MB.
 `parallelcluster-setup/build-ami.sh --arch arm64` builds on an arm64
 instance. The tests and the docs no longer hold names, IDs or an address of
 earlier test clusters, and CI checks that every address and ID in the
@@ -116,7 +116,7 @@ now fails.
   The installer logged
   `[monitoring-install] nginx reloaded its configuration and certificate`
   all the same, and ended with `Done.`.
-  - **Affected releases.** v3.4.1 to v3.6, on head and login nodes. It
+  - **Affected releases.** v3.4.1 to v3.6.1, on head and login nodes. It
     shows only when the reload has to open a listener that another process
     holds. Of the published upgrades, only the one to v3.6 opens a
     listener, `[::]:443`.
@@ -206,6 +206,12 @@ now fails.
     Pushgateway that is off, and writes the node's version. An image that
     the failed upgrade replaced stays on the disk: the Known issues of
     v3.6.1 say how to find and remove it.
+  - **The way round of v3.6.1's Known issues,** the upgrade command with
+    the installer in a transient systemd unit, is no longer needed: the
+    upgrade command of this release works from Session Manager and from
+    Run Command as printed. The way round still works, and a node that was
+    upgraded with it has nothing to undo: it runs the same installer and
+    the same containers.
   - **Check**, on the head or login node, in the shell that ran the
     upgrade:
 
@@ -383,7 +389,7 @@ now fails.
   screenshots are in `docs/screenshots/`. Four of them showed instance IDs,
   a private address and a file system ID of a cluster of 2020.
   - **Affected releases.** Four of them were in every release from
-    v0.1-alpha, all seven from v0.9 to v3.6.
+    v0.1-alpha, all seven from v0.9 to v3.6.1.
   - **Who is affected.** Nobody who runs the stack: no page, script or
     installer step reads them. They were 4.6 MB of the source archive
     that a node downloads.
@@ -420,7 +426,7 @@ now fails.
 - `docs/public-access.md`: the example of the names in nginx's
   certificate gives the host name `ip-10-0-0-10` and the address
   `10.0.0.10`, the made-up address of the other examples. From v2.0 to
-  v3.6 it gave a private address outside their made-up range.
+  v3.6.1 it gave a private address outside their made-up range.
 - `cost/tests/fixtures/README.md` (new) says how the output of a command
   on a live cluster becomes a test fixture: the fields that a test reads
   stay, every identifier gets a made-up value of the same form, and names
@@ -574,14 +580,14 @@ now fails.
 - **Made-up values in the tests and fixtures.** None of the values that
   they replace was a credential.
   - `cost/tests/test_config.py` used the ID of an AWS PCS cluster of a
-    test run, deleted since (v3.0 to v3.6). It uses `pcs_abc123def4`, as
+    test run, deleted since (v3.0 to v3.6.1). It uses `pcs_abc123def4`, as
     the other tests do.
   - The ten Slurm fixtures that were captured on live clusters
     (`cost/tests/fixtures/slurm/`: `parallelcluster-3.16.3-*`,
     `pcs-slurm-*` and `sdiag-*`) held the names of the clusters and jobs
     of those test runs, deleted since, the Slurm IDs of the jobs and, in
     the AWS PCS nodes of Slurm 26.05.5, the Availability Zone ID of the
-    subnet (v3.0 to v3.6; the `sdiag` files from v3.4). They hold made-up
+    subnet (v3.0 to v3.6.1; the `sdiag` files from v3.4). They hold made-up
     values of the same form: the clusters `mycluster` and `mypcs`, the
     jobs `job-a` and `job-b`. No test reads these fields, and the files
     are otherwise unchanged, byte for byte.
@@ -619,7 +625,7 @@ now fails.
 - **The screenshot tool replaces AWS PCS IDs and IPv6 addresses.**
   `test-clusters/screenshots.js` rewrites the identifiers of a page before
   each shot of the README's screenshots, and keeps no image of a page that
-  still holds one. From v3.5 to v3.6 it didn't know the IDs of AWS PCS
+  still holds one. From v3.5 to v3.6.1 it didn't know the IDs of AWS PCS
   clusters and node groups, nor IPv6 addresses. It now replaces them with
   `pcs_ng00000001`, `2001:db8::10` and the values that follow. A time such
   as 12:34:56 and the loopback address `::1` stay.
@@ -702,7 +708,7 @@ now fails.
   head node or the AWS PCS login node. Compute nodes keep working on the
   release that their queue or node group names.
 - **Each node downloads less.** The archive of this release holds the files
-  that a node uses and the docs: about 0.5 MB, where v3.6's held 6.9 MB. It
+  that a node uses and the docs: about 0.5 MB, where v3.6.1's held 6.9 MB. It
   no longer has `tests/`, `cost/tests/`, `prometheus/tests/`,
   `test-clusters/`, `.github/`, `docs/screenshots/` and the seven images of
   2020 in `docs/`. A node that installs this release first has none of them
