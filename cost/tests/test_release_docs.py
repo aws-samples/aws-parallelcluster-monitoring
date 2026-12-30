@@ -105,7 +105,7 @@
     prints when it can't signal Prometheus, and its command is the upgrade
     command with the installer in a transient systemd unit. Their
     Validation subsection gives the times that Security gives.
-  - The README's sections of the release after v3.6 follow from the code:
+  - The README's sections of the release after v3.6.1 follow from the code:
     the ports and tools of Requirements, the MIME document of the AWS PCS
     user data, the settings that Upgrading says an upgrade keeps and the
     files that it says an upgrade leaves, every unit, program, file and
@@ -258,7 +258,7 @@ VERIFY_INSTALLER = """sudo docker inspect -f '{{.HostConfig.Memory}}' prometheus
 curl -s http://127.0.0.1:9090/metrics | grep '^go_gc_gomemlimit_bytes'
 curl -s http://127.0.0.1:9090/api/v1/status/config | grep -o 'refresh_interval: [0-9a-z]*' | sort | uniq -c
 grep -v '^#' /var/lib/prometheus/node-exporter/monitoring_version.prom"""
-# The commands of the README's sections of the release after v3.6:
+# The commands of the README's sections of the release after v3.6.1:
 # Requirements, Create the cluster, Upgrading, Troubleshooting, Uninstalling
 # and the SSH tunnel of Access Grafana.
 CLONE = "git clone https://github.com/aws-samples/aws-parallelcluster-monitoring.git"
@@ -2657,10 +2657,31 @@ def one_line(block):
     return re.sub(r"\\\n\s*", "", block)
 
 
+def archive_release():
+    """(version, text) of the CHANGELOG section of the release after v3.6.1,
+    which gave the README the sections below and took the tests out of the
+    source archive: the one section that prints the command which deletes
+    what an upgrade leaves. A test of that release's notes reads this
+    section, and not the first one of the CHANGELOG, which is a later
+    release's as soon as one is in the making."""
+    lines = read(CHANGELOG).split("\n")
+    starts = [i for i, line in enumerate(lines) if line.startswith("## ")] + [len(lines)]
+    found = []
+    for start, end in zip(starts, starts[1:]):
+        text = "\n".join(lines[start:end])
+        m = re.match(r"## (v\S+) ", lines[start])
+        if m and LEFTOVERS in fenced_blocks(text):
+            found.append((m.group(1), text))
+    if len(found) != 1:
+        raise AssertionError("%d sections of CHANGELOG.md print the command that deletes what an upgrade leaves"
+                             % len(found))
+    return found[0]
+
+
 class RequirementsDocsTest(unittest.TestCase):
     """README.md, "Requirements": what a workstation and the nodes need,
     against the commands of the README and the configuration of the stack.
-    Up to v3.6 the README had no such section."""
+    Up to v3.6.1 the README had no such section."""
 
     def setUp(self):
         self.text = section(read(README), "Requirements")
@@ -2810,7 +2831,7 @@ class UpgradingDocsTest(unittest.TestCase):
         self.assertEqual(words[6:], list(EXPORT_IGNORED) + list(IMAGES_2020) + [PC2_EXAMPLE])
         self.assertEqual(tuple(sorted(archive_rules())), tuple(sorted(EXPORT_IGNORED)))
         # The notes of the release print the same block.
-        notes = newest_section()[1]
+        notes = archive_release()[1]
         self.assertEqual(fenced_blocks(notes).count(LEFTOVERS), 1)
         self.assertEqual(fenced_blocks(read(README)).count(LEFTOVERS), 1)
         # Both name the example that the release deleted, next to the
@@ -2888,7 +2909,7 @@ def removed_paths(block):
 
 class UninstallDocsTest(unittest.TestCase):
     """README.md, "Uninstalling": the commands remove what the installer
-    creates on the head or login node and on compute nodes. Up to v3.6 no
+    creates on the head or login node and on compute nodes. Up to v3.6.1 no
     document covered it."""
 
     def setUp(self):
@@ -3347,8 +3368,8 @@ class SupportTableTest(unittest.TestCase):
     and node roles says, for each, whether a release was validated live on
     it, whether the installer accepts it, or whether it refuses it.
     docs/validation-matrix.md quotes the record of each validation from the
-    release's notes. Up to v3.6 the README named what works, without what is
-    refused or accepted without a validation."""
+    release's notes. Up to v3.6.1 the README named what works, without what
+    is refused or accepted without a validation."""
 
     def test_the_table_and_the_installer_agree_on_each_operating_system(self):
         rows = os_table()
@@ -3547,7 +3568,7 @@ class ParallelClusterVersionsDocsTest(unittest.TestCase):
         return " ".join((section(text, title) if title else text).split())
 
     def test_this_release_records_the_check_of_v36(self):
-        version, notes = newest_section()
+        version, notes = archive_release()
         documentation = " ".join(section(notes, "Documentation").split())
         self.assertIn(CHECK_RECORD, documentation)
         for words in ("Amazon Linux 2023: a head node, CPU and GPU compute nodes",
@@ -3571,20 +3592,22 @@ class ParallelClusterVersionsDocsTest(unittest.TestCase):
                       "and 3.15, "
                       "the last live run was v3.4.4's, on 3.15.1 with Amazon Linux 2.", row[0])
         self.assertNotIn("Validated live on 3.16.3 (AL2023, Ubuntu 24.04)", row[0])
-        # "with this release": once the notes of the newest release have
-        # their Validation subsection, what it validated live, before "Not
-        # validated live", names ParallelCluster 3.16.4. Without that, the
-        # row would go on claiming a version that the release didn't run.
-        version, notes = newest_section()
+        # "with this release": the release that wrote the row. Once its
+        # notes have their Validation subsection, what it validated live,
+        # before "Not validated live", names ParallelCluster 3.16.4. Without
+        # that, the row would go on claiming a version that the release
+        # didn't run.
+        version, notes = archive_release()
         if "\n### Validation\n" in notes:
             validated = notes.split("\n### Validation\n", 1)[1].split("\nNot validated live", 1)[0]
             self.assertIn("ParallelCluster 3.16.4", validated,
                           "the README's row says \"Validated live on 3.16.4 with this release\", and the Validation "
                           "of %s doesn't record ParallelCluster 3.16.4" % version)
-        # Each release from v3.2 to the one before this one ran on 3.16.3,
-        # and v3.4.4 also on 3.15.1 with Amazon Linux 2.
+        # Each release from v3.2 to v3.6.1, the one before that release, ran
+        # on 3.16.3, and v3.4.4 also on 3.15.1 with Amazon Linux 2.
         sections, order = changelog_sections()
-        releases = order[order.index(newest_section()[0]) + 1:order.index("v3.2") + 1]
+        releases = order[order.index(version) + 1:order.index("v3.2") + 1]
+        self.assertEqual((releases[0], releases[-1]), ("v3.6.1", "v3.2"))
         self.assertGreaterEqual(len(releases), 10)
         for release in releases:
             with self.subTest(release=release):
@@ -3694,10 +3717,10 @@ class PrometheusSignalNoteTest(unittest.TestCase):
     README's command, next to the one of v3.4.3's notes."""
 
     def note(self, lead):
-        """The Upgrade note of the newest release that starts with these
-        words in bold, on one line. The words can go over several lines of
-        the file, which list_item doesn't take."""
-        version, text = newest_section()
+        """The Upgrade note of that release which starts with these words
+        in bold, on one line. The words can go over several lines of the
+        file, which list_item doesn't take."""
+        version, text = archive_release()
         found = []
         for item in re.split(r"^(?=- )", section(text, "Upgrade notes"), flags=re.M)[1:]:
             line = " ".join(item.split())
@@ -3734,7 +3757,7 @@ class PrometheusSignalNoteTest(unittest.TestCase):
     def test_no_upgrade_note_speaks_for_the_whole_release_without_saying_so(self):
         # A note that says that nothing changes on a cluster names what it
         # speaks of: the subsection lists what does change.
-        version, text = newest_section()
+        version, text = archive_release()
         self.assertNotIn("**Nothing changes on a cluster**", section(text, "Upgrade notes"))
         note = self.note("The made-up values of the tests, the fixtures and one example of the docs, the identifier "
                          "check, the screenshot tool and the seven images that left `docs/` change nothing on a "
@@ -3819,7 +3842,7 @@ class SshRangeDocsTest(unittest.TestCase):
                 self.assertNotRegex(" ".join(text.split()), r"`HeadNode/Ssh/AllowedIps` only|from that range only")
 
     def test_the_notes_say_how_to_see_and_narrow_it(self):
-        version, text = newest_section()
+        version, text = archive_release()
         blocks = fenced_blocks(text)
         self.assertEqual(blocks.count(SSH_RANGE_CHECK), 1)
         self.assertEqual(blocks.count(UPDATE_CLUSTER), 1)
@@ -3917,7 +3940,7 @@ class ArchiveTest(unittest.TestCase):
     """The source archive of a release, which every node downloads, leaves
     out the tests, the CI files and the screenshots (.gitattributes). It
     keeps every file that a node reads and every path that the docs name on
-    a node. Up to v3.6 the archive had the whole tree, 6.9 MB."""
+    a node. Up to v3.6.1 the archive had the whole tree, 6.9 MB."""
 
     def setUp(self):
         self.files = archive_files(tree_files())
