@@ -32,12 +32,12 @@ under Validation:
 
 | Platform | Operating system | Node | Record |
 |---|---|---|---|
-| ParallelCluster | Amazon Linux 2023, x86_64 | head or login node | (to be quoted from this release's Validation) |
-| ParallelCluster | Amazon Linux 2023, x86_64 | compute node | (to be quoted from this release's Validation) |
-| ParallelCluster | Amazon Linux 2023, x86_64 | GPU compute node | (to be quoted from this release's Validation) |
-| ParallelCluster | Amazon Linux 2023, x86_64, a kernel without the IPv6 address family | head or login node | (to be quoted from this release's Validation) |
-| AWS PCS | Amazon Linux 2023, x86_64 (the PCS sample AMI) | head or login node | (to be quoted from this release's Validation) |
-| AWS PCS | Amazon Linux 2023, x86_64 (the PCS sample AMI) | compute node | (to be quoted from this release's Validation) |
+| ParallelCluster | Amazon Linux 2023, x86_64 | head or login node | "ParallelCluster 3.16.4, Amazon Linux 2023, x86_64, native Slurm metrics, CloudWatch logs on, a static c6i.large compute node: created with v3.6.1 and upgraded in place" |
+| ParallelCluster | Amazon Linux 2023, x86_64 | compute node | "the same configuration with a static c6i.large compute node and a static g4dn.xlarge GPU node with a Tesla T4: created with this release from the README's quickstart" |
+| ParallelCluster | Amazon Linux 2023, x86_64 | GPU compute node | "the same configuration with a static c6i.large compute node and a static g4dn.xlarge GPU node with a Tesla T4: created with this release from the README's quickstart" |
+| ParallelCluster | Amazon Linux 2023, x86_64, a kernel without the IPv6 address family | head or login node | "a head node from an AMI whose kernel boots with `ipv6.disable=1`, no compute node: created with this release" |
+| AWS PCS | Amazon Linux 2023, x86_64 (the PCS sample AMI) | head or login node | "AWS PCS, Slurm 26.05, IPv6 networking, the AWS PCS sample AMI for Amazon Linux 2023: a c6i.large login node from a launch template, created with v3.6.1 and upgraded in place" |
+| AWS PCS | Amazon Linux 2023, x86_64 (the PCS sample AMI) | compute node | "a c6i.xlarge compute node from a launch template with this release's user data" |
 
 ## v3.6.1
 

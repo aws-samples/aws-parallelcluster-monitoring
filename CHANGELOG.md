@@ -833,6 +833,328 @@ whose reload of nginx doesn't take effect now fails.
   that it generates, from `--arch` or `--instance-type`. For an x86_64 AMI
   that is the template's type, as before.
 
+### Validation
+
+This release was validated live on 2026-12-30 in us-east-1, with
+ParallelCluster 3.16.4 and Slurm 25.11.9, and on AWS PCS, on ten clusters.
+Every ParallelCluster cluster had `Imds.Secured: true`. The head and login
+nodes were c6i.large, and c7g.large on arm64:
+
+- ParallelCluster 3.16.4, Amazon Linux 2023, x86_64, native Slurm metrics,
+  CloudWatch logs on, a static c6i.large compute node: created with v3.6.1
+  and upgraded in place;
+- ParallelCluster 3.16.4, Amazon Linux 2023, x86_64, the same configuration
+  with a static c6i.large compute node and a static g4dn.xlarge GPU node
+  with a Tesla T4: created with this release from the README's quickstart;
+- ParallelCluster 3.16.4, Amazon Linux 2023, arm64: a c7g.large head node
+  from ParallelCluster's image and a static c7g.large compute node from an
+  AMI that `build-ami.sh --arch arm64` built: created with this release;
+- ParallelCluster 3.16.4, Amazon Linux 2023, a head node from an AMI whose
+  kernel boots with `ipv6.disable=1`, no compute node: created with this
+  release. A cluster from the same AMI with v3.6.1 failed at its creation,
+  twice;
+- ParallelCluster 3.16.4, Amazon Linux 2023, no compute node: created with
+  v3.6.1, rebooted with `ipv6.disable=1` and upgraded there, and run again
+  with IPv6 back and with IPv6 switched off by a setting;
+- ParallelCluster 3.16.4, Ubuntu 22.04 with the Slurm exporter and Ubuntu
+  24.04 with native Slurm metrics and CloudWatch logs off, each with a
+  static c6i.large compute node: created with v3.6.1, and the head nodes
+  upgraded;
+- ParallelCluster 3.16.4, RHEL 9.9 with SELinux set to enforcing, native
+  Slurm metrics, no compute node: created with v3.6.1 and upgraded;
+- AWS PCS, Slurm 26.05, IPv6 networking, the AWS PCS sample AMI for Amazon
+  Linux 2023: a c6i.large login node from a launch template, created with
+  v3.6.1 and upgraded in place; a c6i.xlarge compute node from a launch
+  template with this release's user data; and a login node group in
+  standard configuration, whose login node installed this release from the
+  README's node lifecycle action.
+
+The commands of these notes, and the commands that this release adds to the
+README and the docs or changes there, ran as printed, by the cluster's
+default user on the nodes and from a workstation for the AWS CLI,
+`pcluster` and git commands, with the branch under test in place of vNEXT
+and the placeholders replaced. On the nodes they ran through AWS Systems
+Manager Run Command, and in a Session Manager session or over SSH from the
+cluster's compute node where a check below says so. The Verify and Check
+commands of v3.4.2 to v3.6.1 that the list below names ran the same way.
+The test fixtures were jobs that slept, so that the dashboards had data; a
+process that held `[::1]:443` on two test head nodes, and accepted nothing,
+for the reload of nginx that can't take effect; a kernel argument and a
+setting that took IPv6 away; Amazon RES discovery turned on, on one head
+node, with no desktop; and SELinux set to enforcing on the RHEL node, whose
+ParallelCluster image has it disabled. These checks passed:
+
+- **A kernel without the IPv6 address family.** On the head node from the
+  AMI whose kernel boots with `ipv6.disable=1`, the cluster's creation with
+  this release completed. The install logged the line of a kernel without
+  the family, with no warning and no error, and nginx held `0.0.0.0:80` and
+  `0.0.0.0:443` and no other socket on these ports. The web entry answered
+  over IPv4 on the node, at the node's address and through SSM port
+  forwarding, the 14 dashboards rendered, a re-run of the installer
+  reloaded nginx with the same file and made no container again, and after
+  a reboot nginx started by itself and answered 12 seconds after the boot.
+  With v3.6.1 on the same AMI, the creation failed twice. The second time
+  the head node was kept: its install log ended with the error line that
+  Fixed quotes, and its nginx container restarted in a loop. On the head
+  node of v3.6.1 that was rebooted with the kernel argument, the nginx
+  container restarted 12 times in three minutes. The upgrade command then
+  ended with `Done.` and the line of a container that is made again, the
+  landing page answered 0.12 seconds after the new container started, and
+  only the `nginx` and `grafana` containers were new. On both nodes the
+  Check printed two sockets and the line.
+- **Every other node listens as before.** On the head and login nodes whose
+  kernel has the address family, on Amazon Linux 2023, x86_64 and arm64, on
+  Ubuntu 22.04 and 24.04, on RHEL 9.9 and on AWS PCS, the installed
+  `nginx.conf` was the release's, byte for byte, and nginx held the four
+  sockets. With IPv6 switched off by `net.ipv6.conf.all.disable_ipv6=1`,
+  the install logged both families and nginx kept the four sockets. Back on
+  a kernel with the family, a re-run gave the file its two lines back. The
+  stack's listening sockets were those of v3.6.1: nginx on ports 80 and
+  443, node_exporter on port 9100, and Prometheus, cloudwatch-exporter and
+  the Slurm exporter on 127.0.0.1 only. Where a node was upgraded without a
+  reboot in between, on Amazon Linux 2023, Ubuntu and RHEL and on the AWS
+  PCS login node, its listening sockets were the same list before and after
+  the upgrade. From the compute node of each Ubuntu cluster, ports 80, 443
+  and 9100 of the head node took a connection and ports 9090, 9091, 9092,
+  9106 and 9400 refused it; on Ubuntu 24.04, where both were compared, the
+  open ports and the web entry's answers to that client were the same
+  before and after the upgrade. On AWS PCS with IPv6 networking, the web
+  entry answered the compute node over IPv6 as over IPv4, with the same 30
+  answers before and after the upgrade and on a login node that installed
+  this release first.
+- **A reload of nginx that doesn't take effect.** On a head node whose
+  nginx ran without the IPv6 listener of port 443, while the test process
+  held `[::1]:443`, v3.6.1's installer ended with `Done.` and `nginx
+  reloaded its configuration and certificate`, although nginx had logged
+  `bind() to [::]:443 failed (98: Address in use)` and `still could not
+  bind()` and kept its worker processes. In the same state, this release's
+  installer ended with exit status 1 and without `Done.`: it printed
+  nginx's log since the reload, the listeners with the test process among
+  them, and the error of Fixed, while nginx answered every probe with the
+  same processes. Run through the upgrade command, the error was in the
+  install log, where the Check and the README's commands of Troubleshooting
+  printed it, and the Check of the reload of Prometheus printed `0`. With
+  the test process gone, the same command ran to its end, and nginx had new
+  worker processes and its four sockets. The RHEL 9.9 head node showed the
+  same through the upgrade from v3.6.1: the README's command for the
+  installed release then printed this release's heading while the node
+  still reported v3.6.1, as Upgrading says. Where the reload took effect
+  and nginx's processes were read, on the upgraded ParallelCluster head
+  node, on the AWS PCS login node and on the node without the address
+  family, nginx had new worker processes under the same master process.
+- **The reload of Prometheus on Ubuntu.** On the head nodes with Ubuntu
+  22.04 and 24.04, v3.6.1's upgrade command, started by Run Command, ended
+  with the two lines of Fixed and exit status 1: the kernel logged
+  AppArmor's denial of the signal, and Prometheus's last reload time didn't
+  move. On Ubuntu 24.04 the same command ended the same way in an
+  interactive Session Manager shell, whose AppArmor label was the SSM
+  agent's. On Ubuntu 22.04 the reload command that the README printed up to
+  v3.6.1, started by Run Command, ended with `sh: 3: kill: Permission
+  denied` and exit status 1. This release's upgrade command ran to its end
+  through Run Command on Ubuntu 22.04 and in an interactive Session Manager
+  shell on Ubuntu 24.04: the Check printed `1`, only the `grafana`
+  container was new, Prometheus had the same process and a later reload
+  time, and the kernel logged no new denial. Over SSH on Ubuntu 22.04 it
+  ran to its end again, and made no container again. On both head nodes,
+  the re-run of the installer and the README's reload command then worked
+  in four ways each: through Run Command, in an interactive Session Manager
+  shell, as a Session Manager command without a terminal, and over SSH from
+  the compute node, where the shell's label was `unconfined`. After a
+  reboot, the five containers ran. The way round of v3.6.1's Known issues,
+  started by Run Command on the Ubuntu 24.04 head node of v3.6.1, ran to
+  its end and left no unit behind. On the RHEL 9.9 head node with SELinux
+  enforcing, the upgrade through Run Command, and the reload command
+  through Run Command and in an interactive Session Manager shell, did the
+  same, and the kernel logged no denial of a signal. On Amazon Linux 2023,
+  the upgrade ran through Run Command on ParallelCluster and on AWS PCS,
+  and the reload command through Run Command on AWS PCS and over SSH on
+  ParallelCluster. With the `prometheus` container stopped, the reload
+  command signaled nothing, printed its line and exited with status 1.
+- **The upgrade from v3.6.1.** On the ParallelCluster head node and on the
+  AWS PCS login node, the upgrade command ended without an error within
+  half a minute and recreated the `grafana` container, once: the four other
+  containers kept their IDs and start times, nginx had new worker processes
+  under the same master, and Prometheus reloaded in the same process. On
+  ParallelCluster the install's trace had the two `docker exec` commands of
+  the reloads, and no `docker kill` and no restart. Probed about four times
+  a second, the landing page and Prometheus answered every probe, and
+  Grafana's health endpoint was away for at most 3.7 and 3.9 seconds. Every
+  dashboard that Grafana lists, 14 on ParallelCluster and 13 on AWS PCS,
+  was opened in a browser through nginx, signed in as admin, before and
+  after the upgrade: none had an error badge. On ParallelCluster the 367
+  queries of their panels returned the same series before and after, but
+  for three that hold the head node's version. An hour after the upgrade,
+  past a change of the node's role key, the ParallelCluster head node's
+  containers had the same start times and no restart, and the credentials
+  files their owner, group and mode.
+- **What an upgrade leaves.** The upgraded head and login nodes held this
+  release's files, and v3.6.1's 163 files that the archive no longer has,
+  8.6 MB. The command of Upgrade notes deleted them and printed nothing, on
+  Amazon Linux 2023, on Ubuntu 22.04 and on AWS PCS, and the tree was then
+  that of a first install, with each of the 13 paths that the docs name on
+  a node.
+- **A first install from the smaller archive.** Nine nodes installed this
+  release at their first boot: the head nodes of the quickstart's cluster,
+  of the arm64 cluster and of the kernel without the address family, a CPU
+  and a GPU compute node, the arm64 compute node, the AWS PCS compute node
+  and two AWS PCS login nodes in standard configuration. Each install ended
+  with `Done.`, and each node held the archive's files, with those that the
+  installer renders, and none that left the archive, but the arm64 compute
+  node, whose AMI held v3.6.1's. The archive that GitHub served for the
+  branch under test held the 97 files of `git archive`, in 0.52 MB.
+- **The two reads.** On the ParallelCluster head node of v3.6.1 with its
+  policy, CloudTrail's event history had 3 refused
+  `ec2:DescribeAvailabilityZones` calls in every minute for 16 minutes,
+  then 5 in each of three minutes with Amazon RES discovery on, and one
+  refused `oam:ListSinks` call at the load of Cluster Logs. The AWS PCS
+  login node of v3.6.1 had 2 refused calls a minute for 18 minutes. The
+  Check printed `implicitDeny` twice for both roles. After the commands for
+  existing clusters, each policy's new version was the default, and the
+  Check printed `allowed` twice for the head node's role, and `allowed` and
+  `implicitDeny` for the login node's. AWS went on refusing the EC2 call
+  for three to five minutes after the update, and then answered it: on one
+  of the nodes nothing else was done meanwhile. On the nodes whose role had
+  this release's policy from their first boot, Prometheus made one call per
+  discovery within two seconds of its start, 3 on a ParallelCluster head
+  node, x86_64 and arm64, and 2 on an AWS PCS login node, and none
+  afterwards: for half an hour on the x86_64 head node and on the login
+  node, across the installer's own reload and a reload by hand, while the
+  discoveries refreshed once a minute. Grafana made 3 to 5 `oam:ListSinks`
+  calls within one second at the first load of Cluster Logs after its
+  start: 5 on each of the three head nodes of this release, and 3 on the
+  head node that went back to v3.6.1. It made none at a later load, on the
+  two nodes where the dashboard was loaded again. No login node's role made
+  that call. From the moment AWS answered the EC2 call, no call of the
+  stack's components was refused in the role session of the upgraded head
+  node, for 26 minutes, nor in those of the AWS PCS login nodes: the only
+  calls with an error code read a parameter that doesn't exist.
+- **Grafana Live.** On v3.6.1, right after every dashboard had been opened,
+  the Check counted 49 requests for the websocket on the ParallelCluster
+  head node and 44 on the AWS PCS login node. After the upgrade, and on the
+  head and login nodes that installed this release first, it printed `0`
+  and `0` after the same pages were opened: on Amazon Linux 2023, x86_64
+  and arm64, on Ubuntu 22.04 and 24.04, on RHEL 9.9 and on AWS PCS.
+- **The head node's SSH range.** `pcluster create-cluster --dryrun true`
+  refused the example configuration with its placeholder, with
+  `'<your-address-range>' is neither a valid CIDR nor a valid prefix-list`,
+  and accepted it with a range. On the cluster created from the quickstart,
+  whose configuration named its VPC's range, the notes' command printed
+  that range, the security group's other rule admitted the cluster's
+  compute nodes, and no rule admitted every address. `pcluster
+  update-cluster` with a narrower range completed in 4 minutes 22 seconds,
+  with the compute fleet and its jobs running, and the command then printed
+  the new range.
+- **The README's new sections.** The quickstart's create, status and
+  install-check commands created the cluster and printed what the section
+  says. Through the SSH tunnel of Access Grafana, opened as the default
+  user on a compute node that stood for a user's machine, the landing page,
+  Grafana's sign-in page and the admin's sign-in answered 200, Grafana's
+  API 401 without a sign-in and Prometheus 200, on ParallelCluster and on
+  AWS PCS: the forward listened on the loopback addresses only, and no
+  security group rule was added for it. The sequence of Troubleshooting for
+  a creation that fails ran with the cluster of v3.6.1 on the kernel
+  without the address family: the status command printed `"CREATE_FAILED"`,
+  a second create command was refused, the delete command removed the
+  cluster, and after a creation with `--rollback-on-failure false` the head
+  node stayed, with the error at the end of its install log. A run of
+  `post-install.sh` that ended at its download left the install log of the
+  run before, byte for byte. The commands of Uninstalling removed the stack
+  from a head node, a CPU and a GPU compute node of ParallelCluster and
+  from two AWS PCS login nodes. Docker and Slurm went on running, and so
+  did the jobs on ParallelCluster. Its commands for the account deleted the
+  policies and the password parameters, and IAM refused to delete a policy
+  that a role still had. Going back to v3.6.1 worked in the three ways of
+  Upgrading: with v3.6.1's command on the ParallelCluster head node and on
+  the AWS PCS login node from a launch template, and through the node
+  group's lifecycle action for the login node in standard configuration,
+  where the command on the node had stopped with `Cannot detect platform`.
+- **arm64.** `build-ami.sh --type cpu --os alinux2023 --arch arm64`, with
+  an image ID of its own, printed `build instance type: c7g.xlarge` and
+  built an AMI in 30 minutes, and ParallelCluster refused a second build
+  with the same image ID. The build baked v3.6.1, the latest release then.
+  The compute node from that AMI installed this release at its boot without
+  a package-manager call or an image pull, 188 seconds after its launch,
+  where an x86_64 node from ParallelCluster's image took 220 seconds with
+  v3.6.1, one node each. On the arm64 head node, the five containers ran
+  their pinned images as `linux/arm64`, the five targets of native Slurm
+  metrics were up, the 14 dashboards rendered, the cost collector priced
+  both c7g.large nodes, and this release's Checks and the Verify commands
+  of v3.6 and v3.6.1 printed what they print on x86_64.
+- **Compute nodes and the version alert.** The compute nodes of the
+  upgraded clusters stayed on v3.6.1 and kept reporting. After the upgrade
+  of the ParallelCluster head node, the versions query printed the head
+  node on this release and the compute node on v3.6.1, and
+  `MonitoringVersionSkew` was pending for that compute node. On the cluster
+  created with this release, the alert had no series.
+- **The checks of earlier releases.** On the upgraded ParallelCluster head
+  node, on the head node created with this release and on the upgraded AWS
+  PCS login node, the Verify commands of v3.4.2, v3.4.4, v3.4.5, v3.5, v3.6
+  and v3.6.1 printed what their notes describe, and so did v3.4.5's check
+  of the installed release and v3.6's query of the versions; on
+  ParallelCluster also v3.4.3's two checks, v3.4.4's check of Amazon RES
+  discovery and v3.6's checks of the proxy and of Prometheus's memory, on
+  the GPU node the GPU checks of v3.5 and v3.6, and on AWS PCS v3.6's check
+  of the metadata service. On the head nodes with Ubuntu and RHEL, v3.6.1's
+  Verify command and v3.6's check of HTTPS over IPv6 printed what they
+  print on Amazon Linux 2023.
+- **Tests.** On the build that the nodes installed, the installer harness
+  passed its 108 runs and the head node stack smoke test its 99 checks, on
+  a workstation and, the harness at its second attempt, on GitHub's
+  runners. There a registry refused one pull of an operating system image,
+  and the job took the image from its second registry and passed.
+
+Validation found no defect in the stack. Where these notes had worded a
+statement from the source or as expected, they now give what it measured:
+how often the two reads are made once the policy allows them, the minutes
+for which AWS still refuses the call after the policy's update, the refused
+calls of an AWS PCS login node and with Amazon RES discovery, the message
+of the earlier reload command on Ubuntu, and the interactive Session
+Manager shell, in which the error of the earlier releases was seen too. The
+first attempt of the harness on GitHub's runners failed in 1 of its 108
+runs, on an install that had waited for the locks as it should: that
+scenario no longer depends on the runner's speed (Tests and CI). No node
+runs it.
+
+Not validated live: a kernel without the IPv6 address family on Ubuntu,
+RHEL, Rocky Linux and Amazon Linux 2, on arm64 and on an AWS PCS login
+node, which the installer harness covers for Amazon Linux 2023 and Amazon
+Linux 2, and the installer's warning when it can't tell whether the kernel
+has the family; a reload of nginx that doesn't take effect on Ubuntu and on
+AWS PCS; on Ubuntu, this release's upgrade command as a Session Manager
+command without a terminal, the error of the earlier releases in such a
+command, the command of the Cognito guide, compute and GPU nodes on this
+release, and a login node of AWS PCS; on RHEL, compute nodes on this
+release, SSH, and an image that ships SELinux enforcing; Rocky Linux; the
+installer's error when `docker exec` can't send Prometheus's signal, which
+the unit tests cover; Grafana's `oam:ListSinks` call after an update of the
+policy alone, because the upgrade had recreated Grafana before Cluster Logs
+was loaded again; the two reads with Amazon RES discovery on AWS PCS; the
+check of the SSH range on a cluster without `AllowedIps`, which prints
+`0.0.0.0/0` by ParallelCluster's source: every cluster of the validation
+named a range; a cluster with an EC2 key pair; the SSH tunnel from a
+machine outside the VPC and with a browser; as printed, the README's
+commands for SSM port forwarding, for the compute nodes' policy and, on AWS
+PCS, for the Slurm settings and the login node's policy, which this release
+doesn't change: the validation's own scripts made the same calls, with
+their own ports and names; the 24 hours after which `MonitoringVersionSkew`
+fires; the steps of Uninstalling on an Amazon RES desktop, on a GPU node of
+AWS PCS, behind a proxy, with `--imds-root-only` and with the Pushgateway
+on, and its step for the cluster's configuration; an arm64 GPU node, whose
+AMI build passed ParallelCluster's dry run only, arm64 on AWS PCS and on
+other operating systems than Amazon Linux 2023, `--instance-type`, and an
+x86_64 AMI built with this release's `build-ami.sh`, whose two
+configurations passed the dry run; the source archive of a release's tag,
+which is checked when the release is published; the switch back to the
+Slurm exporter, whose corrected sentence rests on a measurement of v3.4.3;
+a real Amazon RES environment and Amazon RES discovery with desktops; FSx
+and EFS file systems, so the Storage dashboard had no data, and
+cloudwatch-exporter's `cloudwatch:GetMetricStatistics` call; GPUs other
+than the Tesla T4; a cluster behind a proxy; Amazon Cognito sign-in and the
+load balancer of `docs/public-access.md`; a node that is reachable from
+outside its VPC; ParallelCluster 3.14, 3.15 and 3.16.3, Amazon Linux 2 and
+a ParallelCluster login node pool with this release; and upgrades from
+releases before v3.6.1 in one step.
+
 ## v3.6.1 — 2026-12-30
 
 A security release: Grafana 13.3.4, which fixes eight CVEs that Grafana
