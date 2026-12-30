@@ -117,9 +117,10 @@
     docs/validation-matrix.md records, whose quote is in that release's
     notes.
   - The source archive that .gitattributes describes keeps every file that
-    the node-side code reads and every path that the docs name on a node,
-    and RELEASING.md names the checks that main requires by the jobs of
-    ci.yml.
+    the node-side code reads and every path that the docs name on a node.
+    RELEASING.md names the checks that main requires by the jobs of ci.yml,
+    and keeps the name and the date of a release in the making, which the
+    final commit of a release replaces in every other file.
 """
 import email.parser
 import glob
@@ -3413,6 +3414,13 @@ class ArchiveTest(unittest.TestCase):
 
 # The required checks of the repository's rules, as RELEASING.md lists them.
 REQUIRED_HEAD = "`main` requires these eight:"
+# The name and the date of a release until it is published, as RELEASING.md
+# gives them. The final commit of a release puts the version and the date in
+# place of both in every file that has them, but RELEASING.md. They are put
+# together here, so that this file is not one of those files, and a
+# RELEASING.md that lost them fails.
+NAME_IN_THE_MAKING = "v" + "NEXT"
+DATE_IN_THE_MAKING = "-".join(("YYYY", "MM", "DD"))
 
 
 class ReleasingDocsTest(unittest.TestCase):
@@ -3462,10 +3470,20 @@ class ReleasingDocsTest(unittest.TestCase):
             self.assertIn("`%s`" % name, prose)
 
     def test_the_release_in_the_making_and_its_snippets(self):
+        # RELEASING.md names the two placeholders as such, also once the
+        # CHANGELOG's first section is a published release's: the final
+        # commit of a release leaves this one file out.
         prose = " ".join(read(os.path.join(q.REPO, "RELEASING.md")).split())
-        self.assertIn("`## vNEXT — YYYY-MM-DD`", prose)
+        self.assertRegex(NAME_IN_THE_MAKING, A_RELEASE)
+        self.assertIn("**Its name is `%s`** until it is published." % NAME_IN_THE_MAKING, prose)
+        self.assertIn("`## %s — %s`" % (NAME_IN_THE_MAKING, DATE_IN_THE_MAKING), prose)
+        self.assertIn("**Every install snippet names `%s`,**" % NAME_IN_THE_MAKING, prose)
         self.assertIn("`SnippetPinTest`", prose)
-        self.assertIn("`git grep -n vNEXT`", prose)
+        self.assertIn("**The final commit** puts the version in place of `%s`, and the date in place of `%s`, in "
+                      "every file that `git grep -n %s` lists but this one, and changes nothing else."
+                      % (NAME_IN_THE_MAKING, DATE_IN_THE_MAKING, NAME_IN_THE_MAKING), prose)
+        self.assertIn("RELEASING.md keeps both placeholders", prose)
+        self.assertIn("`ReleasingDocsTest`", prose)
         self.assertRegex("v3.4", A_RELEASE)
         self.assertIn("A release has two numbers, such as `v3.6`, or three for a fix release, such as `v3.6.1`.",
                       prose)
