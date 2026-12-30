@@ -2310,11 +2310,11 @@ Each cell of this table has one of three values:
 |---|---|---|---|---|---|
 | ParallelCluster | Amazon Linux 2023, x86_64 | Validated: vNEXT | Validated: vNEXT | Validated: vNEXT | GPU nodes with a Tesla T4 |
 | ParallelCluster | Amazon Linux 2023, x86_64, a kernel without the IPv6 address family | Validated: vNEXT | Accepted, not validated | Accepted, not validated | A kernel booted with `ipv6.disable=1`: nginx listens on IPv4 only. Compute nodes run no nginx |
-| ParallelCluster | Amazon Linux 2023, arm64 | Accepted, not validated | Accepted, not validated | Accepted, not validated | Graviton instances. [`build-ami.sh --arch arm64`](docs/custom-ami.md) builds a custom AMI for them |
+| ParallelCluster | Amazon Linux 2023, arm64 | Validated: vNEXT | Validated: vNEXT | Accepted, not validated | Graviton instances: c7g.large nodes, the compute node from a custom AMI that [`build-ami.sh --arch arm64`](docs/custom-ami.md) built |
 | ParallelCluster | Amazon Linux 2 | Validated: v3.4.4 | Accepted, not validated | Accepted, not validated | ParallelCluster 3.14 and 3.15 only. Amazon Linux 2 reached its end of support on 2026-06-30 |
-| ParallelCluster | Ubuntu 24.04 | Validated: v3.6 | Validated: v3.6 | Validated: v3.6 | Validated after the release of v3.6, on ParallelCluster 3.16.4 |
-| ParallelCluster | Ubuntu 22.04 | Validated: v3.6 | Validated: v3.6 | Validated: v3.6 | Validated after the release of v3.6, on ParallelCluster 3.16.4. ParallelCluster's notes of 3.16.2 call it the last release that supports Ubuntu 22.04; 3.16.3 and 3.16.4 still offer it |
-| ParallelCluster | RHEL 9 | Validated: v3.6 | Validated: v3.6 | Validated: v3.6 | Validated after the release of v3.6, on ParallelCluster 3.16.4, with RHEL 9.9 |
+| ParallelCluster | Ubuntu 24.04 | Validated: vNEXT | Validated: v3.6 | Validated: v3.6 | Validated after the release of v3.6, on ParallelCluster 3.16.4; the head node again with vNEXT |
+| ParallelCluster | Ubuntu 22.04 | Validated: vNEXT | Validated: v3.6 | Validated: v3.6 | Validated after the release of v3.6, on ParallelCluster 3.16.4; the head node again with vNEXT. ParallelCluster's notes of 3.16.2 call it the last release that supports Ubuntu 22.04; 3.16.3 and 3.16.4 still offer it |
+| ParallelCluster | RHEL 9 | Validated: vNEXT | Validated: v3.6 | Validated: v3.6 | Validated after the release of v3.6, on ParallelCluster 3.16.4, with RHEL 9.9; the head node again with vNEXT, with SELinux enforcing |
 | ParallelCluster | Rocky Linux 9 | Accepted, not validated | Accepted, not validated | Accepted, not validated | |
 | ParallelCluster | RHEL 8, Rocky Linux 8 | Refused | Refused | Refused | |
 | AWS PCS | Amazon Linux 2023, x86_64 (the PCS sample AMI) | Validated: vNEXT | Validated: vNEXT | Accepted, not validated | |

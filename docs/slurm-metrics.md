@@ -51,11 +51,12 @@ snapshot, on AWS PCS and on ParallelCluster with native metrics. See
   Amazon Linux 2023, Ubuntu 24.04 and RHEL 9 head nodes on ParallelCluster
   3.16.3 (Slurm 25.11.8), and with v3.6 after its release on ParallelCluster
   3.16.4 (Slurm 25.11.9), there also with Ubuntu 22.04 through
-  [the switch](#enable-native-metrics): the notes of vNEXT in
+  [the switch](#enable-native-metrics), and with vNEXT on an arm64 head
+  node with Amazon Linux 2023: the notes of vNEXT in
   [CHANGELOG.md](../CHANGELOG.md) say what ran. Not validated:
-  ParallelCluster 3.15, arm64 head nodes, a cluster created with
-  `MetricsType` on Ubuntu 22.04, clusters with Slurm accounting or
-  memory-based scheduling, and large clusters.
+  ParallelCluster 3.15, a cluster created with `MetricsType` on Ubuntu
+  22.04, clusters with Slurm accounting or memory-based scheduling, and
+  large clusters.
 - **Amazon Linux 2023 on ParallelCluster 3.15** may serve no HTTP at all.
   ParallelCluster 3.16.0 fixed the dynamic linker's discovery of the
   http-parser library on Amazon Linux 2023, which slurmctld's HTTP listener
