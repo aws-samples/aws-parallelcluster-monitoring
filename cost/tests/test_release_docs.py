@@ -3124,6 +3124,19 @@ class TroubleshootingDocsTest(unittest.TestCase):
                 if merged:
                     self.assertTrue(is_quoted_from(line, self.messages))
 
+    def test_the_log_is_new_only_once_the_installer_starts(self):
+        # post-install.sh creates the log right before it starts the
+        # installer, after the arguments and the download of the tree. A
+        # run that ends before then leaves the log of the run before.
+        lines = [line.strip() for line in read(POST_INSTALL).split("\n")]
+        create = lines.index('install -m 0600 /dev/null "${LOG_FILE}"')
+        self.assertEqual(lines[create + 1], "INSTALLER_RAN=1")
+        self.assertLess(max(i for i, line in enumerate(lines) if line.startswith('tar xzf "${TARBALL}"')), create)
+        prose = " ".join(self.text.split())
+        self.assertIn("Each run of `post-install.sh` that gets as far as the installer starts the file anew. A run "
+                      "that ends before, at the download of the tree for example, leaves the file of the run before, "
+                      "and its error is only in the output of `post-install.sh`.", prose)
+
     def test_the_reload_line_names_the_container_that_the_installer_reloads(self):
         # reload_nginx names its container in the line of a reload command
         # that failed. The installer reloads the container nginx, which the

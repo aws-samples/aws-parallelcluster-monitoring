@@ -2360,7 +2360,10 @@ Stream 10.
 **Where the install writes.** `post-install.sh` writes the installer's
 messages and its full command trace to
 `/var/log/parallelcluster-monitoring-install.log` on the node, which only
-root can read. Each run of `post-install.sh` starts the file anew. A run of
+root can read. Each run of `post-install.sh` that gets as far as the
+installer starts the file anew. A run that ends before, at the download of
+the tree for example, leaves the file of the run before, and its error is
+only in the output of `post-install.sh`. A run of
 `installer/install.sh` alone, as the commands of this README that change a
 setting do, prints its messages and doesn't write the file. To read the
 installer's last messages without the trace, as the node's default user:
