@@ -466,7 +466,8 @@ no longer serves as pinned, or a pinned version that has a newer release.
 - The parts of the running stack that the smoke test leaves out, as said
   above, and anything that needs AWS: `cognito/setup-grafana-client.sh`,
   `parallelcluster-setup/build-ami.sh` and the scripts in `test-clusters/`.
-  Of `test-clusters/screenshots.js`, CI checks only that it parses.
+  Of `test-clusters/screenshots.js`, CI checks that it parses, and a unit
+  test checks its table of identifiers.
 - A real proxy, a real firewall rule for the instance metadata service and
   a real GPU: the harness checks the commands that the installer runs and
   the files that it writes for them.
