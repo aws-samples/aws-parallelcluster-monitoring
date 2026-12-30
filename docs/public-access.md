@@ -27,9 +27,9 @@ The installer generates a 4096-bit RSA cert valid for 10 years with
 these Subject Alternative Names (SANs):
 
 - `DNS.1 = localhost` — for SSM port-forward access
-- `DNS.2 = <private-hostname>` — for direct VPC access (e.g. `ip-10-3-7-74`)
+- `DNS.2 = <private-hostname>` — for direct VPC access (e.g. `ip-10-0-0-10`)
 - `IP.1 = 127.0.0.1` — loopback
-- `IP.2 = <private-ip>` — head node's VPC IP (e.g. `10.3.7.74`)
+- `IP.2 = <private-ip>` — head node's VPC IP (e.g. `10.0.0.10`)
 
 Your browser will still show a "not trusted" warning (self-signed), but
 the connection IS encrypted. Click through the warning or add an exception.
