@@ -3443,6 +3443,28 @@ class SupportTableTest(unittest.TestCase):
                 with self.subTest(row=cells[1]):
                     self.assertIn("Validated after the release of v3.6, on ParallelCluster 3.16.4", cells[5])
 
+    def test_the_matrix_says_which_nodes_of_v361_have_no_row(self):
+        # v3.6.1's Validation names head nodes with Ubuntu 22.04, on which
+        # it ran the checks of its Known issues and no other. The matrix
+        # gives them no row, and says so with the notes' own words: the
+        # README's cells of Ubuntu 22.04 name v3.6, whose validation ran the
+        # stack there.
+        sections, _ = changelog_sections()
+        validation = normalized(sections["v3.6.1"].split("\n### Validation\n", 1)[1])
+        words = "whose head nodes served the checks of Known issues"
+        self.assertIn("three clusters with ParallelCluster 3.16.3 and Ubuntu 22.04, created with v3.6, %s." % words,
+                      validation)
+        part = normalized(read(MATRIX).split("\n## v3.6.1\n", 1)[1].split("\n## ", 1)[0])
+        self.assertIn("The notes of v3.6.1 also record three ParallelCluster clusters with Ubuntu 22.04, \"%s\": the "
+                      "upgrade, which ended with an error when Run Command had started it, and its way round. That "
+                      "is no validation of the stack on Ubuntu 22.04, so these head nodes have no row." % words, part)
+        # What v3.6.1's notes say of those runs.
+        self.assertIn("On two of them, the upgrade command, started by Run Command, ended as Known issues says",
+                      validation)
+        rows = [records for release, _, records in matrix_sections() if release == "v3.6.1"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual([key for key in rows[0] if "Ubuntu" in key[1]], [])
+
     def test_each_release_from_v3_6_on_has_its_section(self):
         # A release adds its section when its Validation is written
         # (RELEASING.md). Without the section, the README's cells would go on

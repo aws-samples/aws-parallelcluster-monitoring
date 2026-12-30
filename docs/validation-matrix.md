@@ -50,6 +50,12 @@ Validation:
 | ParallelCluster | Amazon Linux 2023, x86_64 | compute node | "The cluster created with this release installed it on both nodes." |
 | AWS PCS | Amazon Linux 2023, x86_64 (the PCS sample AMI) | head or login node | "AWS PCS, Slurm 26.05, the AWS PCS sample AMI for Amazon Linux 2023, a login node and a static c6i.large compute node, both from launch templates with v3.6's user data: created with v3.6. The login node got the manual fix of Security, and then the upgrade" |
 
+The notes of v3.6.1 also record three ParallelCluster clusters with Ubuntu
+22.04, "whose head nodes served the checks of Known issues": the upgrade,
+which ended with an error when Run Command had started it, and its way
+round. That is no validation of the stack on Ubuntu 22.04, so these head
+nodes have no row.
+
 ## v3.6
 
 Recorded in the notes of [v3.6](../CHANGELOG.md#v36--2026-12-21), under
