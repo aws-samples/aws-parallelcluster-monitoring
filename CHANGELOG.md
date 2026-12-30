@@ -1,5 +1,36 @@
 # Changelog
 
+## vNEXT — YYYY-MM-DD
+
+A fix release, and the sections that the README was missing.
+
+Upgrade every ParallelCluster head node and AWS PCS login node.
+
+### Fixed
+
+- **Upgrade.** Run this release's installer on each ParallelCluster head
+  node and AWS PCS login node:
+
+  ```bash
+  tmp="$(mktemp)" &&
+      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+      sudo bash "${tmp}" vNEXT
+  ```
+
+  `latest` resolves to vNEXT once it is released.
+
+### Changed
+
+### Documentation
+
+### Tests and CI
+
+### Upgrade notes
+
+- **New clusters:** use the snippets of this release's README, which name
+  `vNEXT` in both the Script URL and Args, or `latest` to follow the
+  newest release.
+
 ## v3.6.1 — 2026-12-30
 
 A security release: Grafana 13.3.4, which fixes eight CVEs that Grafana
