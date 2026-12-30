@@ -2164,9 +2164,11 @@ sudo RES_ENVIRONMENT_NAME=<your-res-env-name> bash /opt/aws-parallelcluster-moni
 This adds a `res_instances` Prometheus scrape job that discovers every
 running instance tagged `res:EnvironmentName=<your-res-env-name>` and labels
 them `instance_name="RES"`. The installer reloads Prometheus itself, so the
-job takes effect without a manual restart. The head node's IAM role already
-has region-scoped `ec2:DescribeInstances`, so no IAM change is needed when
-RES is in the same region.
+job takes effect without a manual restart. The head node's policy already
+allows what EC2 service discovery reads in the cluster's Region,
+`ec2:DescribeInstances` and, from the release after v3.6.1,
+`ec2:DescribeAvailabilityZones`, so no IAM change is needed when RES is in
+the same region.
 
 The installer saves the name in
 `/etc/aws-parallelcluster-monitoring/res.env`. Every later run adds the job

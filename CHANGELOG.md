@@ -217,11 +217,12 @@ now fails.
   calls, which many accounts have, counts them.
   - **`ec2:DescribeAvailabilityZones`.** Prometheus's EC2 service discovery
     reads the Region's Availability Zones, to label each target with its
-    zone's ID, and after a refusal asks again at every refresh. With the
-    three EC2 discoveries of v3.6, that is 3 refused calls a minute, about
-    4,300 a day for one cluster; v3.5 and v3.4.5 refreshed every 10 s and
-    made 18 a minute, about 26,000 a day. On ParallelCluster head nodes and
-    AWS PCS login nodes alike.
+    zone's ID, and after a refusal asks again at every refresh: it has no
+    setting that leaves the zones out. With the three EC2 discoveries of
+    v3.6, that is 3 refused calls a minute, about 4,300 a day for one
+    cluster, and one discovery more with Amazon RES discovery on; v3.5 and
+    v3.4.5 refreshed every 10 s and made 18 a minute, about 26,000 a day. On
+    ParallelCluster head nodes and AWS PCS login nodes alike.
   - **`oam:ListSinks`.** Before each CloudWatch Logs query, Grafana's
     CloudWatch data source asks whether the account is a monitoring account
     of CloudWatch cross-account observability. The Cluster Logs dashboard of

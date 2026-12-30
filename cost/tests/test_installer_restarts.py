@@ -15,6 +15,7 @@ v3.6.1 an installer run ended there. These tests run
 reload_prometheus_load_rules with bash, stubs of docker and curl, and a
 stand-in process named prometheus, and install_changed on temp files.
 """
+import glob
 import os
 import re
 import shutil
@@ -484,7 +485,9 @@ class StaticTest(unittest.TestCase):
         # process from the installer's own shell, whose confinement the
         # kernel can hold against it.
         signals = []
-        for path in (COMMON_SH, INSTALL_SH, POST_INSTALL_SH):
+        files = sorted(glob.glob(os.path.join(q.REPO, "installer", "**", "*.sh"), recursive=True)) + [POST_INSTALL_SH]
+        self.assertGreaterEqual(len(files), 11)
+        for path in files:
             for line in q.read(path).split("\n"):
                 if line.lstrip().startswith("#"):
                     continue

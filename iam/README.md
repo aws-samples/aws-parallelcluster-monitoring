@@ -59,9 +59,10 @@ Up to v3.6.1 the policy had neither `ec2:DescribeAvailabilityZones` nor
 components go on without the answer, but AWS refused each call and
 CloudTrail recorded every refusal: Prometheus asked again at every refresh
 of its EC2 discovery, about 4,300 times a day on v3.6 and 26,000 times on
-v3.5, and Grafana at each load of Cluster Logs. A role that has the
-earlier policy goes on that way until you make the new document its
-default version, as [How to use it](#how-to-use-it) says.
+v3.5, and Grafana at each load of Cluster Logs. Neither has a setting that
+leaves its question out. A role that has the earlier policy goes on that
+way until you make the new document its default version, as
+[How to use it](#how-to-use-it) says.
 
 The policy has no AWS KMS statement. The installer creates the admin
 password as a SecureString under the account's default key for Parameter
@@ -399,7 +400,9 @@ IAM policy simulator (`aws iam simulate-custom-policy`):
   `implicitDeny`.
 
 The release notes of `v3.4.5`, in [CHANGELOG.md](../CHANGELOG.md), describe
-the checks of both policies on live clusters.
+the checks of both policies on live clusters. The checks above ran before
+the policies had `ec2:DescribeAvailabilityZones` and `oam:ListSinks`: the
+release that added them says in its notes how they were checked.
 
 For v3.0, which changed the EC2 statement, two checks of the actions that
 the cost collector calls passed on 2026-11-26:
