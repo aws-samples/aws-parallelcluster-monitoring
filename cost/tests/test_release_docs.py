@@ -131,6 +131,14 @@
     RELEASING.md names the checks that main requires by the jobs of ci.yml,
     and keeps the name and the date of a release in the making, which the
     final commit of a release replaces in every other file.
+  - The notes of the release after v3.6.1 name the version alert that
+    follows an upgrade of the head or login node alone, with what clears it
+    and the files of a compute node's install that the release left as they
+    were. They give the pace of the refused EC2 read where it was counted,
+    by the EC2 discoveries of each Prometheus configuration, and date the
+    IAM policies by the releases that first had them. The README's sentences
+    on what that release changed name the release, and its check of a node's
+    release says what the command reads.
 """
 import email.parser
 import glob
@@ -2803,9 +2811,41 @@ class UpgradingDocsTest(unittest.TestCase):
         self.assertEqual(blocks, [UPGRADE % {"version": version}, INSTALLED_RELEASE, LEFTOVERS])
         # The notes of the release print the same upgrade command first.
         self.assertEqual(fenced_blocks(newest_section()[1])[0], UPGRADE % {"version": version})
-        # The check of the installed release, as v3.4.5's notes print it.
+        # The check of a node's release, as v3.4.5's notes print it.
         self.assertEqual(fenced_blocks(read(README)).count(INSTALLED_RELEASE), 1)
         self.assertIn("`## %s` and the date of the release" % version, self.prose)
+
+    def test_the_check_names_the_release_whose_tree_the_node_has(self):
+        # The command reads the tree's CHANGELOG.md, and post-install.sh
+        # unpacks the tree before it starts the installer. So it names the
+        # new release also after an upgrade whose installer ended with an
+        # error, while the node reports the release of before: the section
+        # words it by what the command reads, as v3.4.5's notes do, and says
+        # where the install's end and the reported version show.
+        post_install = read(POST_INSTALL)
+        unpack = post_install.index('    tar xzf "${TARBALL}" -C "${MONITORING_HOME}" --strip-components 1\n')
+        installer = post_install.index('"${MONITORING_HOME}/installer/install.sh" \\\n')
+        self.assertLess(unpack, installer)
+        self.assertIn("\nwrite_version_metric\n", read(INSTALL_SH))
+        self.assertIn("To check which release's tree a head, login or compute node has:", self.prose)
+        self.assertIn("It prints the first release heading of the CHANGELOG that the node's last install or upgrade "
+                      "unpacked:", self.prose)
+        self.assertIn("It prints the first release heading of the CHANGELOG that the node's last install or upgrade "
+                      "unpacked:", " ".join(changelog_sections()[0]["v3.4.5"].split()))
+        self.assertIn("`post-install.sh` unpacks the tree before the installer runs, so the command names the new "
+                      "release also after an upgrade whose installer ended with an error.", self.prose)
+        self.assertIn("where the installer's last message is then `[monitoring-install] Done.` "
+                      "([Troubleshooting](#troubleshooting))", self.prose)
+        self.assertIn("After an install that succeeded, the last line is `[monitoring-install] Done.`.",
+                      " ".join(section(read(README), "Troubleshooting").split()))
+        self.assertIn("The version that the node reports, which only an install that succeeds writes, is under "
+                      "[Installed versions](#installed-versions).", self.prose)
+        self.assertIn("Every install that succeeds records the version that the node installed",
+                      " ".join(section(read(README), "Installed versions").split()))
+        for words in ("the release that a head, login or compute node installed", "the installed release",
+                      "on a node that installed this release"):
+            with self.subTest(words=words):
+                self.assertNotIn(words, self.prose)
 
     def test_the_settings_that_an_upgrade_keeps_are_the_installers(self):
         common = read(COMMON_SH)
@@ -2832,9 +2872,15 @@ class UpgradingDocsTest(unittest.TestCase):
         self.assertEqual(words[6:], list(EXPORT_IGNORED) + list(IMAGES_2020) + [PC2_EXAMPLE])
         self.assertEqual(tuple(sorted(archive_rules())), tuple(sorted(EXPORT_IGNORED)))
         # The notes of the release print the same block.
-        notes = archive_release()[1]
+        version, notes = archive_release()
         self.assertEqual(fenced_blocks(notes).count(LEFTOVERS), 1)
         self.assertEqual(fenced_blocks(read(README)).count(LEFTOVERS), 1)
+        # The section names the release from which the archive is smaller:
+        # every later release ships this README, where "this release" would
+        # be another one.
+        self.assertIn("From %s on, the source archive leaves out the tests, the CI files, `test-clusters/` and the "
+                      "screenshots of this README." % version, self.prose)
+        self.assertNotIn("From this release on", self.prose)
         # Both name the example that the release deleted, next to the
         # images: an upgraded node keeps a deleted file as it keeps a file
         # that the archive leaves out.
@@ -3178,6 +3224,21 @@ class TroubleshootingDocsTest(unittest.TestCase):
         self.assertIn("Each run of `post-install.sh` that gets as far as the installer starts the file anew. A run "
                       "that ends before, at the download of the tree for example, leaves the file of the run before, "
                       "and its error is only in the output of `post-install.sh`.", prose)
+
+    def test_what_earlier_releases_did_names_the_release_that_changed_it(self):
+        # The section says what the installers before the release after
+        # v3.6.1 did on an Ubuntu head node and on a kernel without the IPv6
+        # address family. It names that release: every later release ships
+        # this README, where "this release" would be another one.
+        version = archive_release()[0]
+        prose = " ".join(self.text.split())
+        self.assertIn("upgrade to %s or a later release, whose installer runs from there" % version, prose)
+        self.assertIn("on a kernel without it, where the releases before %s didn't start nginx." % version, prose)
+        self.assertIn("On a node whose nginx container restarts in a loop, as on such a kernel with a release before "
+                      "%s, the install also logs" % version, prose)
+        for words in ("this release", "before this one"):
+            with self.subTest(words=words):
+                self.assertNotIn(words, prose)
 
     def test_the_reload_line_names_the_container_that_the_installer_reloads(self):
         # reload_nginx names its container in the line of a reload command
@@ -3588,22 +3649,26 @@ class ParallelClusterVersionsDocsTest(unittest.TestCase):
         row = [line for line in section(read(README), "Supported platforms").split("\n")
                if line.startswith("| ParallelCluster 3.14–3.16 |")]
         self.assertEqual(len(row), 1)
-        self.assertIn("Validated live on 3.16.4 with this release, and with v3.6 after its release on Amazon Linux "
+        # The row names the release that wrote it and validated on 3.16.4,
+        # the release after v3.6.1: every later release ships this README,
+        # where "with this release" would claim that validation for another
+        # release.
+        version, notes = archive_release()
+        self.assertIn("Validated live on 3.16.4 with %s, and with v3.6 after its release on Amazon Linux "
                       "2023, Ubuntu 22.04 and 24.04 and RHEL 9; on 3.16.3 with the releases from v3.2 to v3.6.1. Of 3.14 "
                       "and 3.15, "
-                      "the last live run was v3.4.4's, on 3.15.1 with Amazon Linux 2.", row[0])
+                      "the last live run was v3.4.4's, on 3.15.1 with Amazon Linux 2." % version, row[0])
+        self.assertNotIn("this release", row[0])
         self.assertNotIn("Validated live on 3.16.3 (AL2023, Ubuntu 24.04)", row[0])
-        # "with this release": the release that wrote the row. Once its
-        # notes have their Validation subsection, what it validated live,
-        # before "Not validated live", names ParallelCluster 3.16.4. Without
-        # that, the row would go on claiming a version that the release
-        # didn't run.
-        version, notes = archive_release()
+        # Once the notes of that release have their Validation subsection,
+        # what it validated live, before "Not validated live", names
+        # ParallelCluster 3.16.4. Without that, the row would claim a version
+        # that the release didn't run.
         if "\n### Validation\n" in notes:
             validated = notes.split("\n### Validation\n", 1)[1].split("\nNot validated live", 1)[0]
             self.assertIn("ParallelCluster 3.16.4", validated,
-                          "the README's row says \"Validated live on 3.16.4 with this release\", and the Validation "
-                          "of %s doesn't record ParallelCluster 3.16.4" % version)
+                          "the README's row says \"Validated live on 3.16.4 with %s\", and the Validation of that "
+                          "release doesn't record ParallelCluster 3.16.4" % version)
         # Each release from v3.2 to v3.6.1, the one before that release, ran
         # on 3.16.3, and v3.4.4 also on 3.15.1 with Amazon Linux 2.
         sections, order = changelog_sections()

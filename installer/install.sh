@@ -431,10 +431,10 @@ case "${PLATFORM_NODE_TYPE}" in
         # Compose stops that Grafana, so nothing forwards to port 3000 once it
         # is free. /grafana/ answers 502 until the new Grafana listens.
         # An nginx container that restarts in a loop, as where nginx couldn't
-        # start (on a kernel without the IPv6 address family, up to this
-        # release), waits up to 60 s between two starts, and 'up -d' doesn't
-        # start it sooner: Compose makes it again, which starts it at once. It
-        # holds no port while it waits.
+        # start (on a kernel without the IPv6 address family, up to v3.6.1),
+        # waits up to 60 s between two starts, and 'up -d' doesn't start it
+        # sooner: Compose makes it again, which starts it at once. It holds no
+        # port while it waits.
         if [[ "$(docker inspect -f '{{.State.Status}}' nginx 2>/dev/null)" == restarting ]]; then
             log "The nginx container is restarting, as it does when nginx can't start: it is made again, so that it starts now with this run's configuration"
             docker compose -f "${MONITORING_HOME}/compose/head.yml" -p monitoring-head up -d --force-recreate nginx

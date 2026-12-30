@@ -1036,15 +1036,21 @@ cluster to this release:
 From a release older than the one before this, read the Upgrade notes of
 every release in between too: each says what its own upgrade changes.
 
-To check the release that a head, login or compute node installed:
+To check which release's tree a head, login or compute node has:
 
 ```bash
 grep -m 1 '^## v' /opt/aws-parallelcluster-monitoring/CHANGELOG.md
 ```
 
-It prints the heading of the installed release's section of
-CHANGELOG.md: `## vNEXT` and the date of the release, on a node that
-installed this release.
+It prints the first release heading of the CHANGELOG that the node's last
+install or upgrade unpacked: `## vNEXT` and the date of the release, once
+this release's tree is on the node. `post-install.sh` unpacks the tree
+before the installer runs, so the command names the new release also after
+an upgrade whose installer ended with an error. Whether the install
+finished shows in the install log, where the installer's last message is
+then `[monitoring-install] Done.` ([Troubleshooting](#troubleshooting)).
+The version that the node reports, which only an install that succeeds
+writes, is under [Installed versions](#installed-versions).
 
 **What an upgrade keeps:**
 
@@ -1076,8 +1082,8 @@ changes that you made there by hand go, and the containers whose
 definition the new release changes, which its notes name.
 
 **What an upgrade leaves:** the files of the tree that the new release no
-longer has. From this release on, the source archive leaves out the tests,
-the CI files, `test-clusters/` and the screenshots of this README. Seven
+longer has. From vNEXT on, the source archive leaves out the tests, the CI
+files, `test-clusters/` and the screenshots of this README. Seven
 images of 2020 that no page showed are gone from `docs/`, and so is
 `parallelcluster-setup/pcluster-template.config`, an example configuration
 for ParallelCluster 2. An upgrade from an earlier release keeps that
@@ -2272,7 +2278,7 @@ Health** shows the desktops' GPU faults when its Fleet selector is on RES.
 
 | Platform | Slurm Source | Notes |
 |----------|-------------|-------|
-| ParallelCluster 3.14–3.16 | Native OpenMetrics (slurmctld:6820) when slurmctld serves them ([3.15 and later, `MetricsType` set](#native-slurm-metrics-parallelcluster-315-and-later)); rivosinc/prometheus-slurm-exporter otherwise | AL2023, Ubuntu 22.04/24.04, RHEL 9; Amazon Linux 2 only on 3.14–3.15 (ParallelCluster 3.16 dropped it). Validated live on 3.16.4 with this release, and with v3.6 after its release on Amazon Linux 2023, Ubuntu 22.04 and 24.04 and RHEL 9; on 3.16.3 with the releases from v3.2 to v3.6.1. Of 3.14 and 3.15, the last live run was v3.4.4's, on 3.15.1 with Amazon Linux 2. The table below names the release of each operating system and node role |
+| ParallelCluster 3.14–3.16 | Native OpenMetrics (slurmctld:6820) when slurmctld serves them ([3.15 and later, `MetricsType` set](#native-slurm-metrics-parallelcluster-315-and-later)); rivosinc/prometheus-slurm-exporter otherwise | AL2023, Ubuntu 22.04/24.04, RHEL 9; Amazon Linux 2 only on 3.14–3.15 (ParallelCluster 3.16 dropped it). Validated live on 3.16.4 with vNEXT, and with v3.6 after its release on Amazon Linux 2023, Ubuntu 22.04 and 24.04 and RHEL 9; on 3.16.3 with the releases from v3.2 to v3.6.1. Of 3.14 and 3.15, the last live run was v3.4.4's, on 3.15.1 with Amazon Linux 2. The table below names the release of each operating system and node role |
 | AWS PCS (Slurm 25.11+) | Native OpenMetrics (slurmctld:6817) | Validated live on Slurm 25.11, and on 26.05 after an in-place upgrade. Both node group configurations: [standard configuration](#standard-configuration-node-lifecycle-actions) (node lifecycle actions) and [launch templates](#launch-template-configuration-user-data) (user data). Standard configuration validated live on Slurm 26.05 with login, CPU and GPU node groups on the PCS-ready DLAMI and a CPU node group on the AL2023 sample AMI. Clusters with IPv6 networking: Prometheus scrapes Slurm's metrics at the controller's IPv6 address, and nginx answers on port 443 over IPv6 as over IPv4 |
 | Amazon RES (VDI desktops) | n/a — not Slurm-managed | Add-on: desktops monitored as compute nodes via an existing ParallelCluster/PCS monitoring host; discovered by the `res:EnvironmentName` tag ([details](#2-run-the-exporters-on-the-res-desktops)). RES 2026.09 is its final release, which AWS supports until 2027-09-30: see [where Amazon RES stands](#monitoring-amazon-res-desktops) |
 
@@ -2436,7 +2442,7 @@ where its error shows, and how to let such a node join the cluster.
 | `nginx is not serving https://127.0.0.1/ after 60 s; another process may hold port 80 or 443` | nginx didn't start, or doesn't answer. The lines above it list the listeners on ports 80 and 443, and nginx's last log lines | Stop the process that holds the port, or take it out of the image, and run the installer again. The installer stops `apache2` itself where it holds one of these ports |
 | `nginx did not apply this run's configuration: it still runs the configuration and the certificate that it had before (no new worker process within 10 s of the reload). Its log since the reload is above. When another process holds port 80 or 443, stop it and run the installer again` | nginx took the reload, and kept the configuration of before: for example, another process holds an address that the new configuration listens on. nginx's log since the reload, with its `[emerg]` lines, and the listeners on ports 80 and 443 are above the line | Stop that process and run the installer again. Until then nginx serves what it served before the run |
 | `nginx did not reload: it still runs the configuration and the certificate it started with. See 'docker logs nginx'` | The reload command failed, for example on a configuration that nginx refuses | Read nginx's log, `sudo docker logs nginx` |
-| `Could not send SIGHUP to Prometheus (pid <pid>): 'docker exec prometheus kill -s HUP <pid>' failed, with the message above…` | Docker couldn't run `kill` in the `prometheus` container, which is how the installer has Prometheus load its configuration again. Prometheus keeps the configuration that it had. The line above is Docker's own message, or `kill`'s: for example, the container stopped at that moment | Read `sudo docker ps -a` and `sudo docker logs prometheus`, and run the installer again. A release from v3.4.2 to v3.6.1 ends with `Could not send SIGHUP to Prometheus (pid <pid>)`, after `kill: (<pid>) - Permission denied`, on an Ubuntu head node where Run Command started the installer; a command that Session Manager starts carries the same AppArmor label, so expect it there too: upgrade to this release, whose installer runs from there |
+| `Could not send SIGHUP to Prometheus (pid <pid>): 'docker exec prometheus kill -s HUP <pid>' failed, with the message above…` | Docker couldn't run `kill` in the `prometheus` container, which is how the installer has Prometheus load its configuration again. Prometheus keeps the configuration that it had. The line above is Docker's own message, or `kill`'s: for example, the container stopped at that moment | Read `sudo docker ps -a` and `sudo docker logs prometheus`, and run the installer again. A release from v3.4.2 to v3.6.1 ends with `Could not send SIGHUP to Prometheus (pid <pid>)`, after `kill: (<pid>) - Permission denied`, on an Ubuntu head node where Run Command started the installer; a command that Session Manager starts carries the same AppArmor label, so expect it there too: upgrade to vNEXT or a later release, whose installer runs from there |
 | `These containers of the monitoring stack don't stay up: <containers>. …` | A container restarts or has exited | [Failed installs on compute nodes](#failed-installs-on-compute-nodes) has this line, with what to do |
 | A line that names the memory limit of Prometheus's container | The kernel may have stopped Prometheus at its memory limit | [Prometheus memory use](#prometheus-memory-use) |
 | `The monitoring stack's containers were not started or updated: <image> could not be pulled from <registry> (see 'Network requirements' in README.md)` | An image pull failed, after its attempts | The attempts and their messages are in [Failed installs on compute nodes](#failed-installs-on-compute-nodes), the hosts in [Network requirements](#network-requirements), and the proxy in [Clusters behind a proxy](#clusters-behind-a-proxy) |
@@ -2450,13 +2456,13 @@ head or login node logs which address families nginx listens on:
   on a node whose kernel has the IPv6 address family, also where IPv6 is
   switched off by a setting;
 - `[monitoring-install] This node's kernel has no IPv6 address family (booted with ipv6.disable=1, for example): nginx listens on ports 80 and 443 over IPv4 only`
-  on a kernel without it, where releases before this one didn't start
+  on a kernel without it, where the releases before vNEXT didn't start
   nginx. The node answers over IPv4 as any other;
 - `[monitoring-install][WARN] Could not tell whether this node's kernel has the IPv6 address family (python3 exited with <status>): nginx keeps its IPv6 listeners, and doesn't start on a kernel without that family`
   when the installer's test of the address family fails in another way.
 
 On a node whose nginx container restarts in a loop, as on such a kernel
-before this release, the install also logs
+with a release before vNEXT, the install also logs
 `[monitoring-install] The nginx container is restarting, as it does when nginx can't start: it is made again, so that it starts now with this run's configuration`.
 To see the line on the address families, and the error of a reload that
 didn't take effect, on the head or login node:

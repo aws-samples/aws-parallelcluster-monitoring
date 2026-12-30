@@ -461,8 +461,8 @@ whose reload of nginx doesn't take effect now fails.
 - README:
   - new sections: "Requirements", for your workstation and for the nodes;
     "Upgrading", with what an upgrade keeps, replaces and leaves, the
-    check of the installed release and the way back to an earlier
-    release; "Troubleshooting", with where the install writes, a
+    check of the release whose tree a node has and the way back to an
+    earlier release; "Troubleshooting", with where the install writes, a
     ParallelCluster creation that fails and the lines that end an install;
     and "Uninstalling", for the cluster's configuration, the nodes and the
     account;

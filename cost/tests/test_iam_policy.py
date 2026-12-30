@@ -449,6 +449,11 @@ class GrafanaParametersTest(RenderCase):
                       "DescribeSpotPriceHistory", not_granted)
         self.assertIn("- Any action of CloudWatch cross-account observability (`oam:`) besides `oam:ListSinks`",
                       not_granted)
+        # The login node's row says since when its policy allows the read of
+        # the zones, by the release's place after v3.6.1: every later
+        # release ships the guide, where "this release" would be another one.
+        self.assertIn("which the login node's policy allows from the release after v3.6.1 on", guide)
+        self.assertNotIn("this release", guide)
 
     def test_the_statements_that_both_policies_have_are_the_same(self):
         head = dict((s["Sid"], s) for s in json.loads(q.read(HEAD.template))["Statement"])
