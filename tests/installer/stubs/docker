@@ -51,6 +51,12 @@
 #                    holds the memory limit of the prometheus container, in
 #                    bytes, as inspect prints it: 0 for a container without
 #                    a limit, as one that an earlier release started.
+#   nginx-reload-ignored
+#                    nginx keeps its configuration at a reload, as when
+#                    another process holds a listener of the new one: its
+#                    workers stay (see top), and it logs why (see logs).
+#   nginx-restarting the nginx container restarts in a loop, as where nginx
+#                    can't start: see inspect.
 #
 # Without fake-runtime, every call exits 127 until the OS bootstrap installs
 # the real CLI (/usr/bin/docker), so install.sh runs the bootstrap. Then:
@@ -81,6 +87,9 @@
 #                               "<project> DCGM_EXPORTER_IMAGE=<value>
 #                               DCGM_COUNTERS_FILE=<value>", with (unset)
 #                               for a variable that the call doesn't have.
+#                               An up with --force-recreate that names
+#                               nginx makes its container again (see
+#                               inspect).
 #   compose ... pull            exit 0, unless fail-compose-pull or
 #                               offline-network (the AMI build's pre-pull)
 #   compose ... rm --stop --force <service>
@@ -91,6 +100,11 @@
 #   pull [-q] <image>           prints the image, unless flaky-pull,
 #                               pull-down or pull-needs-proxy
 #   exec -i                     consumes stdin
+#   top nginx -eo pid,args      once an up started nginx, its processes as
+#                               docker top prints them: the master and two
+#                               workers, whose PIDs change at each
+#                               "exec nginx nginx -s reload", unless
+#                               nginx-reload-ignored. Before that, exit 1.
 #   inspect -f FORMAT prometheus
 #                               once the stand-in runs: its PID for
 #                               {{.State.Pid}}, 0 for {{.RestartCount}},
@@ -113,9 +127,19 @@
 #                               restart-wait names: restarting/12 at its
 #                               first N calls, then running/12. Exit 1 for
 #                               any other name.
+#   inspect -f '{{.State.Status}}' nginx
+#                               with nginx-restarting: restarting, and
+#                               running once an up made the container again.
+#                               Without it, nothing, as for a container that
+#                               doesn't exist yet.
 #   logs --tail <n> <name>      for the container that crash-loop names, on
 #                               stderr, the line that node_exporter logs
 #                               when its port is taken; else nothing
+#   logs --since <time> nginx   with nginx-reload-ignored, what nginx logs
+#                               when it can't bind a listener of a new
+#                               configuration, on stderr, where nginx's image
+#                               sends its error log, and a request on stdout,
+#                               where it sends the access log; else nothing
 #   kill [-s SIGNAL] <name>     sends the signal to the stand-in when the
 #                               name is prometheus, and adds the name to
 #                               /w/state/docker-kill: Docker records a
@@ -226,7 +250,7 @@ case "${1:-}" in
             echo "Server Version: 25.0.14 (stub, no daemon in the harness)"
         fi ;;
     compose)
-        file="" project="" seen_up=0 services=() skip=0
+        file="" project="" seen_up=0 services=() skip=0 recreate=0
         args=("${@:2}")
         for ((i = 0; i < ${#args[@]}; i++)); do
             a="${args[i]}"
@@ -235,6 +259,7 @@ case "${1:-}" in
                 -f) file="${args[i+1]:-}"; skip=1 ;;
                 -p) project="${args[i+1]:-}"; skip=1 ;;
                 --pull) skip=1 ;;
+                --force-recreate) recreate=1 ;;
                 -*) ;;
                 up) seen_up=1 ;;
                 *) if [[ "${seen_up}" == 1 ]]; then services+=("${a}"); fi ;;
@@ -273,6 +298,9 @@ case "${1:-}" in
                         && { [[ ${#services[@]} -eq 0 ]] || [[ " ${services[*]} " == *" prometheus "* ]]; }; then
                         start_standin || exit 1
                     fi
+                    if [[ "${recreate}" == 1 && " ${services[*]} " == *" nginx "* ]]; then
+                        touch "${S}/nginx-recreated"
+                    fi
                     # The containers that this up started.
                     if [[ -n "${project}" && -r "${file}" ]]; then
                         containers_of "${file}" "${services[@]}" >> "${S}/containers-${project}"
@@ -300,6 +328,18 @@ case "${1:-}" in
         done ;;
     exec)
         [[ " $* " == *" -i "* ]] && cat > /dev/null ;;
+    top)
+        name="${2:-}"
+        if [[ "${name}" != nginx ]] || ! started nginx; then
+            echo "Error response from daemon: No such container: ${name} (stub)" >&2
+            exit 1
+        fi
+        reloads=0
+        if [[ ! -f "${S}/nginx-reload-ignored" ]]; then
+            reloads="$(grep -c -x -F -- 'docker exec nginx nginx -s reload' "${S}/docker-calls" || true)"
+        fi
+        printf '%-20s%s\n' PID COMMAND 4100 'nginx: master process nginx -g daemon off;' \
+            "$((5000 + 2 * reloads))" 'nginx: worker process' "$((5001 + 2 * reloads))" 'nginx: worker process' ;;
     image)
         if [[ "${2:-}" == inspect ]] && ! has_image "${*: -1}"; then
             echo "Error response from daemon: No such image: ${*: -1} (stub: images-missing)" >&2
@@ -326,6 +366,12 @@ case "${1:-}" in
             else
                 echo running/12
             fi
+        elif [[ " $* " == *" {{.State.Status}} "* && "${name}" == nginx ]]; then
+            if [[ -f "${S}/nginx-restarting" && -f "${S}/nginx-recreated" ]]; then
+                echo running
+            elif [[ -f "${S}/nginx-restarting" ]]; then
+                echo restarting
+            fi
         elif [[ " $* " == *" {{.State.Status}}/{{.RestartCount}} "* && "${name}" != prometheus ]]; then
             started "${name}" || { echo "Error: No such object: ${name}" >&2; exit 1; }
             echo running/0
@@ -349,6 +395,10 @@ case "${1:-}" in
     logs)
         if crash_looping "${*: -1}"; then
             echo 'time=2026-01-01T00:00:00.000Z level=ERROR source=node_exporter.go:254 msg="listen tcp :9100: bind: address already in use" (stub: crash-loop)' >&2
+        elif [[ "${2:-}" == --since && "${*: -1}" == nginx && -f "${S}/nginx-reload-ignored" ]]; then
+            echo '127.0.0.1 - - [01/Jan/2026:00:00:00 +0000] "GET / HTTP/1.1" 200 1024 "-" "curl/8.0" "-" (stub: the access log)'
+            echo '2026/01/01 00:00:00 [emerg] 1#1: bind() to [::]:443 failed (98: Address in use) (stub: nginx-reload-ignored)' >&2
+            echo '2026/01/01 00:00:02 [emerg] 1#1: still could not bind() (stub: nginx-reload-ignored)' >&2
         fi ;;
     ps)
         if [[ " $* " == *" --format {{.Image}} "* ]]; then

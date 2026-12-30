@@ -204,6 +204,13 @@ case "${PLATFORM_NODE_TYPE}" in
         # copy of the template; on ParallelCluster an in-place re-run finds
         # the block as the last run left it.
         set_pushgateway "${pushgateway}"
+        # nginx's IPv6 listeners, only where the kernel has the IPv6
+        # address family: on a kernel without it, as one booted with
+        # ipv6.disable=1, nginx can't open them and doesn't start
+        # (kernel_has_ipv6_family, nginx_ipv6_listeners). Before the stack
+        # starts; a run on a kernel that has the family again restores them.
+        if kernel_has_ipv6_family; then nginx_ipv6=on; else nginx_ipv6=off; fi
+        nginx_ipv6_listeners "${MONITORING_HOME}/nginx/conf.d/nginx.conf" "${nginx_ipv6}"
         # Amazon RES (Research and Engineering Studio) VDI discovery — opt-in.
         # With a RES environment name, add the res_instances scrape job, so
         # RES desktops populate the RES Node List / Details dashboards. The
@@ -423,7 +430,17 @@ case "${PLATFORM_NODE_TYPE}" in
         # 127.0.0.1:3000, the new nginx proxies /grafana/ to the socket before
         # Compose stops that Grafana, so nothing forwards to port 3000 once it
         # is free. /grafana/ answers 502 until the new Grafana listens.
-        docker compose -f "${MONITORING_HOME}/compose/head.yml" -p monitoring-head up -d nginx
+        # An nginx container that restarts in a loop, as where nginx couldn't
+        # start (on a kernel without the IPv6 address family, up to this
+        # release), waits up to 60 s between two starts, and 'up -d' doesn't
+        # start it sooner: Compose makes it again, which starts it at once. It
+        # holds no port while it waits.
+        if [[ "$(docker inspect -f '{{.State.Status}}' nginx 2>/dev/null)" == restarting ]]; then
+            log "The nginx container is restarting, as it does when nginx can't start: it is made again, so that it starts now with this run's configuration"
+            docker compose -f "${MONITORING_HOME}/compose/head.yml" -p monitoring-head up -d --force-recreate nginx
+        else
+            docker compose -f "${MONITORING_HOME}/compose/head.yml" -p monitoring-head up -d nginx
+        fi
         docker compose \
             -f "${MONITORING_HOME}/compose/head.yml" \
             -p monitoring-head up -d

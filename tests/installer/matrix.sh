@@ -44,20 +44,20 @@ set -euo pipefail
 # <os> <role> <scenario>...
 PR_SET='
 al2023     pc-head       prebaked res-twice retention pushgateway fail-late fail-early offline-head logs credentials slurm-metrics
-al2023     pc-head       download-retry pull-retry stay-up imds-root-only proxy memory
+al2023     pc-head       download-retry pull-retry stay-up imds-root-only proxy memory no-inet6 nginx-reload
 al2023     pc-compute    prebaked latest-redirect latest-unresolvable fail-late fail-early download-retry pull-retry
 al2023     pc-compute    stay-up proxy
 al2023     pc-compute    offline-no-marker offline-latest offline-mismatch offline-runtime-down offline-continue
 al2023     pc-gpu        offline-gpu-no-toolkit gpu-options
 al2023     pcs-login     prebaked res-twice retention pushgateway fail-late credentials
-al2023     pcs-login     pcs-address role-tag stay-up imds-root-only memory
+al2023     pcs-login     pcs-address role-tag stay-up imds-root-only memory no-inet6
 al2023     pcs-compute   prebaked fail-late fail-early imds-root-only
 al2023     pcs-gpu       gpu-options
 al2023     pcsla-login   prebaked latest-redirect res-twice retention fail-late
 al2023     pcsla-login   pcs-address imds-root-only proxy
 al2023     pcsla-compute prebaked latest-unresolvable fail-late fail-early
 al2023     res-desktop   prebaked fail-late fail-early proxy
-al2        pc-head       prebaked retention memory
+al2        pc-head       prebaked retention memory no-inet6
 al2        pc-compute    latest-redirect fail-late opts offline-mismatch download-retry
 ubuntu2404 pc-head       slurm-metrics
 ubuntu2404 pcs-login     prebaked credentials

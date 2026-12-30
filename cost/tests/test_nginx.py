@@ -26,6 +26,7 @@ import tempfile
 import unittest
 
 from . import test_queries as q
+from .shell_sandbox import Sandbox
 from .test_units import shell_function
 
 NGINX_CONF = os.path.join(q.REPO, "nginx", "conf.d", "nginx.conf")
@@ -493,9 +494,12 @@ class SocketDirectoryTest(unittest.TestCase):
         composes = [i for i, line in enumerate(lines) if line.startswith("docker compose")]
         self.assertLess(lines.index("install_grafana_socket_dir"), composes[0])
         # nginx first, so that it proxies to the socket before an upgrade
-        # stops a Grafana that listens on 127.0.0.1:3000.
+        # stops a Grafana that listens on 127.0.0.1:3000: the two forms of
+        # its 'up -d' (ReloadNginxTest), one of which runs.
         nginx = lines.index('docker compose -f "${MONITORING_HOME}/compose/head.yml" -p monitoring-head up -d nginx')
-        self.assertEqual(nginx, composes[0])
+        recreate = lines.index('docker compose -f "${MONITORING_HOME}/compose/head.yml" -p monitoring-head '
+                               'up -d --force-recreate nginx')
+        self.assertEqual(sorted([recreate, nginx]), composes[:2])
         self.assertLess(nginx, lines.index("-p monitoring-head up -d"))
 
     def test_grafana_keeps_its_secrets_and_its_image_entrypoint(self):
@@ -1134,39 +1138,129 @@ class GrafanaSettingsTest(unittest.TestCase):
                 self.assertEqual(os.listdir(os.path.join(q.REPO, "grafana", name)), ["README.md"])
 
 
+# A stub docker for reload_nginx. It records each call in $STUB/docker.log.
+#   top <name> -eo pid,args     the processes of the container, as docker top
+#                               prints them: nginx's master, and its workers
+#                               as the n-th line of $STUB/workers gives them
+#                               at the n-th call, and the last line after
+#                               that. A PID with an s after it is a worker
+#                               of the earlier configuration that is
+#                               shutting down.
+#   exec <name> nginx -s reload exits with the status in $STUB/exec.rc, 0
+#                               without the file
+#   logs --since <time> <name>  what nginx logs when the new configuration
+#                               has a listener that another process holds:
+#                               the error log on stderr and a request of the
+#                               access log on stdout, where nginx's image
+#                               sends them
+RELOAD_DOCKER = r"""#!/bin/bash
+echo "$*" >> "${STUB}/docker.log"
+case "$1" in
+    top)
+        n="$(grep -c '^top ' "${STUB}/docker.log")"
+        workers="$(sed -n "${n}p" "${STUB}/workers")"
+        [[ -n "${workers}" ]] || workers="$(tail -n 1 "${STUB}/workers")"
+        printf '%-20s%s\n' PID COMMAND 1000 'nginx: master process nginx -g daemon off;'
+        for pid in ${workers}; do
+            if [[ "${pid}" == *s ]]; then
+                printf '%-20s%s\n' "${pid%s}" 'nginx: worker process is shutting down'
+            else
+                printf '%-20s%s\n' "${pid}" 'nginx: worker process'
+            fi
+        done ;;
+    exec)
+        exit "$(cat "${STUB}/exec.rc" 2>/dev/null || echo 0)" ;;
+    logs)
+        echo '127.0.0.1 - - [01/Jan/2026:00:00:00 +0000] "GET / HTTP/1.1" 200 1024 "-" "curl/8.0" "-"'
+        echo '2026/01/01 00:00:00 [emerg] 1#1: bind() to [::]:443 failed (98: Address in use)' >&2
+        echo '2026/01/01 00:00:02 [emerg] 1#1: still could not bind()' >&2 ;;
+esac
+"""
+# ss, for the listeners that reload_nginx prints: another process on [::]:443.
+RELOAD_SS = r"""#!/bin/bash
+echo "ss $*" >> "${STUB}/ss.log"
+echo 'LISTEN 0      511       [::]:443      [::]:*    users:(("other",pid=2000,fd=6))'
+"""
+RELOADED = "[monitoring-install] nginx reloaded its configuration and certificate\n"
+NOT_APPLIED = ("[monitoring-install][ERROR] nginx did not apply this run's configuration: it still runs the "
+               "configuration and the certificate that it had before (no new worker process within 10 s of the "
+               "reload). Its log since the reload is above. When another process holds port 80 or 443, stop it "
+               "and run the installer again\n")
+
+
 class ReloadNginxTest(unittest.TestCase):
-    """installer/common.sh's reload_nginx, with a stub docker first on PATH
-    that records its arguments and exits with the status that a test sets."""
+    """installer/common.sh's reload_nginx, with stubs of docker, ss and sleep
+    first on PATH. nginx -s reload exits 0 once it has signaled the running
+    nginx, also when nginx then keeps its configuration of before: the reload
+    took effect when the container has a new worker process."""
 
     def setUp(self):
-        self.dir = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.dir)
-        stub = os.path.join(self.dir, "docker")
-        with open(stub, "w") as f:
-            f.write('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$STUB_LOG"\nexit "$STUB_RC"\n')
-        os.chmod(stub, 0o755)
-        self.log = os.path.join(self.dir, "docker.log")
+        self.box = Sandbox(self)
+        self.box.stub("docker", RELOAD_DOCKER)
+        self.box.stub("ss", RELOAD_SS)
+        self.box.record("sleep")
 
-    def reload_nginx(self, status):
-        env = dict(os.environ, PATH=self.dir + os.pathsep + os.environ["PATH"],
-                   STUB_LOG=self.log, STUB_RC=str(status))
-        return subprocess.run(
-            ["bash", "-c", '. "$1/installer/common.sh" && reload_nginx', "_", q.REPO],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=env)
+    def reload_nginx(self, workers, *args, exec_rc=0):
+        self.box.write(os.path.join(self.box.state, "workers"), workers)
+        self.box.write(os.path.join(self.box.state, "exec.rc"), "%d\n" % exec_rc)
+        return self.box.run(["bash", "-c", '. "$1/installer/common.sh" && reload_nginx "${@:2}"', "_", q.REPO]
+                            + list(args))
 
     def test_reload(self):
-        result = self.reload_nginx(0)
+        # The workers of before shut down, and new ones serve.
+        result = self.reload_nginx("101 102\n101s 102s 201 202\n")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(q.read(self.log), "exec nginx nginx -s reload\n")
-        self.assertEqual(result.stdout, "[monitoring-install] nginx reloaded its configuration and certificate\n")
+        self.assertEqual(result.stdout, RELOADED)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(self.box.calls("docker"),
+                         ["top nginx -eo pid,args", "exec nginx nginx -s reload", "top nginx -eo pid,args"])
+        # The first look after the reload found them: no wait.
+        self.assertEqual(self.box.calls("sleep"), [])
+
+    def test_new_workers_after_a_while(self):
+        result = self.reload_nginx("101 102\n101 102\n101 102\n201 202\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, RELOADED)
+        self.assertEqual(self.box.calls("sleep"), ["sleep 0.5", "sleep 0.5"])
+        self.assertEqual(self.box.calls("docker")[1:], ["exec nginx nginx -s reload"] + ["top nginx -eo pid,args"] * 3)
+
+    def test_a_reload_that_did_not_take_effect_is_fatal(self):
+        # As when another process holds [::]:443 and the new configuration
+        # listens there: nginx keeps its workers, and logs why.
+        result = self.reload_nginx("101 102\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr, "".join((
+            "[monitoring-install][WARN] nginx's log since the reload:\n",
+            "2026/01/01 00:00:00 [emerg] 1#1: bind() to [::]:443 failed (98: Address in use)\n",
+            "2026/01/01 00:00:02 [emerg] 1#1: still could not bind()\n",
+            "[monitoring-install][WARN] listeners on ports 80 and 443:\n",
+            'LISTEN 0      511       [::]:443      [::]:*    users:(("other",pid=2000,fd=6))\n',
+            NOT_APPLIED)))
+        # A look at once, then one every 0.5 s for 10 s, and nginx's log
+        # since the time just before the reload.
+        calls = self.box.calls("docker")
+        self.assertEqual(calls[:2], ["top nginx -eo pid,args", "exec nginx nginx -s reload"])
+        self.assertEqual(calls[2:-1], ["top nginx -eo pid,args"] * 21)
+        self.assertRegex(calls[-1], r"^logs --since \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{9}Z nginx$")
+        self.assertEqual(self.box.calls("sleep"), ["sleep 0.5"] * 20)
+        self.assertEqual(self.box.calls("ss"), ["ss -Hltnp ( sport = :80 or sport = :443 )"])
 
     def test_a_failed_reload_is_fatal(self):
-        result = self.reload_nginx(1)
+        result = self.reload_nginx("101 102\n201 202\n", exec_rc=1)
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(q.read(self.log), "exec nginx nginx -s reload\n")
+        self.assertEqual(self.box.calls("docker"), ["top nginx -eo pid,args", "exec nginx nginx -s reload"])
         self.assertEqual(result.stdout, "")
         self.assertIn("[monitoring-install][ERROR] nginx did not reload: it still runs the configuration and "
-                      "the certificate it started with", result.stderr)
+                      "the certificate it started with. See 'docker logs nginx'", result.stderr)
+
+    def test_the_container_is_the_argument(self):
+        # The smoke test names its containers after its project.
+        result = self.reload_nginx("101 102\n201 202\n", "monitoring-smoke-1-pc-nginx")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.box.calls("docker"), ["top monitoring-smoke-1-pc-nginx -eo pid,args",
+                                                    "exec monitoring-smoke-1-pc-nginx nginx -s reload",
+                                                    "top monitoring-smoke-1-pc-nginx -eo pid,args"])
 
     def test_install_sh_reloads_once_nginx_serves(self):
         # After wait_for_nginx, so that nginx runs, and before
@@ -1175,6 +1269,124 @@ class ReloadNginxTest(unittest.TestCase):
         self.assertEqual(lines.count("reload_nginx"), 1)
         i = lines.index("wait_for_nginx")
         self.assertEqual(lines[i:i + 3], ["wait_for_nginx", "reload_nginx", "wait_for_prometheus"])
+
+    def test_install_sh_sets_the_ipv6_listeners_before_nginx_starts(self):
+        lines = [line.strip() for line in q.read(INSTALL_SH).split("\n")]
+        calls = [i for i, line in enumerate(lines) if line.startswith("nginx_ipv6_listeners ")]
+        self.assertEqual(calls, [lines.index(
+            'nginx_ipv6_listeners "${MONITORING_HOME}/nginx/conf.d/nginx.conf" "${nginx_ipv6}"')])
+        self.assertEqual(lines[calls[0] - 1],
+                         "if kernel_has_ipv6_family; then nginx_ipv6=on; else nginx_ipv6=off; fi")
+        self.assertLess(lines.index('set_pushgateway "${pushgateway}"'), calls[0])
+        composes = [i for i, line in enumerate(lines) if line.startswith("docker compose")]
+        self.assertLess(calls[0], composes[0])
+
+    def test_install_sh_makes_a_restarting_nginx_again(self):
+        # Docker waits up to 60 s before it starts a container again whose
+        # starts failed, and 'up -d' doesn't start it sooner.
+        lines = [line.strip() for line in q.read(INSTALL_SH).split("\n")]
+        recreate = [i for i, line in enumerate(lines) if "--force-recreate" in line]
+        self.assertEqual(len(recreate), 1)
+        i = recreate[0]
+        self.assertEqual(lines[i - 2:i + 4], [
+            """if [[ "$(docker inspect -f '{{.State.Status}}' nginx 2>/dev/null)" == restarting ]]; then""",
+            """log "The nginx container is restarting, as it does when nginx can't start: it is made again, so """
+            """that it starts now with this run's configuration\"""",
+            'docker compose -f "${MONITORING_HOME}/compose/head.yml" -p monitoring-head up -d --force-recreate nginx',
+            "else",
+            'docker compose -f "${MONITORING_HOME}/compose/head.yml" -p monitoring-head up -d nginx',
+            "fi"])
+        self.assertLess(i + 2, lines.index("-p monitoring-head up -d"))
+
+
+# The two IPv6 listen lines of nginx/conf.d/nginx.conf, and what
+# nginx_ipv6_listeners off makes of them.
+IPV6_LISTENS = ("  listen [::]:80 default_server;\n", "  listen [::]:443 ssl;\n")
+NO_INET6 = ("  #listen [::]:80 default_server; # no IPv6 address family on this node (nginx_ipv6_listeners)\n",
+            "  #listen [::]:443 ssl; # no IPv6 address family on this node (nginx_ipv6_listeners)\n")
+LISTENS_BOTH = "[monitoring-install] nginx listens on ports 80 and 443 over IPv4 and IPv6\n"
+LISTENS_IPV4 = ("[monitoring-install] This node's kernel has no IPv6 address family (booted with ipv6.disable=1, for "
+                "example): nginx listens on ports 80 and 443 over IPv4 only\n")
+NOT_THIS_RELEASE = ("[monitoring-install][ERROR] %s has no line 'listen [::]:80 default_server;' or 'listen [::]:443 "
+                    "ssl;', in either form: it is not the nginx.conf of this release\n")
+
+
+class NginxIpv6ListenersTest(unittest.TestCase):
+    """installer/common.sh's nginx_ipv6_listeners <nginx.conf> on|off, on a
+    copy of nginx/conf.d/nginx.conf. On a kernel without the IPv6 address
+    family, nginx can't open an IPv6 socket and doesn't start: off leaves the
+    two servers of the web entry with their IPv4 listeners, and on brings the
+    IPv6 ones back."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.conf = os.path.join(self.dir, "nginx.conf")
+        shutil.copyfile(NGINX_CONF, self.conf)
+        self.tree = q.read(NGINX_CONF)
+
+    def set_listeners(self, state):
+        return subprocess.run(
+            ["bash", "-c", '. "$1/installer/common.sh" && nginx_ipv6_listeners "$2" "$3"', "_", q.REPO,
+             self.conf, state],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+
+    def ipv4_only(self):
+        text = self.tree
+        for line, commented in zip(IPV6_LISTENS, NO_INET6):
+            self.assertEqual(text.count(line), 1)
+            text = text.replace(line, commented)
+        return text
+
+    def test_off(self):
+        for run in (1, 2):
+            with self.subTest(run=run):
+                result = self.set_listeners("off")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, LISTENS_IPV4, ""))
+                text = q.read(self.conf)
+                self.assertEqual(text, self.ipv4_only())
+                # The two servers of the web entry, each with its IPv4
+                # listener, and the same locations.
+                self.assertEqual(cnp.listens(text), [["80 default_server"], ["443 ssl"]])
+                self.assertEqual(cnp.proxy_targets(text), cnp.proxy_targets(self.tree))
+
+    def test_on_after_off_gives_back_the_trees_file(self):
+        self.assertEqual(self.set_listeners("off").returncode, 0)
+        for run in (1, 2):
+            with self.subTest(run=run):
+                result = self.set_listeners("on")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, LISTENS_BOTH, ""))
+                self.assertEqual(q.read(self.conf), self.tree)
+                self.assertEqual(cnp.check_listens(q.read(self.conf)), (ListenTest.WEB_ENTRY, []))
+
+    def test_on_leaves_the_trees_file_alone(self):
+        os.utime(self.conf, (1000000000, 1000000000))
+        before = os.stat(self.conf)
+        result = self.set_listeners("on")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, LISTENS_BOTH, ""))
+        self.assertEqual(q.read(self.conf), self.tree)
+        self.assertEqual(os.stat(self.conf).st_mtime_ns, before.st_mtime_ns)
+
+    def test_the_file_keeps_its_inode_and_mode(self):
+        os.chmod(self.conf, 0o640)
+        before = os.stat(self.conf)
+        self.assertEqual(self.set_listeners("off").returncode, 0)
+        after = os.stat(self.conf)
+        self.assertEqual((after.st_ino, stat.S_IMODE(after.st_mode)), (before.st_ino, 0o640))
+
+    def test_a_file_without_the_lines_dies(self):
+        # The nginx.conf of v3.5, which has no IPv6 listener on port 443,
+        # and a file of the operator's own.
+        for label, text in (("v3.5", self.tree.replace(IPV6_LISTENS[1], "")),
+                            ("another file", "server {\n  listen 8080;\n}\n")):
+            for state in ("on", "off"):
+                with self.subTest(file=label, state=state):
+                    with open(self.conf, "w") as f:
+                        f.write(text)
+                    result = self.set_listeners(state)
+                    self.assertEqual((result.returncode, result.stdout), (1, ""))
+                    self.assertEqual(result.stderr, NOT_THIS_RELEASE % self.conf)
+                    self.assertEqual(q.read(self.conf), text)
 
 
 if __name__ == "__main__":

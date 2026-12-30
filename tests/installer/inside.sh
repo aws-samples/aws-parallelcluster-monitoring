@@ -49,7 +49,9 @@
 #
 # After every install on a head or login role, the role's checks include how
 # the installer starts and reloads the stack (stack_checks): nginx starts
-# before the rest, nginx and Prometheus reload without a restart, no
+# before the rest, with the tree's nginx.conf and its IPv6 listeners (but in
+# the scenario no-inet6), nginx and Prometheus reload without a restart, the
+# reload of nginx gave it new worker processes, no
 # container is restarted, killed, stopped or removed (but the Pushgateway's,
 # through Compose, while the Pushgateway is off, which is the default), and
 # the node has Grafana's socket directory, the containers' AWS configuration
@@ -283,6 +285,33 @@
 #                        scenario runs the same check, on containers that
 #                        stay up: two reads of each, 10 s apart on a head
 #                        or login node and 3 s on a compute node.
+#   no-inet6             pc-head, pcs-login. Pre-baked runtime. A kernel
+#                        without the IPv6 address family, as one booted with
+#                        ipv6.disable=1: run.sh gives this scenario's
+#                        container the seccomp profile no-inet6.json, under
+#                        which every socket of the family fails with
+#                        EAFNOSUPPORT. The first boot ends with Done., logs
+#                        that nginx listens on ports 80 and 443 over IPv4
+#                        only, and leaves nginx.conf with its two IPv6
+#                        listen lines as comments, and two listen lines.
+#                        Then an upgrade of a node whose nginx restarts in
+#                        a loop (state/nginx-restarting), as nginx of every
+#                        earlier release does there: a post-install.sh
+#                        re-run reads nginx's state, logs why it makes the
+#                        container again, runs 'up -d --force-recreate
+#                        nginx' before the stack's 'up -d', and ends with
+#                        Done., with the same nginx.conf.
+#   nginx-reload         pc-head. Pre-baked runtime. A reload of nginx that
+#                        doesn't take effect (state/nginx-reload-ignored: its
+#                        workers stay, and it logs that it could not bind a
+#                        listener), as when another process holds one of
+#                        the new configuration's: the install fails, after
+#                        nginx's log since the reload, without its access
+#                        log, and the listeners on ports 80 and 443, with
+#                        the error that says so, and before Prometheus's
+#                        reload. nginx's workers were read 22 times, 0.5 s
+#                        apart after the reload. Then without the switch:
+#                        Done., and no wait.
 #   imds-root-only       pcs-login, pcsla-login, pc-head, pcs-compute.
 #                        Pre-baked runtime. post-install.sh
 #                        --imds-root-only. On the AWS PCS login roles the
@@ -610,6 +639,8 @@ LA_ROLE_SOURCE=default
 if [[ "${ROLE}" == pcsla-login ]]; then LA_GROUP=pcs_ng_lalogin01 LA_ROLE_SOURCE=--role; fi
 monitoring_node=0
 [[ "${node_type}" == head || "${node_type}" == login ]] && monitoring_node=1
+# Whether the kernel has the IPv6 address family: 0 in the scenario no-inet6.
+kernel_inet6=1
 
 case "${SCENARIO}" in
     default) fake_runtime=0 ;;
@@ -656,6 +687,12 @@ case "${SCENARIO}" in
     stay-up)
         [[ "${ROLE}" == pc-head || "${ROLE}" == pcs-login || "${ROLE}" == pc-compute ]] \
             || setup_error "stay-up needs pc-head, pcs-login or pc-compute"
+        fake_runtime=1 ;;
+    no-inet6)
+        [[ "${ROLE}" == pc-head || "${ROLE}" == pcs-login ]] || setup_error "no-inet6 needs pc-head or pcs-login"
+        kernel_inet6=0 fake_runtime=1 ;;
+    nginx-reload)
+        [[ "${ROLE}" == pc-head ]] || setup_error "nginx-reload needs pc-head"
         fake_runtime=1 ;;
     imds-root-only)
         [[ "${ROLE}" == pcs-login || "${ROLE}" == pcsla-login || "${ROLE}" == pc-head || "${ROLE}" == pcs-compute ]] \
@@ -800,13 +837,42 @@ version_checks() {
 # The Pushgateway choice that the installer saves (pushgateway_choice).
 PUSHGATEWAY_ENV=/etc/aws-parallelcluster-monitoring/pushgateway.env
 PUSHGATEWAY_RM="docker compose -f ${TREE}/compose/head.yml -p monitoring-head rm --stop --force pushgateway"
+# What the installer logs about nginx's listeners (nginx_ipv6_listeners),
+# and the comment that its IPv6 listen lines get on a kernel without the
+# IPv6 address family.
+LISTENS_BOTH='[monitoring-install] nginx listens on ports 80 and 443 over IPv4 and IPv6'
+LISTENS_IPV4="[monitoring-install] This node's kernel has no IPv6 address family (booted with ipv6.disable=1, for example): nginx listens on ports 80 and 443 over IPv4 only"
+NO_INET6_MARK=' # no IPv6 address family on this node (nginx_ipv6_listeners)'
+UP_NGINX="docker compose -f ${TREE}/compose/head.yml -p monitoring-head up -d nginx"
+UP_NGINX_AGAIN="docker compose -f ${TREE}/compose/head.yml -p monitoring-head up -d --force-recreate nginx"
+NGINX_TOP='docker top nginx -eo pid,args'
+# ipv4_only_conf: the tree's nginx.conf with its two IPv6 listen lines as
+# comments, as nginx_ipv6_listeners off leaves it.
+ipv4_only_conf() {
+    tar -xzf /w/tree.tar.gz -O tree/nginx/conf.d/nginx.conf | awk -v mark="${NO_INET6_MARK}" '
+        $0 == "  listen [::]:80 default_server;" || $0 == "  listen [::]:443 ssl;" { $0 = "  #" substr($0, 3) mark }
+        { print }'
+}
+# nginx_conf_is tree|ipv4-only: the installed nginx.conf holds those bytes.
+nginx_conf_is() {
+    local want
+    if [[ "$1" == tree ]]; then
+        want="$(tar -xzf /w/tree.tar.gz -O tree/nginx/conf.d/nginx.conf | sha256sum)"
+    else
+        want="$(ipv4_only_conf | sha256sum)"
+    fi
+    [[ -r "${TREE}/nginx/conf.d/nginx.conf" && "$(sha256sum < "${TREE}/nginx/conf.d/nginx.conf")" == "${want}" ]]
+}
 # Checks of the head and login stack after an install (log in ${LOG}): how
 # the installer starts nginx, reloads nginx and Prometheus, and what it
 # leaves on the node for Grafana's socket, the containers' AWS credentials
 # and the Slurm snapshot.
 stack_checks() {
     local up_nginx up_all reload removed listed f calls="${S}/docker-calls"
-    up_nginx="$(first_line "docker compose -f ${TREE}/compose/head.yml -p monitoring-head up -d nginx" "${calls}")"
+    # nginx's 'up -d', in either of the installer's forms: the second for a
+    # container that restarts in a loop (scenario no-inet6).
+    up_nginx="$(first_line "${UP_NGINX}" "${calls}")"
+    [[ -n "${up_nginx}" ]] || up_nginx="$(first_line "${UP_NGINX_AGAIN}" "${calls}")"
     listed="$(first_line "docker ps -a --no-trunc --filter label=com.docker.compose.project=monitoring-head --format {{.Image}}" "${calls}")"
     check "[${node_type}] docker-calls: the images of the stack's containers are listed before the first 'up -d'" \
         test -n "${listed}" -a "${listed:-0}" -lt "${up_nginx:-0}"
@@ -820,6 +886,23 @@ stack_checks() {
         test -n "${reload}" -a "${reload:-0}" -gt "${up_all:-0}"
     check "[${node_type}] log has 'nginx reloaded its configuration and certificate'" \
         has_text '[monitoring-install] nginx reloaded its configuration and certificate' "${LOG}"
+    # The reload took effect: the installer read nginx's worker processes
+    # before and after it (reload_nginx).
+    check "[${node_type}] docker-calls: '${NGINX_TOP}' comes before 'exec nginx nginx -s reload', and again after it" \
+        bash -c "grep -x -F -e '${NGINX_TOP}' -e 'docker exec nginx nginx -s reload' '${calls}' | tr '\n' ';' | grep -q -F '${NGINX_TOP};docker exec nginx nginx -s reload;${NGINX_TOP};'"
+    # nginx's IPv6 listeners: those of the tree where the kernel has the
+    # IPv6 address family, and none where it hasn't.
+    if [[ "${kernel_inet6}" == 1 ]]; then
+        check "[${node_type}] nginx/conf.d/nginx.conf is the tree's, byte for byte" nginx_conf_is tree
+        check "[${node_type}] log has '${LISTENS_BOTH}'" has_line "${LISTENS_BOTH}" "${LOG}"
+    else
+        check "[${node_type}] nginx/conf.d/nginx.conf is the tree's with its two IPv6 listen lines as comments" \
+            nginx_conf_is ipv4-only
+        check "[${node_type}] log has '${LISTENS_IPV4}'" has_line "${LISTENS_IPV4}" "${LOG}"
+    fi
+    if [[ ! -f "${S}/nginx-restarting" ]]; then
+        check_not "[${node_type}] docker-calls has no '--force-recreate'" grep -q -F -e '--force-recreate' "${calls}"
+    fi
     check "[${node_type}] log has 'Prometheus reloaded its configuration (SIGHUP), without a restart'" \
         has_text '[monitoring-install] Prometheus reloaded its configuration (SIGHUP), without a restart' "${LOG}"
     # The Pushgateway is off unless a run turned it on (scenario
@@ -2950,6 +3033,95 @@ scenario_stay_up() {
     fi
 }
 # ---------------------------------------------------------------------------
+# A kernel without the IPv6 address family, and a reload of nginx that
+# doesn't take effect
+# ---------------------------------------------------------------------------
+NGINX_AGAIN="[monitoring-install] The nginx container is restarting, as it does when nginx can't start: it is made again, so that it starts now with this run's configuration"
+NGINX_NOT_APPLIED="[monitoring-install][ERROR] nginx did not apply this run's configuration: it still runs the configuration and the certificate that it had before (no new worker process within 10 s of the reload). Its log since the reload is above. When another process holds port 80 or 443, stop it and run the installer again"
+# What the stubs give: the line of ss for another process on [::]:443, and
+# the two lines of nginx's error log.
+LISTENER_443='LISTEN 0      511                 [::]:443           [::]:*    users:(("other",pid=4343,fd=6))'
+BIND_FAILED='2026/01/01 00:00:00 [emerg] 1#1: bind() to [::]:443 failed (98: Address in use) (stub: nginx-reload-ignored)'
+STILL_NOT='2026/01/01 00:00:02 [emerg] 1#1: still could not bind() (stub: nginx-reload-ignored)'
+scenario_no_inet6() {
+    local conf="${TREE}/nginx/conf.d/nginx.conf" state recreate up_all
+    # The container's profile stands for the kernel.
+    if /usr/bin/python3 -c 'import socket; socket.socket(socket.AF_INET6, socket.SOCK_STREAM).close()' 2>/dev/null; then
+        setup_error "this container can open a socket of the IPv6 address family: run no-inet6 with run.sh, which gives it tests/installer/no-inet6.json"
+    fi
+    post_install boot localtest
+    check_rc "[no-inet6] boot: post-install" "${rc}" /w/boot.out /w/boot.err
+    check "[no-inet6] boot: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check_eq "[no-inet6] boot: listen lines of nginx.conf" "$(grep -c -E '^ *listen ' "${conf}")" 2
+    check_not "[no-inet6] boot: log has no '${LISTENS_BOTH}'" has_line "${LISTENS_BOTH}" "${LOG}"
+    check_not "[no-inet6] boot: log has no WARN line about the address family" has_text 'Could not tell whether' "${LOG}"
+    check_not "[no-inet6] boot: log has no '${NGINX_AGAIN}'" has_line "${NGINX_AGAIN}" "${LOG}"
+    role_checks
+    cp -f "${conf}" /w/nginx-boot.conf
+    # The upgrade of a node where nginx of an earlier release restarts in a
+    # loop: Docker waits up to 60 s between its starts.
+    touch "${S}/nginx-restarting"
+    : > "${S}/docker-calls"
+    post_install upgrade localtest
+    check_rc "[no-inet6] upgrade: post-install" "${rc}" /w/upgrade.out /w/upgrade.err
+    check "[no-inet6] upgrade: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check "[no-inet6] upgrade: log has '${NGINX_AGAIN}'" has_line "${NGINX_AGAIN}" "${LOG}"
+    state="$(first_line "docker inspect -f {{.State.Status}} nginx" "${S}/docker-calls")"
+    recreate="$(first_line "${UP_NGINX_AGAIN}" "${S}/docker-calls")"
+    up_all="$(first_line "docker compose -f ${TREE}/compose/head.yml -p monitoring-head up -d" "${S}/docker-calls")"
+    check "[no-inet6] upgrade: docker-calls: nginx's state, then '${UP_NGINX_AGAIN}', then the stack's 'up -d'" \
+        test -n "${state}" -a -n "${recreate}" -a -n "${up_all}" -a "${state:-0}" -lt "${recreate:-0}" -a "${recreate:-0}" -lt "${up_all:-0}"
+    check_eq "[no-inet6] upgrade: docker-calls: '${UP_NGINX_AGAIN}' calls" "$(count_text "${UP_NGINX_AGAIN}" "${S}/docker-calls")" 1
+    check_not "[no-inet6] upgrade: docker-calls has no '${UP_NGINX}'" has_line "${UP_NGINX}" "${S}/docker-calls"
+    check "[no-inet6] upgrade: nginx.conf is the one of the first boot" same_content /w/nginx-boot.conf "${conf}"
+    role_checks
+}
+scenario_nginx_reload() {
+    local log=/w/ignored-install.log warned emerg listeners failed
+    touch "${S}/nginx-reload-ignored"
+    echo "${LISTENER_443}" > "${S}/listeners"
+    : > "${S}/logger-calls"
+    : > "${S}/sleep-calls"
+    post_install ignored localtest
+    expect_fatal ignored 1
+    check "[nginx-reload] ignored: install log has '${NGINX_NOT_APPLIED}'" has_line "${NGINX_NOT_APPLIED}" "${log}"
+    check_not "[nginx-reload] ignored: install log has no 'nginx reloaded its configuration and certificate'" \
+        has_line '[monitoring-install] nginx reloaded its configuration and certificate' "${log}"
+    check_not "[nginx-reload] ignored: install log has no '[monitoring-install] Done.'" has_line '[monitoring-install] Done.' "${log}"
+    # In that order: nginx's log since the reload, its listeners, the error.
+    warned="$(first_line "[monitoring-install][WARN] nginx's log since the reload:" "${log}")"
+    emerg="$(first_line "${BIND_FAILED}" "${log}")"
+    listeners="$(first_line "[monitoring-install][WARN] listeners on ports 80 and 443:" "${log}")"
+    failed="$(first_line "${NGINX_NOT_APPLIED}" "${log}")"
+    check "[nginx-reload] ignored: log has nginx's log since the reload, its listeners, then the error" \
+        test -n "${warned}" -a -n "${emerg}" -a -n "${listeners}" -a -n "${failed}" \
+            -a "${warned:-0}" -lt "${emerg:-0}" -a "${emerg:-0}" -lt "${listeners:-0}" -a "${listeners:-0}" -lt "${failed:-0}"
+    check "[nginx-reload] ignored: then nginx's 'still could not bind()'" has_line_after "${STILL_NOT}" "${log}" "${emerg}"
+    check "[nginx-reload] ignored: then the line of ss for the process on [::]:443" has_line_after "${LISTENER_443}" "${log}" "${listeners}"
+    check_not "[nginx-reload] ignored: install log has no line of nginx's access log" has_text '(stub: the access log)' "${log}"
+    check "[nginx-reload] ignored: docker-calls has 'logs --since <time> nginx'" \
+        grep -q -x -E 'docker logs --since [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{9}Z nginx' "${S}/docker-calls"
+    check_eq "[nginx-reload] ignored: docker-calls: 'exec nginx nginx -s reload' calls" \
+        "$(grep -c -x -F 'docker exec nginx nginx -s reload' "${S}/docker-calls" || true)" 1
+    check_eq "[nginx-reload] ignored: docker-calls: '${NGINX_TOP}' calls (one before the reload, 21 after)" \
+        "$(grep -c -x -F "${NGINX_TOP}" "${S}/docker-calls" || true)" 22
+    check_eq "[nginx-reload] ignored: sleep-calls: 'sleep 0.5' calls" "$(grep -c -x -F 'sleep 0.5' "${S}/sleep-calls" || true)" 20
+    check_not "[nginx-reload] ignored: Prometheus did not reload (the install ended before)" \
+        has_text 'Prometheus reloaded its configuration' "${log}"
+    # The other process is gone: the reload takes effect.
+    rm -f "${S}/nginx-reload-ignored" "${S}/listeners"
+    : > "${S}/logger-calls"
+    : > "${S}/sleep-calls"
+    : > "${S}/docker-calls"
+    post_install fixed localtest
+    check_rc "[nginx-reload] fixed: post-install" "${rc}" /w/fixed.out /w/fixed.err
+    check "[nginx-reload] fixed: install log ends with '[monitoring-install] Done.'" ends_done "${LOG}"
+    check_eq "[nginx-reload] fixed: sleep-calls: 'sleep 0.5' calls" "$(grep -c -x -F 'sleep 0.5' "${S}/sleep-calls" || true)" 0
+    check_eq "[nginx-reload] fixed: docker-calls: '${NGINX_TOP}' calls" "$(grep -c -x -F "${NGINX_TOP}" "${S}/docker-calls" || true)" 2
+    check_not "[nginx-reload] fixed: docker-calls has no 'logs --since'" grep -q -E '^docker logs --since ' "${S}/docker-calls"
+    role_checks
+}
+# ---------------------------------------------------------------------------
 # --imds-root-only: only root reaches the instance metadata service
 # ---------------------------------------------------------------------------
 IMDS_SCRIPT=/usr/local/bin/monitoring-imds-root-only.sh
@@ -3593,6 +3765,8 @@ case "${SCENARIO}" in
     pcs-address)            scenario_pcs_address ;;
     role-tag)               scenario_role_tag ;;
     stay-up)                scenario_stay_up ;;
+    no-inet6)               scenario_no_inet6 ;;
+    nginx-reload)           scenario_nginx_reload ;;
     imds-root-only)         scenario_imds_root_only ;;
     proxy)                  scenario_proxy ;;
     gpu-options)            scenario_gpu_options ;;

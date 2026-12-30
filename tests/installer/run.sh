@@ -27,7 +27,7 @@
 #             opts | retention | pushgateway | logs | credentials |
 #             slurm-metrics | download-retry | pull-retry | apt-lock |
 #             pcs-address | role-tag | stay-up | imds-root-only | proxy |
-#             memory | gpu-options |
+#             memory | gpu-options | no-inet6 | nginx-reload |
 #             bake | offline-boot | baked-default | offline-no-marker |
 #             offline-latest | offline-mismatch | offline-head |
 #             offline-runtime-down | offline-gpu-no-toolkit |
@@ -39,6 +39,11 @@
 # network.
 # Every other run has none (--network none). No run publishes a port, mounts
 # the Docker socket or is privileged.
+# The container of the scenario no-inet6 runs under the seccomp profile
+# no-inet6.json in place of Docker's default one: every socket of the IPv6
+# address family fails with EAFNOSUPPORT, as on a kernel booted with
+# ipv6.disable=1, and the profile allows every other call. No other run
+# has it.
 #
 # Environment:
 #   LOGS_DIR=<dir>       copy the run's outputs there: what each installer
@@ -112,11 +117,13 @@ echo "${COMPOSE_VERSION}" > "${work}/state/compose-version"
 echo "${SLURM_EXPORTER_URL}" > "${work}/state/slurm-exporter-url"
 
 network="$(scenario_network "${scenario}")"
+seccomp=()
+if [[ "${scenario}" == no-inet6 ]]; then seccomp=(--security-opt "seccomp=${HARNESS_DIR}/no-inet6.json"); fi
 prepared="$(ensure_prepared_image "${os}" "$(image_flavor "${role}" "${scenario}")")"
 echo "# installer test: tree=${TREE_LABEL} os=${os} image=${image} network=${network} role=${role} scenario=${scenario}"
 rc=0
 docker run --rm --name "${name}" --label monitoring-installer-test=1 --network "${network}" \
-    -e ROLE="${role}" -e SCENARIO="${scenario}" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+    ${seccomp[@]+"${seccomp[@]}"} -e ROLE="${role}" -e SCENARIO="${scenario}" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
     -v "${HARNESS_DIR}:/t:ro" -v "${work}:/w" \
     -v "${COMPOSE_FILE}:/cache/docker-compose-linux-x86_64:ro" \
     -v "${SLURM_EXPORTER_FILE}:/cache/prometheus-slurm-exporter_linux_amd64.tar.gz:ro" \

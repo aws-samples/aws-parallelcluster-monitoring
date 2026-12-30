@@ -1,6 +1,7 @@
 """Functions of installer/common.sh that decide something on their own.
 
   pick_os_script, detect_os     which OS script installs Docker
+  kernel_has_ipv6_family        whether nginx can listen on IPv6
   prometheus_retention_size     the size cap on Prometheus data
   prometheus_memory_limit       the memory limit of the prometheus container
   set_scrape_block              the marked blocks of scrape jobs
@@ -51,6 +52,8 @@ import io
 import os
 import re
 import stat
+import subprocess
+import sys
 import tarfile
 import unittest
 
@@ -177,6 +180,80 @@ class OsScriptTest(CommonCase):
                                ("unknown", "unknown")):
             with self.subTest(os="%s %s" % (os_id, version)):
                 self.assertEqual(self.pick(os_id, version), "\n")
+
+
+# A stub of /usr/bin/python3: writes its arguments to $STUB/python3.args,
+# each followed by a NUL, and exits with the status in $STUB/python3.rc.
+PYTHON3_PROBE = r'''#!/bin/bash
+printf '%s\0' "$@" > "${STUB}/python3.args"
+exit "$(cat "${STUB}/python3.rc")"
+'''
+IPV6_FAMILY_UNKNOWN = ("[monitoring-install][WARN] Could not tell whether this node's kernel has the IPv6 address "
+                       "family (python3 exited with %d): nginx keeps its IPv6 listeners, and doesn't start on a kernel "
+                       "without that family\n")
+# Code that comes before the probe, when this Python runs it: socket.socket
+# gives a socket, or raises OSError with an errno, as the kernel would.
+FAKE_SOCKET = '''import errno, socket, sys
+def fake(family, kind, *args, **kwargs):
+    if (family, kind) != (socket.AF_INET6, socket.SOCK_STREAM):
+        sys.exit(2)
+    if %s:
+        raise OSError(%s, "stub")
+    class Socket:
+        def close(self):
+            pass
+    return Socket()
+socket.socket = fake
+'''
+
+
+class Ipv6FamilyTest(CommonCase):
+    """kernel_has_ipv6_family: whether the kernel has the IPv6 address family,
+    from a socket of that family that /usr/bin/python3 asks for. A kernel
+    booted with ipv6.disable=1 has none, and nginx can't open its IPv6
+    listeners there. The probe exits 0 with the family, and 97 for
+    EAFNOSUPPORT alone; any other status is not known: one warning, and the
+    listeners stay."""
+
+    def setUp(self):
+        super().setUp()
+        self.box.relocate(["installer/common.sh"], ["/usr/bin/python3"])
+        self.box.write(self.box.path("/usr/bin/python3"), PYTHON3_PROBE, 0o755)
+
+    def probe(self, status):
+        self.state("python3.rc", "%d\n" % status)
+        return self.bash("if kernel_has_ipv6_family; then echo has; else echo has not; fi\n", tree=self.box.tree)
+
+    def test_the_family_is_there(self):
+        result = self.probe(0)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "has\n", ""))
+
+    def test_the_family_is_not_there(self):
+        result = self.probe(97)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "has not\n", ""))
+
+    def test_any_other_status_warns_and_keeps_the_listeners(self):
+        for status in (1, 3, 126, 127):
+            with self.subTest(status=status):
+                result = self.probe(status)
+                self.assertEqual((result.returncode, result.stdout), (0, "has\n"), result.stderr)
+                self.assertEqual(result.stderr, IPV6_FAMILY_UNKNOWN % status)
+
+    def test_the_probe(self):
+        # The code that the function gives python3, run by this Python with
+        # a socket call that answers as the kernel does.
+        self.probe(0)
+        argv = q.read(os.path.join(self.box.state, "python3.args")).split("\0")[:-1]
+        self.assertEqual(len(argv), 2)
+        self.assertEqual(argv[0], "-c")
+        for label, raises, errno_name, status in (("a kernel with the family", "False", "0", 0),
+                                                  ("ipv6.disable=1", "True", "errno.EAFNOSUPPORT", 97),
+                                                  ("another error", "True", "errno.EPERM", 1)):
+            with self.subTest(case=label):
+                result = subprocess.run([sys.executable, "-c", FAKE_SOCKET % (raises, errno_name) + argv[1]],
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(result.stdout, "")
 
 
 # /etc/os-release, as the operating systems write it.

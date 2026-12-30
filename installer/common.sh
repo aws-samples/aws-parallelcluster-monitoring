@@ -768,14 +768,118 @@ wait_for_nginx() {
 # files change. Without a reload, an in-place upgrade or a re-run would leave
 # nginx serving the configuration and the certificate it started with: after
 # an upgrade from v3.4 or earlier, a configuration that still proxies
-# /slurmexporter/ to a port nothing in the stack serves. So a failed reload
-# is fatal. nginx -s reload parses the configuration before it signals the
-# running nginx, so an invalid file fails here, and nginx keeps serving.
+# /slurmexporter/ to a port nothing in the stack serves. So a reload that
+# fails, or doesn't take effect, is fatal:
+#   reload_nginx [<container>]   (default: nginx)
+# nginx -s reload parses the configuration before it signals the running
+# nginx, so an invalid file fails there, and nginx keeps serving. Once it has
+# signaled, it exits 0, and the running nginx can still keep its old
+# configuration: when it can't open a listener of the new one, because
+# another process holds the address, it logs "bind() to ... failed" and
+# "still could not bind()", and goes on as before. nginx applies a new
+# configuration with new worker processes, so the reload took effect when the
+# container has a worker process that it didn't have before the reload. The
+# function looks at once, and again every 0.5 s for 10 s. Without a new
+# worker, it prints nginx's log since the reload and the listeners on ports
+# 80 and 443, and fails.
 # ---------------------------------------------------------------------------
 reload_nginx() {
-    docker exec nginx nginx -s reload \
-        || die "nginx did not reload: it still runs the configuration and the certificate it started with. See 'docker logs nginx'"
-    log "nginx reloaded its configuration and certificate"
+    local c="${1:-nginx}" before after since look
+    before="$(nginx_worker_pids "${c}")" || before=""
+    since="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+    docker exec "${c}" nginx -s reload \
+        || die "nginx did not reload: it still runs the configuration and the certificate it started with. See 'docker logs ${c}'"
+    for look in $(seq 1 21); do
+        after="$(nginx_worker_pids "${c}")" || after=""
+        if [[ -n "$(LC_ALL=C comm -13 <(printf '%s\n' "${before}") <(printf '%s\n' "${after}"))" ]]; then
+            log "nginx reloaded its configuration and certificate"
+            return 0
+        fi
+        if [[ "${look}" -lt 21 ]]; then sleep 0.5; fi
+    done
+    # nginx's image sends the error log to the container's stderr and the
+    # access log to its stdout, which is left out.
+    warn "nginx's log since the reload:"
+    docker logs --since "${since}" "${c}" >/dev/null || true
+    warn "listeners on ports 80 and 443:"
+    ss -Hltnp '( sport = :80 or sport = :443 )' >&2 || true
+    die "nginx did not apply this run's configuration: it still runs the configuration and the certificate that it had before (no new worker process within 10 s of the reload). Its log since the reload is above. When another process holds port 80 or 443, stop it and run the installer again"
+}
+# The PIDs of the nginx worker processes of a container, sorted, one per
+# line, from docker top:
+#   nginx_worker_pids <container>
+# A worker of an earlier configuration that is shutting down is not one.
+nginx_worker_pids() {
+    docker top "$1" -eo pid,args 2>/dev/null | awk '/ nginx: worker process$/ { print $1 }' | LC_ALL=C sort
+}
+# ---------------------------------------------------------------------------
+# Whether the node's kernel has the IPv6 address family:
+#   kernel_has_ipv6_family
+# A kernel booted with ipv6.disable=1, as some hardened images are, has
+# none: every socket of the family fails with EAFNOSUPPORT, and so does
+# nginx's first IPv6 listener, so nginx doesn't start. A node where IPv6 is
+# only switched off with net.ipv6.conf.*.disable_ipv6 has the family. The
+# probe asks the kernel for one such socket, with /usr/bin/python3, which
+# require_python3 has checked on head and login nodes. Returns 0 when the
+# family is there, and 1 when the probe exits 97, which it does for
+# EAFNOSUPPORT alone. Any other answer warns and returns 0: nginx then keeps
+# the listeners that earlier releases have.
+# ---------------------------------------------------------------------------
+kernel_has_ipv6_family() {
+    local rc=0 probe='import errno, socket, sys
+try:
+    socket.socket(socket.AF_INET6, socket.SOCK_STREAM).close()
+except OSError as e:
+    if e.errno == errno.EAFNOSUPPORT:
+        sys.exit(97)
+    raise'
+    /usr/bin/python3 -c "${probe}" 2>/dev/null || rc=$?
+    case "${rc}" in
+        0)  return 0 ;;
+        97) return 1 ;;
+    esac
+    warn "Could not tell whether this node's kernel has the IPv6 address family (python3 exited with ${rc}): nginx keeps its IPv6 listeners, and doesn't start on a kernel without that family"
+    return 0
+}
+# ---------------------------------------------------------------------------
+# nginx's IPv6 listeners on or off, in the nginx.conf of the tree:
+#   nginx_ipv6_listeners <nginx.conf> on|off
+# off turns the file's two IPv6 listen lines, "  listen [::]:80
+# default_server;" and "  listen [::]:443 ssl;", into comments that say why,
+# for a kernel without the IPv6 address family (kernel_has_ipv6_family): nginx
+# then listens on ports 80 and 443 over IPv4 only. on turns such comments
+# back into the lines, so that a run on a kernel that has the family again
+# restores the listeners. Both can run any number of times, and on leaves
+# the tree's file as it is, byte for byte. Dies when the file has one of the
+# two lines in neither form. Rewrites the file in place, as set_scrape_block
+# does, and only when it changes.
+# ---------------------------------------------------------------------------
+nginx_ipv6_listeners() {
+    local conf="$1" state="$2" directive tmp
+    local mark=' # no IPv6 address family on this node (nginx_ipv6_listeners)'
+    for directive in 'listen [::]:80 default_server;' 'listen [::]:443 ssl;'; do
+        grep -q -x -F -e "  ${directive}" -e "  #${directive}${mark}" "${conf}" \
+            || die "${conf} has no line 'listen [::]:80 default_server;' or 'listen [::]:443 ssl;', in either form: it is not the nginx.conf of this release"
+    done
+    tmp="$(mktemp)"
+    awk -v state="${state}" -v mark="${mark}" '
+        BEGIN { d[1] = "listen [::]:80 default_server;"; d[2] = "listen [::]:443 ssl;" }
+        {
+            line = $0
+            for (i = 1; i <= 2; i++) {
+                if (line == "  " d[i] || line == "  #" d[i] mark) {
+                    line = (state == "off") ? "  #" d[i] mark : "  " d[i]
+                }
+            }
+            print line
+        }' "${conf}" > "${tmp}"
+    cmp -s "${tmp}" "${conf}" || cat "${tmp}" > "${conf}"
+    rm -f "${tmp}"
+    if [[ "${state}" == off ]]; then
+        log "This node's kernel has no IPv6 address family (booted with ipv6.disable=1, for example): nginx listens on ports 80 and 443 over IPv4 only"
+    else
+        log "nginx listens on ports 80 and 443 over IPv4 and IPv6"
+    fi
 }
 
 # ---------------------------------------------------------------------------
