@@ -37,9 +37,12 @@ now fails.
       sudo bash "${tmp}" vNEXT
   ```
 
-  From the release before this one, it recreates no container: this
-  release changes no container's definition. As on every run, nginx and
-  Prometheus reload their configuration. On a node whose nginx container
+  From the release before this one, it recreates the `grafana` container,
+  once, and no other: its environment turns Grafana Live off (Fixed).
+  Grafana doesn't answer while the new container starts, and `/grafana/`
+  returns 502 meanwhile; the landing page and Prometheus answer throughout.
+  As on every run, nginx and Prometheus reload their configuration, in
+  whatever shell the command runs. On a node whose nginx container
   restarts in a loop, as on a kernel without the IPv6 address family, the
   upgrade makes the nginx container again. From an earlier release, the
   Upgrade notes of the releases in between apply too. `latest` resolves to
@@ -293,6 +296,33 @@ now fails.
     For a head node's role it prints `allowed` on both lines, and for a
     login node's role `allowed` and `implicitDeny`. With the earlier
     policy it prints `implicitDeny` on both lines.
+- **Every page of Grafana asked for a websocket that the stack's nginx
+  refused.** Grafana Live, which Grafana has on by default, opens a
+  websocket at `/grafana/api/live/ws` on every page, and asks again every
+  few seconds. nginx's `location /grafana/` forwards no upgrade, so it
+  answered each request with 400, and the browser's console logged
+  `WebSocket connection to 'wss://<host>/grafana/api/live/ws' failed`. The
+  dashboards rendered all the same: no dashboard of the stack streams data,
+  and nobody has had Live through nginx in any release.
+  - **Affected releases.** No release's nginx configuration forwards an
+    upgrade. The 400s were measured on ParallelCluster 3.16.3 and 3.16.4,
+    and v3.4.5 to v3.6.1 run Grafana 13.3 behind the same location; the
+    releases before v3.4.5 were not checked. An AWS PCS login node has the
+    same nginx configuration.
+  - **The fix.** `compose/head.yml` gives Grafana
+    `GF_LIVE_MAX_CONNECTIONS=0`, which turns Live off. Its pages then read
+    `liveEnabled` false and open no websocket. nginx forwards nothing new.
+  - **Check**, on the head or login node, after a page of Grafana was open
+    for a minute:
+
+    ```bash
+    sudo docker exec grafana printenv GF_LIVE_MAX_CONNECTIONS
+    sudo docker logs --since 10m nginx 2>/dev/null | grep -c '/grafana/api/live/ws'
+    ```
+
+    The first prints `0`. The second counts the requests for the websocket
+    in nginx's access log of the last 10 minutes: `0`. Before the upgrade
+    it counts every page that was open.
 - **The example cluster configuration left the head node's SSH port open
   to every address.** `parallelcluster-setup/pcluster.yaml` named a key
   pair under `HeadNode/Ssh`, and no `AllowedIps`. ParallelCluster then
@@ -464,8 +494,10 @@ now fails.
   and takes effect once that process is gone. **Check 19**, in every
   layout: the installer's signal for a reload, `docker exec` of the
   Prometheus image's `kill` in its container, reaches Prometheus, which
-  loads its configuration again in the same process. The test prints
-  `== 94 checks, 0 failed`.
+  loads its configuration again in the same process. **Check 20**, in
+  every layout: Grafana's frontend settings say `liveEnabled` false, so no
+  page asks for the websocket that nginx doesn't forward. The test prints
+  `== 99 checks, 0 failed`.
 - **Made-up values in the tests and fixtures.** None of the values that
   they replace was a credential.
   - `cost/tests/test_config.py` used the ID of an AWS PCS cluster of a
@@ -571,6 +603,11 @@ now fails.
   fixtures, CI, the screenshot tool, one example of a document, and
   images that nothing showed. A node's download no longer has the seven
   images.
+- **Grafana Live is off.** Grafana's pages no longer open a websocket, and
+  a dashboard or a panel that streams data through Grafana Live, which
+  none of the stack's does, gets no data. The upgrade recreates the
+  `grafana` container for it, once: Grafana's database and its users stay,
+  in the volume `grafana-data`.
 - **The IAM policies of `iam/` allow two reads more:**
   `ec2:DescribeAvailabilityZones` on head and login nodes, and
   `oam:ListSinks` on ParallelCluster head nodes (Fixed). A cluster's role

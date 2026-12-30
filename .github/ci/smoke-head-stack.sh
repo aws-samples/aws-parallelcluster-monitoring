@@ -98,6 +98,10 @@
 #       that Docker reports, and Prometheus loads its configuration again
 #       in the same process. It runs before check 14, which sees that no
 #       container restarted
+#   20  Grafana Live is off: Grafana's frontend settings, which its pages
+#       read at their start, say liveEnabled false, so no page asks for the
+#       websocket of /grafana/api/live/ws, whose upgrade nginx doesn't
+#       forward
 #
 # Not covered: cloudwatch-exporter and everything that calls AWS (EC2
 # service discovery, the CloudWatch data source, the Cluster Logs
@@ -842,6 +846,17 @@ reload_that_cannot_take_effect() {
     answers_as local "${local_hosts[@]}"
 }
 
+# Check 20: with Grafana Live on, Grafana's pages ask for a websocket at
+# /grafana/api/live/ws, and nginx answers 400: it forwards no upgrade. The
+# frontend settings, which the pages read when they start, say whether
+# they ask: liveEnabled. Only a signed-in user reads them.
+grafana_live_off() {
+    local live
+    live="$(grafana_api /api/frontend/settings 2>/dev/null | jq -r '.liveEnabled' 2>/dev/null)" || live=""
+    [[ "${live}" == false ]] && return 0
+    DETAIL="liveEnabled is '${live}' in Grafana's frontend settings"
+    return 1
+}
 # Check 19: the installer's signal for a reload, with the real image. The
 # installer harness has a stand-in for the container's process and a stub
 # of docker; here prometheus_sighup runs the image's own kill in the
@@ -1038,6 +1053,7 @@ run_layout() {
     listeners_up="$(host_listeners)"
     check 3 "the admin signs in with the password file, and Grafana lists the $(find "${tree}/grafana/dashboards" -name '*.json' | wc -l) dashboards of the layout" dashboards_listed
     check 4 "Grafana's log has no provisioning error, and both data sources exist" grafana_provisioned
+    check 20 "Grafana Live is off: the frontend settings say liveEnabled false, so no page asks for the websocket that nginx doesn't forward" grafana_live_off
     check 5 "a query through Grafana's Prometheus data source returns series" query_through_grafana
     check 6 "Prometheus is ready, every rule of prometheus/rules/ is loaded and evaluates without an error, and the configuration loaded" prometheus_loaded
     check 7 "the targets on the node itself are up: ${node_jobs[*]}" targets_up

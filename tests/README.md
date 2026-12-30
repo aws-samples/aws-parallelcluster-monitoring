@@ -302,9 +302,13 @@ not local, and prints one `ok` or `FAIL` line per check:
     `prometheus_sighup` of `installer/common.sh` runs the `kill` of the
     Prometheus image inside the container (`docker exec`), with the PID that
     Docker reports, and Prometheus loads its configuration again in the
-    same process. It runs before check 14.
+    same process. It runs before check 14;
+20. Grafana Live is off: Grafana's frontend settings, which its pages read
+    when they start, say `liveEnabled` false, so no page asks for the
+    websocket of `/grafana/api/live/ws`, whose upgrade nginx doesn't
+    forward.
 
-The last line is `== 94 checks, 0 failed` when every check passes: 18 in
+The last line is `== 99 checks, 0 failed` when every check passes: 19 in
 each of the five layouts, and check 18 in the four that have the IPv6
 address family.
 

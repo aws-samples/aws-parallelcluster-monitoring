@@ -1128,6 +1128,24 @@ class GrafanaSettingsTest(unittest.TestCase):
         self.assertIn("listen 443 ssl;", servers[1])
         self.assertIn("location /grafana/ {", servers[1])
 
+    def test_grafana_live_is_off_and_nginx_forwards_no_upgrade(self):
+        # Grafana Live: with Grafana's default, every page of Grafana asks
+        # for a websocket at /grafana/api/live/ws. The location /grafana/
+        # forwards no upgrade, and has never done, so nginx answered each
+        # with 400, again every few seconds. 0 connections turn Live off:
+        # Grafana's pages then don't ask (liveEnabled is false in their boot
+        # data), and nginx forwards nothing new.
+        self.assertEqual(self.env.get("GF_LIVE_MAX_CONNECTIONS"), "0")
+        location = re.search(r"^  location /grafana/ \{\n(.*?)^  \}", q.read(NGINX_CONF), re.M | re.S).group(1)
+        self.assertEqual([line.strip() for line in location.split("\n") if line.strip()], [
+            "proxy_pass http://unix:/run/aws-parallelcluster-monitoring/grafana/grafana.sock:/;",
+            "proxy_set_header Host $http_host;"])
+        for name in [NGINX_CONF] + sorted(glob.glob(os.path.join(q.REPO, "nginx", "*.location"))):
+            with self.subTest(file=os.path.relpath(name, q.REPO)):
+                text = q.read(name)
+                self.assertNotRegex(text, r"(?im)^\s*proxy_set_header\s+(Upgrade|Connection)\b")
+                self.assertNotRegex(text, r"(?im)^\s*proxy_http_version\b")
+
     def test_the_two_provisioning_directories_exist(self):
         # Grafana's provisioning directory is the tree's grafana directory.
         self.assertIn("      - '__MONITORING_HOME__/grafana:/etc/grafana/provisioning'\n",

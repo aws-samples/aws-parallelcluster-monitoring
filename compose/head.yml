@@ -193,6 +193,12 @@ services:
       # session cookie gets the Secure attribute: the browser then sends it
       # over no plain HTTP connection.
       - 'GF_SECURITY_COOKIE_SECURE=true'
+      # Grafana Live off: 0 connections turn it off. With it on, every page
+      # asks for a websocket at /grafana/api/live/ws, which nginx answers
+      # with 400, because its location /grafana/ forwards no upgrade. No
+      # dashboard of the stack streams data, and no release had Live
+      # through nginx. Off, the pages read liveEnabled false and don't ask.
+      - 'GF_LIVE_MAX_CONNECTIONS=0'
     env_file:
       # Written by refresh-grafana-cognito.sh at install and at every boot,
       # from the optional Cognito parameter in SSM: GF_SERVER_ROOT_URL, the
