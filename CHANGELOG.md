@@ -244,11 +244,14 @@ whose reload of nginx doesn't take effect now fails.
   - **`ec2:DescribeAvailabilityZones`.** Prometheus's EC2 service discovery
     reads the Region's Availability Zones, to label each target with its
     zone's ID, and after a refusal asks again at every refresh: it has no
-    setting that leaves the zones out. With the three EC2 discoveries of
-    v3.6, that is 3 refused calls a minute, about 4,300 a day for one
-    cluster, and one discovery more with Amazon RES discovery on; v3.5 and
-    v3.4.5 refreshed every 10 s and made 18 a minute, about 26,000 a day. On
-    ParallelCluster head nodes and AWS PCS login nodes alike.
+    setting that leaves the zones out. Each EC2 discovery of Prometheus's
+    configuration asks for itself. A ParallelCluster head node has three,
+    and there the refused calls were counted: 3 a minute on v3.6, about
+    4,300 a day for one cluster, and 18 a minute on v3.5 and v3.4.5, which
+    refreshed every 10 s, about 26,000 a day. An AWS PCS login node has two
+    discoveries, and Amazon RES discovery adds two on either platform:
+    expect one refused call from each at every refresh there too, which no
+    run counted.
   - **`oam:ListSinks`.** Before each CloudWatch Logs query, Grafana's
     CloudWatch data source asks whether the account is a monitoring account
     of CloudWatch cross-account observability. The Cluster Logs dashboard of
@@ -260,13 +263,15 @@ whose reload of nginx doesn't take effect now fails.
     CloudWatch plugin that Grafana 13.3.3 and 13.3.4 bundle, 12.11.5, every
     Logs query asks it, and only a failed answer is asked again, a minute
     later.
-  - **Affected releases.** The policies of `iam/` have named neither action
-    since they came, with v2.1. The refused calls were measured on v3.4.5,
-    v3.5 and v3.6, on ParallelCluster 3.16.3 and 3.16.4; v3.6.1 has the same
-    policies. By the source, v2.12 to v3.4.4 make the EC2 call too: their
-    Prometheus, v3.16.0, has the same EC2 discovery. The Prometheus of
-    earlier releases, and the Grafana of releases before v3.4.5, were not
-    read.
+  - **Affected releases.** Neither action has been in the head node's
+    policy since it came, with v2.0, nor in the AWS PCS login node's
+    permissions: a list in the README from v2.1, and
+    `iam/monitoring-login-node-policy.json` from v3.4.5. The refused calls
+    were measured on v3.4.5, v3.5 and v3.6, on ParallelCluster 3.16.3 and
+    3.16.4; v3.6.1 has the same policies. By the source, v2.12 to v3.4.4
+    make the EC2 call too: their Prometheus, v3.16.0, has the same EC2
+    discovery. The Prometheus of earlier releases, and the Grafana of
+    releases before v3.4.5, were not read.
   - **The fix.** The EC2 statement of both policies,
     `iam/monitoring-head-node-policy.json` and
     `iam/monitoring-login-node-policy.json`, allows

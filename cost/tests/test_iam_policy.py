@@ -398,8 +398,10 @@ class GrafanaParametersTest(RenderCase):
     def test_the_ec2_reads_are_those_of_the_discovery_and_the_cost_collector(self):
         # ec2:DescribeAvailabilityZones: Prometheus's EC2 service discovery,
         # once per discovery when Prometheus loads its configuration. AWS
-        # refused it up to v3.6.1, and the discovery then asked again at
-        # every refresh: 3 times a minute on v3.6, 18 on v3.5.
+        # refused it up to v3.6.1, and each discovery then asked again at
+        # every refresh. On a ParallelCluster head node, which has three
+        # discoveries, that was counted: 3 times a minute on v3.6, 18 on
+        # v3.5. An AWS PCS login node has two, and no run counted its calls.
         for platform in PLATFORMS:
             with self.subTest(platform=platform.name):
                 template = json.loads(q.read(platform.template))

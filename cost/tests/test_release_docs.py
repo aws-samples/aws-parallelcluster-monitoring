@@ -150,6 +150,7 @@ from . import test_queries as q
 from .test_efa_metrics import COUNTERS as EFA_COUNTERS
 from .test_manual_reload import OPEN_FENCE, docs_in_scope, fenced_blocks, read
 from .test_nginx import NGINX_CONF, images, service_block
+from .test_rule_files import discovery_entries
 from .test_units import shell_function
 
 README = os.path.join(q.REPO, "README.md")
@@ -3844,6 +3845,63 @@ class PrometheusSignalNoteTest(unittest.TestCase):
         before = git("show", "%s:installer/install.sh" % WHOLE_TREE_RELEASE)
         self.assertEqual(before.returncode, 0)
         self.assertEqual(compute_branch(read(INSTALL_SH)), compute_branch(before.stdout.decode("utf-8")))
+
+
+class RefusedReadsNoteTest(unittest.TestCase):
+    """The release after v3.6.1 allows two reads that AWS refused. Its notes
+    give the pace of the refused EC2 read where it was counted, on a
+    ParallelCluster head node, and say what to expect on an AWS PCS login
+    node and with Amazon RES discovery, by the EC2 discoveries of each
+    Prometheus configuration. They date the policies by the releases that
+    first had them."""
+
+    def setUp(self):
+        self.prose = " ".join(section(archive_release()[1], "Fixed").split())
+
+    def test_the_pace_of_the_refused_ec2_read_is_a_parallelcluster_head_nodes(self):
+        # Each entry of ec2_sd_configs is one discovery, which asks for the
+        # zones at every refresh until it gets an answer. A ParallelCluster
+        # head node has three, an AWS PCS login node, whose prometheus.yml
+        # is prometheus-pcs.yml, two, and Amazon RES discovery appends its
+        # two to either. The calls were counted on ParallelCluster head
+        # nodes only.
+        count = dict((name, len(discovery_entries(read(os.path.join(q.PROMETHEUS, name)))))
+                     for name in ("prometheus.yml", "prometheus-pcs.yml", "prometheus-res.yml"))
+        self.assertEqual(count, {"prometheus.yml": 3, "prometheus-pcs.yml": 2, "prometheus-res.yml": 2})
+        install = read(INSTALL_SH)
+        self.assertIn('            cp "${MONITORING_HOME}/prometheus/prometheus-pcs.yml" \\\n'
+                      '               "${MONITORING_HOME}/prometheus/prometheus.yml"\n', install)
+        self.assertIn('            add_res_scrape_job "${MONITORING_HOME}/prometheus/prometheus.yml" \\\n'
+                      '                "${MONITORING_HOME}/prometheus/prometheus-res.yml" "${res_env_name}"\n', install)
+        number = {2: "two", 3: "three"}
+        head = count["prometheus.yml"]
+        self.assertIn("Each EC2 discovery of Prometheus's configuration asks for itself. A ParallelCluster head node "
+                      "has %s, and there the refused calls were counted: %d a minute on v3.6, about 4,300 a day for "
+                      "one cluster, and %d a minute on v3.5 and v3.4.5, which refreshed every 10 s, about 26,000 a "
+                      "day." % (number[head], head, head * 6), self.prose)
+        # 3 a minute are 4,320 a day, and 18 a minute 25,920.
+        self.assertEqual((head * 60 * 24, head * 6 * 60 * 24), (4320, 25920))
+        self.assertIn("An AWS PCS login node has %s discoveries, and Amazon RES discovery adds %s on either platform: "
+                      "expect one refused call from each at every refresh there too, which no run counted."
+                      % (number[count["prometheus-pcs.yml"]], number[count["prometheus-res.yml"]]), self.prose)
+        for words in ("AWS PCS login nodes alike", "one discovery more"):
+            with self.subTest(words=words):
+                self.assertNotIn(words, self.prose)
+
+    def test_the_policies_are_dated_by_the_releases_that_first_had_them(self):
+        # The head node's policy came with v2.0, whose own notes announce
+        # it. AWS PCS came with v2.1, with the login node's permissions as a
+        # list in the README, and v3.4.5 made them a file of iam/.
+        self.assertIn("Neither action has been in the head node's policy since it came, with v2.0, nor in the AWS PCS "
+                      "login node's permissions: a list in the README from v2.1, and "
+                      "`iam/monitoring-login-node-policy.json` from v3.4.5.", self.prose)
+        self.assertNotIn("since they came, with v2.1", self.prose)
+        sections, order = changelog_sections()
+        self.assertIn("\n- Least-privilege IAM policy (`iam/monitoring-head-node-policy.json` +\n", sections["v2.0"])
+        self.assertIn("\n- **AWS PCS** (Parallel Computing Service) support end-to-end:\n", sections["v2.1"])
+        self.assertNotIn("monitoring-login-node-policy.json", sections["v2.1"])
+        self.assertIn("A new template, `iam/monitoring-login-node-policy.json`, is the login node's policy on AWS PCS",
+                      " ".join(sections["v3.4.5"].split()))
 
 
 # The release after v3.6.1: what a cluster's head node admits on its SSH
