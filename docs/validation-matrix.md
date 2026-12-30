@@ -76,7 +76,6 @@ Validation:
 | Platform | Operating system | Node | Record |
 |---|---|---|---|
 | ParallelCluster | Ubuntu 24.04 | head or login node | "an Amazon Linux 2023 and an Ubuntu 24.04 cluster that ran v3.0 with `MetricsType` set, upgraded in place, with static and dynamic c6i.large nodes in two queues" |
-| ParallelCluster | Ubuntu 24.04 | compute node | "an Amazon Linux 2023 and an Ubuntu 24.04 cluster that ran v3.0 with `MetricsType` set, upgraded in place, with static and dynamic c6i.large nodes in two queues" |
 
 ## v3.1
 

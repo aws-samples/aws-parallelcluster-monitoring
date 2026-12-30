@@ -2230,7 +2230,7 @@ Each cell of this table has one of three values:
 | ParallelCluster | Amazon Linux 2023, x86_64, a kernel without the IPv6 address family | Validated: vNEXT | Accepted, not validated | Accepted, not validated | A kernel booted with `ipv6.disable=1`: nginx listens on IPv4 only. Compute nodes run no nginx |
 | ParallelCluster | Amazon Linux 2023, arm64 | Accepted, not validated | Accepted, not validated | Accepted, not validated | Graviton instances. [`build-ami.sh --arch arm64`](docs/custom-ami.md) builds a custom AMI for them |
 | ParallelCluster | Amazon Linux 2 | Validated: v3.4.4 | Accepted, not validated | Accepted, not validated | ParallelCluster 3.14 and 3.15 only. Amazon Linux 2 reached its end of support on 2026-06-30 |
-| ParallelCluster | Ubuntu 24.04 | Validated: v3.2 | Validated: v3.2 | Accepted, not validated | |
+| ParallelCluster | Ubuntu 24.04 | Validated: v3.2 | Accepted, not validated | Accepted, not validated | |
 | ParallelCluster | Ubuntu 22.04 | Accepted, not validated | Accepted, not validated | Accepted, not validated | |
 | ParallelCluster | RHEL 9 | Validated: v3.4.5 | Accepted, not validated | Accepted, not validated | |
 | ParallelCluster | Rocky Linux 9 | Accepted, not validated | Accepted, not validated | Accepted, not validated | |
@@ -2507,15 +2507,16 @@ is left.
      created the log group again after the cluster's deletion: look for it
      once the deletion is done.
 
-**What stays on purpose,** because the node or other software may use
-it: Docker and the Docker Compose plugin, the NVIDIA Container Toolkit on
-GPU nodes with its runtime in Docker's configuration, `jq` and `python3`,
-the default user's membership of the `docker` group, and `apache2` or
+**What stays on purpose,** because the node or other software may use it:
+Docker and the Docker Compose plugin, the NVIDIA Container Toolkit on GPU
+nodes with its runtime in Docker's configuration, the package repositories
+of Docker and NVIDIA that the installer added, `jq` and `python3`, the
+default user's membership of the `docker` group, and `apache2` or
 `cockpit.socket`, which the installer stopped and disabled where they held
-its ports. Remove them with the operating system's package manager, or
-enable such a service again, when you no longer need them. The image of
-`--dcgm-exporter-image` stays too, where a GPU node got one: Compose
-removes the pinned image only.
+its ports. Remove what you no longer need with the operating system's
+package manager, and enable `apache2` or `cockpit.socket` again where you
+use them. The image of `--dcgm-exporter-image` stays too, where a GPU node
+got one: Compose removes the pinned image only.
 
 ## Architecture
 
