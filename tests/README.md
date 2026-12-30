@@ -1,7 +1,9 @@
 # Running the tests
 
-Every check that CI runs can be run locally, from the repository root, with
-the command that CI uses. None needs an AWS account or a secret.
+Every check that CI runs can be run locally, from the root of a clone of
+the repository, with the command that CI uses: the source archive of a
+release leaves out the tests, the CI files and `test-clusters/`. None needs
+an AWS account or a secret.
 
 | Check | Command | Needs |
 |---|---|---|
@@ -11,6 +13,7 @@ the command that CI uses. None needs an AWS account or a secret.
 | [Configuration files](#configuration-files-dashboards-and-links) | `.github/ci/check-configs.sh prometheus compose nginx cloudwatch` | Docker with the Compose plugin |
 | [Dashboards and links](#configuration-files-dashboards-and-links) | `python3 .github/ci/check-dashboards.py`, `python3 .github/ci/check-markdown-links.py` | Python 3 |
 | [Dashboard panels](#configuration-files-dashboards-and-links) | `python3 .github/ci/check-dashboard-panels.py` | Python 3 |
+| [Identifiers](#identifiers) | `python3 .github/ci/check-identifiers.py` | Python 3 and git |
 | [Lint](#lint) | shellcheck, yamllint, actionlint and `node --check` | The three tools, and Node.js |
 | [Pinned versions](#pinned-versions) | `python3 .github/ci/check-pins.py images`, `python3 .github/ci/check-pins.py upstream` | Docker with buildx, git, and the network |
 
@@ -50,7 +53,8 @@ What they cover:
   wait for apt's locks, the proxy and what gets it, the size cap on
   Prometheus data and the memory limit of its container, the check that the
   containers stay up, the version metric, the settings of dcgm-exporter, the
-  Slurm metrics source, the component that a kept failure names, the edit of
+  kernel's IPv6 address family, the Slurm metrics source, the component that
+  a kept failure names, the edit of
   root's crontab, the services that the installer disables, the checksum of
   the Slurm exporter, the Prometheus reload and the Cluster Logs dashboard.
 - **The scripts in `custom-metrics/`** (`test_credentials.py`,
@@ -88,17 +92,20 @@ tests/installer/matrix.sh full
 
 | Set | Runs | What |
 |---|---|---|
-| `pr` | 76 | Every scenario that starts from a node with a container runtime, on Amazon Linux 2023, Amazon Linux 2 and Ubuntu 24.04. The containers run with `--network none` |
+| `pr` | 80 | Every scenario that starts from a node with a container runtime, on Amazon Linux 2023, Amazon Linux 2 and Ubuntu 24.04. The containers run with `--network none` |
 | `network` | 28 | The scenarios that install Docker, the Compose plugin and the NVIDIA Container Toolkit from package repositories: a first boot on each of the nine OS images, the AMI bake, the boots from a baked AMI, and Ubuntu's bootstrap while another process holds apt's locks |
-| `full` | 104 | Both |
+| `full` | 108 | Both |
 
 `matrix.sh` runs as many at a time as the host has CPUs; `--jobs 4` sets
 another number. With 4 at a time, `pr` takes about two minutes and `full`
 about seven. The first run takes a few minutes more, for the images.
 `matrix.sh --list full` prints the runs, and `--ref v3.4.4` tests the tree of
-a commit, branch or tag instead of the working tree.
+a commit, branch or tag instead of the working tree. Without `--ref`, the
+harness tests the working tree as the source archive of a release has it,
+which is what a node downloads: it leaves out the paths that
+`.gitattributes` marks `export-ignore`, as `git archive` does.
 
-The last line of the output is `# 76/76 runs passed`, and the exit status is
+The last line of the output is `# 80/80 runs passed`, and the exit status is
 0, when every run passes. For each failed run, `matrix.sh` prints its failed
 checks and the end of its install log. Everything else is in the results
 directory, which the output names (set `HARNESS_RESULTS` to choose it):
@@ -159,6 +166,8 @@ in full):
 | `proxy` | A cluster whose only way out is a proxy: the saved file, `--proxy`, what gets the proxy, a download that the proxy answers itself with 503 or 403, the Docker daemon after a pull that fails, and an address with a password |
 | `memory` | The memory limit of the prometheus container: the default, a given and a saved limit, an invalid one, and the upgrade of a node whose Prometheus runs without one |
 | `gpu-options` | `--dcgm-exporter-image` and `--no-gpu-profiling` on a GPU compute node |
+| `no-inet6` | A kernel without the IPv6 address family, as one booted with `ipv6.disable=1`: nginx listens over IPv4 only, at the first boot and at the upgrade of a node whose nginx restarts in a loop |
+| `nginx-reload` | A reload of nginx that doesn't take effect, as when another process holds a port of the new configuration: the install fails, and says why |
 
 **What stands in for what.** The container has no AWS, no Docker daemon and
 no systemd. Stub commands in `tests/installer/stubs/` answer in their place
@@ -170,9 +179,10 @@ and record every call:
 - `aws` answers for SSM Parameter Store, STS and the PCS API.
 - `docker` records the calls. In the set `pr` it also answers as an
   installed Docker and Compose plugin do: it lists the images of a Compose
-  file, pulls them, and lists the containers that Compose started. A
-  stand-in process takes the place of Prometheus, so that the installer can
-  signal it.
+  file, pulls them, lists the containers that Compose started, and the
+  processes of the nginx container, whose worker processes change at a
+  reload. A stand-in process takes the place of Prometheus, so that the
+  installer can signal it.
 - `systemctl`, `systemd-tmpfiles`, `crontab`, `logger`, `sleep`, `ss`,
   `modinfo`, `iptables` and `ip6tables` record their calls and do the least
   that the installer needs. The two firewall stubs keep the rules of their
@@ -186,11 +196,18 @@ A scenario changes what a stub answers with a switch, a file in the
 container's `/w/state` that the stub reads: `flaky-downloads` makes the
 first requests of each download fail, `pull-down` every image pull,
 `crash-loop` makes a container restart in a loop, `listeners` gives `ss`
-its output, `slurmctld-address` chooses what the PCS API returns, and
+its output, `slurmctld-address` chooses what the PCS API returns,
 `prometheus-memory` and `prometheus-rss` what Docker and Prometheus report
-for a running Prometheus. The header of each stub lists its switches.
+for a running Prometheus, and `nginx-reload-ignored` keeps nginx's worker
+processes at a reload. The header of each stub lists its switches.
 Without a switch a stub answers as on a node where nothing is wrong, so a
 new switch changes no other run.
+
+The container of the scenario `no-inet6` runs under the seccomp profile
+`tests/installer/no-inet6.json`, in place of Docker's default one: every
+socket of the IPv6 address family fails with `EAFNOSUPPORT`, as on a
+kernel booted with `ipv6.disable=1`, and every other call is allowed. No
+other run has it.
 
 **What the harness can't show.** No container of the stack starts, no systemd
 unit runs, and nothing calls AWS. So it doesn't show that Grafana provisions
@@ -218,13 +235,14 @@ rm -r "${XDG_CACHE_HOME:-$HOME/.cache}/aws-parallelcluster-monitoring-tests"
 It starts the containers of `compose/head.yml` that need no AWS, from the
 working tree: nginx, Grafana, Prometheus and node_exporter, and the
 Pushgateway where it is on. The tree is rendered as the installer renders
-it, four times: for ParallelCluster (`pc`), for AWS PCS (`pcs`), for
+it, five times: for ParallelCluster (`pc`), for AWS PCS (`pcs`), for
 ParallelCluster as `post-install.sh --pushgateway=on` renders it
-(`pc-pushgateway`), and for ParallelCluster on a node where IPv6 is
-switched off (`pc-noipv6`). `smoke-head-stack.sh pcs` runs one of them, and
-`pcs-pushgateway` and `pcs-noipv6` are two more. Then it checks the stack
-through nginx, as a local client and as a client that is not local, and
-prints one `ok` or `FAIL` line per check:
+(`pc-pushgateway`), for ParallelCluster on a node where IPv6 is switched off
+(`pc-noipv6`), and for ParallelCluster on a kernel without the IPv6 address
+family (`pc-noinet6`). `smoke-head-stack.sh pcs` runs one of them, and
+`pcs-pushgateway`, `pcs-noipv6` and `pcs-noinet6` are three more. Then it
+checks the stack through nginx, as a local client and as a client that is
+not local, and prints one `ok` or `FAIL` line per check:
 
 1. nginx serves the landing page;
 2. `/grafana/api/health` answers: nginx reaches Grafana's Unix socket;
@@ -252,12 +270,16 @@ prints one `ok` or `FAIL` line per check:
     off;
 12. a reload gives a running nginx the IPv6 listener of port 443, in the
     same container, which is what an upgrade from a release without that
-    listener does;
+    listener does. In the layout without the IPv6 address family, the
+    installer's `reload_nginx` of the rendered file takes effect, with new
+    worker processes in the same container, and nginx listens over IPv4
+    only;
 13. the stack listens on ports 80 and 443 of every IPv4 and IPv6 address
     (nginx), on port 9100 of every address (node_exporter), on
     `127.0.0.1:9090` (Prometheus) and, with the Pushgateway on, on
     `127.0.0.1:9091`, and on no other port, also in the layout without
-    IPv6;
+    IPv6. In the layout without the IPv6 address family: on ports 80, 443
+    and 9100 of every IPv4 address, and on `127.0.0.1:9090`;
 14. no container restarted or exited;
 15. every `location` of the nginx configuration reaches a service;
 16. no container is on the host network or publishes a port, and the host
@@ -266,7 +288,18 @@ prints one `ok` or `FAIL` line per check:
     settings: no usage reports, no update checks, the `Secure` cookie,
     Metrics Drilldown at its version as the one preinstalled app, the four
     other apps off, and HTTP on its socket only. It runs before the stack
-    is removed for check 16.
+    is removed for check 16;
+18. in the layouts with the IPv6 address family, a reload that can't take
+    effect is not taken for one. nginx runs without the IPv6 listener of
+    port 443, as nginx of v3.5 does, and another process holds `[::]:443`,
+    IPv6 only: the installer's `reload_nginx` of the tree's file fails
+    with its error, and nginx still serves. With that process gone,
+    `reload_nginx` takes effect, and nginx listens on `[::]:443`. It runs
+    after check 12, so that checks 13 and 14 see what it leaves.
+
+The last line is `== 89 checks, 0 failed` when every check passes: 17 in
+each of the five layouts, and check 18 in the four that have the IPv6
+address family.
 
 **Nothing listens on the host.** `compose/head.yml` puts the containers on
 the host network. The test adds a Compose override that puts them in one
@@ -282,6 +315,16 @@ the host paths under `/run`, `/etc` and `/var` with directories of a
 temporary one, so the test reads and changes nothing of a node that runs
 the stack. It removes its containers, volumes and files when it ends.
 
+In the layout without the IPv6 address family, the namespace has IPv6
+switched off too, and every container of the stack runs under the seccomp
+profile `tests/installer/no-inet6.json`, in place of Docker's default one:
+every socket of the family fails with `EAFNOSUPPORT`, as on a kernel booted
+with `ipv6.disable=1`, and every other call is allowed. `nginx.conf` is
+rendered without its IPv6 listeners, as the installer renders it there.
+Check 17 starts one more container in the stack's namespace, from nginx's
+image, which listens on `[::]:443` and closes every connection without an
+answer, and removes it before the next check.
+
 It needs Docker with the Compose plugin (`COMPOSE=<path>` names another
 Compose binary), jq, openssl and ss. With the images on the host it takes
 about four minutes. The first run pulls them, about 1.9 GB.
@@ -291,9 +334,7 @@ about four minutes. The first run pulls them, about 1.9 GB.
 **What it doesn't cover:** cloudwatch-exporter and everything that calls
 AWS, so EC2 service discovery, the CloudWatch data source and the Cluster
 Logs dashboard; the systemd units; the installer's own rendering, which the
-harness covers; compute nodes and GPUs; and a kernel without the IPv6
-address family, as one booted with `ipv6.disable=1`, where nginx can't
-open an IPv6 listener: port 80 has had one since the first release.
+harness covers; and compute nodes and GPUs.
 
 ## Configuration files, dashboards and links
 
@@ -334,6 +375,31 @@ that are known and not fixed yet, one per line, and `--write-baseline`
 writes it. With one, the check fails on a violation that the baseline
 doesn't list and on a line that no longer occurs, so a fix deletes the lines
 of what it fixes. `--no-baseline` reports every violation.
+
+## Identifiers
+
+```bash
+python3 .github/ci/check-identifiers.py
+```
+
+The repository is public, so its tests, fixtures and docs hold made-up
+identifiers only. `check-identifiers.py` reads every text file that git
+tracks and takes each value that has the shape of an identifier: IPv4 and
+IPv6 addresses, `ip-…` and `ec2-…` host names, AWS resource IDs (an
+instance, volume, snapshot, security group, subnet, VPC, AMI or another
+kind of resource, with its prefix and 8 or 17 hexadecimal digits), AWS PCS
+IDs, 12-digit numbers, UUIDs, MAC addresses, Amazon Cognito user pool IDs
+and the account of an ARN. Each value must be on the closed list
+`.github/ci/identifiers-allowed.txt`, which holds the made-up and public
+values of the tree, one per line, in groups with a comment each. The check
+fails on every other value, with the file, the line, the shape and the
+value.
+
+To use a new made-up value, add it to the list in the same change: a
+reviewer then sees each new value. `--list` prints every value that the
+check finds, with the first place where it is. The check doesn't see names,
+which no list can tell from made-up ones, or what an image shows: those
+stay with the review.
 
 ## Lint
 
@@ -386,7 +452,7 @@ why `check-pins.py` exists.
 
 | Workflow | When | What |
 |---|---|---|
-| [ci.yml](../.github/workflows/ci.yml) | Every push to `main`, every pull request, and every Monday | Lint; the configuration files; the dashboards and links; the unit tests on Python 3.7, 3.14 and 3.15 and in an Amazon Linux 2 image, which has bash 4.2 and gawk 4.0; the installer harness, set `pr`; the head node stack smoke test |
+| [ci.yml](../.github/workflows/ci.yml) | Every push to `main`, every pull request, and every Monday | Lint; the configuration files; the dashboards and links, and the identifiers; the unit tests on Python 3.7, 3.14 and 3.15 and in an Amazon Linux 2 image, which has bash 4.2 and gawk 4.0; the installer harness, set `pr`; the head node stack smoke test |
 | [installer-full.yml](../.github/workflows/installer-full.yml) | Every Monday, on demand, and on pushes to `main` and pull requests that change the installer, the AMI build component or the harness | The installer harness, set `full`; the lookup and the download of the latest release from GitHub, with `post-install.sh`'s own functions |
 | [pins.yml](../.github/workflows/pins.yml) | Every Monday, on demand, and on pull requests that change a compose file, `installer/common.sh`, a workflow or the check | `check-pins.py images`; on Mondays and on demand also `check-pins.py upstream` |
 
