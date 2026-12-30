@@ -1,5 +1,360 @@
 # Changelog
 
+## vNEXT — YYYY-MM-DD
+
+A security release: Grafana 13.3.4, which fixes eight CVEs that Grafana
+published on 2026-12-22. Two of them affect a default install:
+CVE-2026-142621 (critical), with which a signed-in user could crash
+Grafana or run code as the Grafana process, and CVE-2026-130389 (high), a
+link that runs a script in the browser of a signed-in admin who opens it.
+With Cognito sign-in, the first is within reach of every user of the user
+pool. Five need a feature, a role, a repository or a directory that this
+project doesn't set up, and no public source describes the eighth.
+Upgrade every ParallelCluster head node and AWS PCS login node: from
+v3.6, the upgrade recreates the Grafana container and no other. Compute
+nodes run no Grafana and need nothing. A node that can't be upgraded at
+once can turn SQL expressions off, which prevents CVE-2026-142621, as its
+advisory says (see Security). Read the Upgrade notes for clusters whose
+queues or node groups name an earlier release.
+
+### Security
+
+- **Upgrade.** Run this release's installer on each ParallelCluster head
+  node and AWS PCS login node:
+
+  ```bash
+  tmp="$(mktemp)" &&
+      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+      sudo bash "${tmp}" vNEXT
+  ```
+
+  From v3.6, it recreates the `grafana` container, once, and no other.
+  Grafana doesn't answer for some seconds while the new container starts,
+  and `/grafana/` returns 502 meanwhile. The landing page and Prometheus
+  answer throughout. From an earlier release, the Upgrade notes of the
+  releases in between apply too. `latest` resolves to vNEXT once it is
+  released.
+- **Verify**, after the upgrade, on the head or login node:
+
+  ```bash
+  sudo docker ps --no-trunc --format '{{.Names}} {{.Image}}' | grep '^grafana '
+  curl -sk --noproxy '*' https://127.0.0.1/grafana/api/health | grep '"version"'
+  sudo grep -E '^\[monitoring-install\] (Removed|Kept) image ' /var/log/parallelcluster-monitoring-install.log
+  ```
+
+  1. The first command prints
+     `grafana grafana/grafana:13.3.4@sha256:c6919b5b2ffb5faddc76c9080460a7048ae24b88978458248756841e510121b5`.
+     v3.6 prints
+     `grafana grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64`.
+  2. The second prints `"version": "13.3.4",`: the version that the
+     running Grafana reports.
+  3. After the upgrade from v3.6, the third prints
+     `[monitoring-install] Removed image grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64, which this release no longer runs`.
+     After a new install, it prints nothing.
+- **The eight CVEs.** Grafana's release notes of 13.3.4
+  (<https://github.com/grafana/grafana/releases/tag/v13.3.4>) list their
+  fixes, as those of 13.2.9, 13.1.13 and 13.0.16 do. Each entry below says
+  what the CVE is, from Grafana's advisory; whether this stack is
+  affected in a default install, with Cognito sign-in
+  ([cognito/README.md](cognito/README.md)) and behind the load balancer
+  of [docs/public-access.md](docs/public-access.md), and why; and which
+  releases of this project install an affected Grafana.
+  - v2.0 to v2.8 install Grafana 11.2.2, v2.9 to v2.11 13.0.2, v2.12 to
+    v3.4.4 13.3.2, and v3.4.5 to v3.6 13.3.3. Up to v0.9 the stack ran
+    `grafana/grafana` without a version, the image that `latest` named
+    when the node pulled it: the history of this repository can't tell
+    which Grafana such a node runs.
+  - The CVE records list minor versions as affected, such as 13.3.0, and
+    Grafana fixed each of the eight in 13.3.4 and in 13.0.16. These notes
+    read a listed 13.3.0 as the releases of 13.3 before the fix, 13.3.0
+    to 13.3.3, and a listed 13.0.0 as 13.0.0 to 13.0.15. Where a record
+    gives a range, such as 9.0.0 to 11.6.16, the range decides.
+  - What an entry says Grafana reports was read from Grafana 13.3.3 and
+    13.3.4, started with the settings of `compose/head.yml`.
+- **CVE-2026-110329, medium (4.6): a plugin could escape the Plugin
+  Frontend Sandbox.**
+  - **What it is.** A plugin that runs in Grafana's Plugin Frontend
+    Sandbox could leave it and run JavaScript "with the privileges of the
+    current user's session". The advisory adds: "The Plugin Frontend
+    Sandbox is an opt-in public-preview hardening feature; it must be
+    explicitly enabled for a plugin".
+  - **This stack.** Not affected in a default install, with Cognito
+    sign-in or behind the load balancer of `docs/public-access.md`: no
+    release of this project turns the sandbox on for a plugin. Grafana
+    13.3.3 reports `security.enable_frontend_sandbox_for_plugins` as
+    empty, and 13.3.4 removes the sandbox (see the last entry of this
+    list).
+  - **Affected releases.** The record lists 11.5.0, 12.0.0, 13.0.0 and
+    13.3.0. v2.9 to v3.6 install a listed version, 13.0.2, 13.3.2 or
+    13.3.3, and none of them turns the sandbox on. v2.0 to v2.8 install
+    11.2.2, which the record doesn't list.
+  - **Sources.** Grafana's advisory,
+    <https://grafana.com/security/security-advisories/cve-2026-110329>;
+    GitHub's, <https://github.com/advisories/GHSA-45pj-gpcj-x6qv>; the CVE
+    record, <https://www.cve.org/CVERecord?id=CVE-2026-110329>.
+- **CVE-2026-111023, medium (5.4): an Organization Admin could reach a
+  directory next to a permitted provisioning path.**
+  - **What it is.** In Grafana's file provisioning feature, a user with
+    the Organization Admin role could create a local repository on a
+    directory outside `permitted_provisioning_paths` whose name begins
+    with a permitted path, "for example /data/provisioning-other when
+    /data/provisioning is permitted", and then list, read, create, change
+    and delete Grafana resource files in it.
+  - **This stack.** Not affected in a default install, with Cognito
+    sign-in or behind the load balancer of `docs/public-access.md`. The
+    only user with the Organization Admin role is `admin`, and Cognito
+    users are Viewers. And no directory exists that the flaw reaches:
+    Grafana 13.3.3 reports its default permitted paths,
+    `devenv/dev-dashboards` and `conf/provisioning`, which are relative
+    to the directory that Grafana runs in, `/usr/share/grafana` in its
+    image. There, `conf/provisioning` is the one directory whose name
+    begins with one of them.
+  - **Affected releases.** v2.9 to v3.6: the record lists 13.0.0, 13.1.0,
+    13.2.0 and 13.3.0. v2.0 to v2.8 install 11.2.2, which it doesn't list.
+  - **Sources.** Grafana's advisory,
+    <https://grafana.com/security/security-advisories/cve-2026-111023>;
+    GitHub's, <https://github.com/advisories/GHSA-2pj3-h4cg-px45>; the CVE
+    record, <https://www.cve.org/CVERecord?id=CVE-2026-111023>.
+- **CVE-2026-119063, medium (4.3): Git Sync let any signed-in user learn
+  whether paths exist on the Grafana server.**
+  - **What it is.** In Grafana's Git Sync provisioning feature, "any
+    signed-in user, including a Viewer, could learn whether paths exist
+    on the Grafana host through the file move endpoint of a local
+    repository created by an Org Admin".
+  - **This stack.** Not affected in a default install, with Cognito
+    sign-in or behind the load balancer of `docs/public-access.md`, while
+    no admin creates a Git Sync repository: no release of this project
+    creates one, and Grafana 13.3.3 lists none. With such a repository,
+    every user who can sign in could use the flaw: with Cognito, every
+    user of the user pool.
+  - **Affected releases.** v2.9 to v3.6: the record lists 13.0.0, 13.1.0,
+    13.2.0 and 13.3.0. v2.0 to v2.8 install 11.2.2, which it doesn't list.
+  - **Sources.** Grafana's advisory,
+    <https://grafana.com/security/security-advisories/cve-2026-119063>;
+    GitHub's, <https://github.com/advisories/GHSA-52rg-vrgj-r6f8>; the CVE
+    record, <https://www.cve.org/CVERecord?id=CVE-2026-119063>.
+- **CVE-2026-121466, severity not published.** No public source describes
+  it. Grafana's release notes of 13.3.4 list "Security: Fix
+  CVE-2026-121466", as those of 13.4.1, 13.2.9, 13.1.13, 13.0.16 and
+  12.4.18 do. On 2026-12-29, Grafana's list of security advisories had no
+  entry for it and the address of its advisory answered 404, the CVE List
+  had no record of it, and the GitHub Advisory Database no advisory. The
+  CHANGELOG.md of Grafana's repository at the tag v13.3.4 lists the other
+  seven and not this one. So these notes can't say what it is, whether
+  this stack is affected, or which releases install an affected Grafana.
+  The upgrade brings Grafana's fix all the same.
+- **CVE-2026-130388, high (7.1): an Editor could make themselves Admin of
+  a dashboard.**
+  - **What it is.** "A user with the Editor role who can edit a dashboard
+    can move it into a folder they administer, gain Admin on it and grant
+    themselves lasting permission to manage it, even after moving it
+    back".
+  - **This stack.** Not affected in a default install, whose only user is
+    the admin, nor with Cognito sign-in, whose users are Viewers from
+    their first sign-in (Grafana 13.3.3 reports
+    `users.auto_assign_org_role` as `Viewer`), nor behind the load
+    balancer of `docs/public-access.md`, unless an admin gives a user the
+    Editor role.
+  - **Affected releases.** v2.0 to v3.6: the record gives the range 9.0.0
+    to 11.6.16, which holds 11.2.2, and lists 12.0.0, 12.3.0, 12.4.0,
+    13.0.0, 13.1.0, 13.2.0 and 13.3.0.
+  - **Sources.** Grafana's advisory,
+    <https://grafana.com/security/security-advisories/cve-2026-130388>;
+    GitHub's, <https://github.com/advisories/GHSA-wp7m-p368-443c>; the CVE
+    record, <https://www.cve.org/CVERecord?id=CVE-2026-130388>.
+- **CVE-2026-130389, high (7.6): a crafted Explore link could run a script
+  in the browser of a signed-in user.**
+  - **What it is.** "An attacker without a Grafana account can craft an
+    Explore link that runs JavaScript in the browser session of any
+    signed-in user with Explore access who opens it", through markup in
+    the icon of a node of a Node Graph.
+  - **This stack.** Affected in a default install, with Cognito sign-in
+    and behind the load balancer of `docs/public-access.md`, for the
+    admin: Explore is on, and the admin has Explore access. Grafana 13.3.3
+    reports `explore.enabled` as `true` and gives the admin
+    `datasources:explore`. The attacker needs no account and no way to the
+    node: only the address at which the admin opens Grafana,
+    `https://localhost:8443/grafana/` by default, in a link that the admin
+    opens while signed in. The admin's session has every right in
+    Grafana. Cognito users are Viewers, and a Viewer has no Explore
+    access: Grafana 13.3.3 reports `users.viewers_can_edit` as `false`,
+    and Grafana's basic roles give Explore (`fixed:datasources:explorer`)
+    to Editors and not to Viewers
+    (<https://grafana.com/docs/grafana/latest/administration/roles-and-permissions/access-control/rbac-fixed-basic-role-definitions/>).
+    A user whom an admin makes an Editor or an Admin is affected as the
+    admin is.
+  - **Affected releases.** v2.0 to v3.6: the record gives the range 9.5.0
+    to 11.6.16, which holds 11.2.2, and lists 12.0.0, 12.3.0, 12.4.0,
+    13.0.0, 13.1.0, 13.2.0 and 13.3.0.
+  - **Sources.** Grafana's advisory,
+    <https://grafana.com/security/security-advisories/cve-2026-130389>;
+    GitHub's, <https://github.com/advisories/GHSA-4vc6-xw6h-99wx>; the CVE
+    record, <https://www.cve.org/CVERecord?id=CVE-2026-130389>.
+- **CVE-2026-130404, medium (5.4): an Editor could reset the permissions
+  of Git Sync folders.**
+  - **What it is.** "An Editor can start a Git Sync fixFolderMetadata job
+    without permission on the repository's folders. The job gives those
+    folders new UIDs, and the next sync recreates them with default
+    permissions, exposing dashboards in restricted folders".
+  - **This stack.** Not affected in a default install, with Cognito
+    sign-in or behind the load balancer of `docs/public-access.md`: it
+    needs a Git Sync repository, which no release of this project creates
+    and of which Grafana 13.3.3 lists none, and an Editor, which a default
+    install doesn't have and Cognito users aren't.
+  - **Affected releases.** v2.9 to v3.6: the record lists 13.0.0, 13.1.0,
+    13.2.0 and 13.3.0. v2.0 to v2.8 install 11.2.2, which it doesn't list.
+  - **Sources.** Grafana's advisory,
+    <https://grafana.com/security/security-advisories/cve-2026-130404>;
+    GitHub's, <https://github.com/advisories/GHSA-c26m-9q2v-wfc2>; the CVE
+    record, <https://www.cve.org/CVERecord?id=CVE-2026-130404>.
+- **CVE-2026-142621, critical (9.2, CVSS 4.0): SQL expressions could let a
+  signed-in user run code as the Grafana process.**
+  - **What it is.** "A race condition in Grafana's SQL expressions feature
+    could corrupt memory in the Grafana server." A user with the Viewer
+    role, or an anonymous visitor where anonymous access with the Viewer
+    role is on, could send a crafted SQL expression, "which could crash
+    the Grafana server and could be used to execute arbitrary code as the
+    Grafana process". The advisory adds: "SQL expressions are enabled by
+    default from Grafana 13.1.0."
+  - **This stack.** Affected in a default install, with Cognito sign-in
+    and behind the load balancer of `docs/public-access.md`: SQL
+    expressions are on, and every user who signs in is a Viewer or more.
+    Grafana 13.3.3 reports `featureToggles.sqlExpressions` as `true`, and
+    anonymous access as off, so a visitor who doesn't sign in can't use
+    the flaw. In a default install the one user is the admin, so the flaw
+    is within reach of whoever can read the admin password: on a
+    ParallelCluster head node root, ParallelCluster's administrative user
+    and the cluster's default user, through the node's role; on an AWS
+    PCS login node every local account, unless the node was installed
+    with `--imds-root-only`; and every principal of the account that may
+    read the parameter (README, "Security"). With Cognito sign-in, every
+    user whom the user pool and `allowed_domains` admit can use it:
+    Grafana makes each a Viewer at the first sign-in. Behind the load
+    balancer, the same holds for everyone whom its gate admits and who can
+    sign in. Code that runs as the Grafana process runs in the `grafana`
+    container, which holds the node role's credentials, and the Grafana
+    process has the admin password and, with Cognito, the client secret
+    in its environment (README, "Security" and "Optional: Cognito SSO").
+  - **Affected releases.** v2.12 to v3.6, which install 13.3.2 or 13.3.3
+    with SQL expressions on. The record lists 12.1.10, 12.2.8, 12.3.6,
+    12.4.2 and 13.0.0, and no version of 13.1, 13.2 or 13.3. The advisory
+    says that SQL expressions are on by default from 13.1.0, and Grafana's
+    release notes list the fix in 13.1.13, 13.2.9 and 13.3.4: these notes
+    take that to mean that 13.3.2 and 13.3.3 are affected. v2.9 to v2.11
+    install 13.0.2, which the record lists, and which the advisory says is
+    affected only with the toggle on: "Earlier affected versions are
+    vulnerable only when the sqlExpressions feature toggle is enabled."
+    Grafana 13.0.2 has it off by default, and no release of this project
+    turns it on. v2.0 to v2.8 install 11.2.2, which the record doesn't
+    list.
+  - **Sources.** Grafana's advisory,
+    <https://grafana.com/security/security-advisories/cve-2026-142621>;
+    GitHub's, <https://github.com/advisories/GHSA-cjcv-9hx2-4gv2>; the CVE
+    record, <https://www.cve.org/CVERecord?id=CVE-2026-142621>.
+  - **Manual fix,** for a head or login node that stays on v2.12 to v3.6
+    for now. The advisory says: "Disabling the sqlExpressions feature
+    toggle prevents the issue." This adds
+    `GF_FEATURE_TOGGLES_sqlExpressions=false` to the `grafana` service of
+    the node's `compose/head.yml` and recreates that container, so
+    Grafana doesn't answer for some seconds:
+
+    ```bash
+    grep -q 'GF_FEATURE_TOGGLES_sqlExpressions' /opt/aws-parallelcluster-monitoring/compose/head.yml ||
+        sudo sed -i "/^      - 'GF_SECURITY_ADMIN_PASSWORD__FILE=/a\      - 'GF_FEATURE_TOGGLES_sqlExpressions=false'" /opt/aws-parallelcluster-monitoring/compose/head.yml
+    sudo docker compose -f /opt/aws-parallelcluster-monitoring/compose/head.yml -p monitoring-head up -d grafana
+    ```
+
+    Write the name as it is: `GF_FEATURE_TOGGLES_SQLEXPRESSIONS=false`
+    leaves SQL expressions on. A second run changes nothing. No dashboard
+    of this project uses SQL expressions: none has a query of the
+    `__expr__` data source. The upgrade replaces `compose/head.yml`, and
+    the line with it: 13.3.4 has the fix and doesn't need it. A node that
+    installs one of v2.12 to v3.6 again, such as an AWS PCS login node
+    that AWS PCS replaces, has SQL expressions on again. To check, on the
+    head or login node:
+
+    ```bash
+    sudo docker logs grafana 2>&1 | grep -o 'sqlExpressions=[a-z]*' | tail -n 1
+    ```
+
+    It prints `sqlExpressions=false` after the fix. Before it, v2.12 to
+    v3.6 print `sqlExpressions=true`, or nothing once that line has left
+    the container's log. On this release it prints `sqlExpressions=true`:
+    13.3.4 has the fix and keeps SQL expressions on.
+- **What else Grafana 13.3.4 changes.** Its release notes list two bug
+  fixes: "Return 404 for undefined flags on the static OFREP endpoint"
+  (OpenFeature) and "Fix rendering across organizations" (Public
+  dashboards). It also removes the Plugin Frontend Sandbox: its
+  `conf/defaults.ini` says of `enable_frontend_sandbox_for_plugins` that
+  "This setting has no effect". No release of this project sets it.
+
+### Changed
+
+- **Component versions.** Grafana 13.3.4 (from 13.3.3), pinned by digest.
+  Every other component is the version that v3.6 installs. The CloudWatch
+  plugin that Grafana bundles is 12.11.5 in both, with the same files.
+
+### Tests and CI
+
+- **The smoke test reads the running Grafana.** Check 17 of
+  `.github/ci/smoke-head-stack.sh` compares the version that Grafana
+  reports with the tag that `compose/head.yml` pins, and reads from
+  Grafana the settings that v3.4.5 put in place: no usage reports, no
+  update checks, the `Secure` cookie, Metrics Drilldown at its version as
+  the one preinstalled app, the four other apps off, and HTTP on its Unix
+  socket only. Until now, only `compose/head.yml` was checked for them.
+  The job "Head node stack smoke test" prints 68 checks, one more in each
+  of its four layouts.
+- **A floor for the pinned Grafana.** A unit test fails when
+  `compose/head.yml` pins a Grafana below the release of its minor
+  version with the fixes of 2026-12-22: 13.0.16, 13.1.13, 13.2.9, 13.3.4
+  or 13.4.1. Another holds `docs/imds-secured-design.md` to the pinned
+  images.
+
+### Upgrade notes
+
+- **The upgrade recreates the `grafana` container,** once, from v3.6: the
+  image of the grafana service is the only line of `compose/head.yml`
+  that changes. nginx and Prometheus reload, as on every run of the
+  installer.
+- **The image of Grafana 13.3.3 is removed,** as every upgrade since
+  v3.4.5 removes the images that it replaces: the third Verify command
+  prints the line. To see the images that earlier upgrades left, use the
+  command of v3.4.5's Upgrade notes.
+- **Grafana keeps its data:** the data volume, with its users, their
+  preferences and the sessions of signed-in users; the admin password,
+  which stays the one in Parameter Store, and with which the admin signs
+  in as before; and Metrics Drilldown 3.4.0. The dashboards come from the
+  release's files, as on every run. The settings of v3.4.5 hold on
+  13.3.4: no usage reports, no update checks, the `Secure` cookie,
+  Metrics Drilldown as the one app, at 3.4.0, and HTTP on the Unix socket
+  only.
+- **New clusters:** use the snippets of this release's README, which name
+  `vNEXT` in the Script URL and in Args, or `latest` to follow the newest
+  release.
+- **Clusters whose queues, node groups or user data name an earlier
+  release** keep it on every node that launches: earlier tags don't
+  change. This release changes nothing on compute nodes:
+  `compose/compute.yml`, `compose/compute.gpu.yml` and the installer are
+  those of v3.6, so a compute node on v3.6 runs what it would run on this
+  release. A day after the upgrade of the head or login node,
+  `MonitoringVersionSkew` lists the compute nodes that report another
+  version ([Installed versions](README.md#installed-versions)). To clear
+  it, move their version to this release, as v3.4.5's Upgrade notes
+  describe: for a compute node on v3.6, that changes nothing but the
+  version that it reports.
+- **A head or login node that installs v3.6 again runs Grafana 13.3.3
+  again:** an AWS PCS login node that AWS PCS replaces, which installs
+  what its node group names, also after you upgraded the node before it,
+  and the head node of a new cluster whose configuration names v3.6. On
+  AWS PCS, run the upgrade on each new login node, or change the node
+  group at a time when a new login node is acceptable
+  ([What a replaced login node loses](README.md#what-a-replaced-login-node-loses)).
+- **Custom AMIs hold no Grafana image:** the AMI build of
+  `docs/custom-ami.md` pulls the images of compute nodes only
+  (`parallelcluster-setup/build-custom-ami-component.sh`). Nothing has to
+  be rebuilt.
+
 ## v3.6 — 2026-12-21
 
 An installer that fails less, and says so when it fails. Downloads and

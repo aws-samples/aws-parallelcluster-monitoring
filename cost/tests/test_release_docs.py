@@ -97,13 +97,20 @@
     the README, the public access guide and the release notes say whom to
     admit over IPv6, how to check it, and what the upgrade does for the
     listener.
+  - The notes of the release that moved Grafana to 13.3.4 give each CVE of
+    Grafana's release notes an entry, with the setups that it affects, the
+    affected releases and the sources, and what they say of the pin, the
+    upgrade and the manual fix for SQL expressions follows from the
+    configuration.
 """
 import glob
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 from urllib.parse import urlsplit
 
@@ -2169,6 +2176,255 @@ class ValidationNotesTest(unittest.TestCase):
         for sentence in found:
             with self.subTest(sentence=sentence):
                 self.assertRegex(sentence, r", which (?:is|are) corrected")
+
+
+# The CVEs whose fixes Grafana's release notes of 13.3.4 list, each with its
+# advisory in the GitHub Advisory Database. CVE-2026-121466 has none: on
+# 2026-12-29 no public source described it.
+GRAFANA_CVES = (
+    ("CVE-2026-110329", "GHSA-45pj-gpcj-x6qv"),
+    ("CVE-2026-111023", "GHSA-2pj3-h4cg-px45"),
+    ("CVE-2026-119063", "GHSA-52rg-vrgj-r6f8"),
+    ("CVE-2026-121466", None),
+    ("CVE-2026-130388", "GHSA-wp7m-p368-443c"),
+    ("CVE-2026-130389", "GHSA-4vc6-xw6h-99wx"),
+    ("CVE-2026-130404", "GHSA-c26m-9q2v-wfc2"),
+    ("CVE-2026-142621", "GHSA-cjcv-9hx2-4gv2"),
+)
+# The Grafana that v3.4.5 to v3.6 install, which the upgrade replaces.
+PREVIOUS_GRAFANA = "grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64"
+# The SHA-256 of v3.6's compose/head.yml without the line of the grafana
+# image: the lines split on \n, every line that starts with
+# "    image: grafana/grafana:" dropped, the others joined with \n.
+V36_HEAD_WITHOUT_GRAFANA_IMAGE = "0798155e65607a55484e09b591d258e788804e285cb3950be6b9f68b52be1cf6"
+# The commands of the notes of that release, in the order of its section.
+VERIFY_GRAFANA = "\n".join([
+    "sudo docker ps --no-trunc --format '{{.Names}} {{.Image}}' | grep '^grafana '",
+    "curl -sk --noproxy '*' https://127.0.0.1/grafana/api/health | grep '\"version\"'",
+    REPLACED_IMAGES])
+SQL_OFF = r"""grep -q 'GF_FEATURE_TOGGLES_sqlExpressions' /opt/aws-parallelcluster-monitoring/compose/head.yml ||
+    sudo sed -i "/^      - 'GF_SECURITY_ADMIN_PASSWORD__FILE=/a\      - 'GF_FEATURE_TOGGLES_sqlExpressions=false'" /opt/aws-parallelcluster-monitoring/compose/head.yml
+sudo docker compose -f /opt/aws-parallelcluster-monitoring/compose/head.yml -p monitoring-head up -d grafana"""
+SQL_CHECK = "sudo docker logs grafana 2>&1 | grep -o 'sqlExpressions=[a-z]*' | tail -n 1"
+
+
+def grafana_security_release():
+    """(version, text) of the CHANGELOG section of the release that moved
+    Grafana to 13.3.4: the one section with an entry for CVE-2026-142621
+    under Security."""
+    lines = read(CHANGELOG).split("\n")
+    starts = [i for i, line in enumerate(lines) if line.startswith("## ")] + [len(lines)]
+    found = []
+    for start, end in zip(starts, starts[1:]):
+        text = "\n".join(lines[start:end])
+        m = re.match(r"## (v\S+) ", lines[start])
+        if m and "Security" in [title for _, level, title in headings(text) if level == 3] \
+                and re.search(r"^- \*\*CVE-2026-142621\b", section(text, "Security"), re.M):
+            found.append((m.group(1), text))
+    if len(found) != 1:
+        raise AssertionError("%d sections of CHANGELOG.md have an entry for CVE-2026-142621 under Security"
+                             % len(found))
+    return found[0]
+
+
+class GrafanaSecurityNotesTest(unittest.TestCase):
+    """The notes of the release that moved Grafana from 13.3.3 to 13.3.4,
+    whose release notes list the fixes of eight CVEs. Each CVE has an
+    entry: what it is, whether this stack is affected in a default
+    install, with Cognito sign-in and behind the load balancer of
+    docs/public-access.md, the affected releases and the sources, or that
+    no public source describes it. The commands are the notes' blocks, and
+    what the notes say of the upgrade and of the manual fix follows from
+    the configuration. What they say of the pin is checked while that
+    release is the newest one."""
+
+    def setUp(self):
+        self.version, self.text = grafana_security_release()
+        self.heading = self.text.split("\n", 1)[0]
+        self.prose = " ".join(self.text.split())
+
+    def while_newest(self):
+        # By the heading, as NextReleaseNotesTest does.
+        if newest_section()[1].split("\n", 1)[0] != self.heading:
+            self.skipTest("the tree is that of a later release than %s" % self.version)
+
+    def entry(self, cve):
+        """The item of the Security subsection that starts with the CVE, up
+        to the next item."""
+        lines = section(self.text, "Security").split("\n")
+        starts = [i for i, line in enumerate(lines) if re.match(r"- \*\*%s\b" % re.escape(cve), line)]
+        self.assertEqual(len(starts), 1, cve)
+        end = starts[0] + 1
+        while end < len(lines) and (lines[end].startswith(" ") or not lines[end]):
+            end += 1
+        return "\n".join(lines[starts[0]:end])
+
+    def sub_item(self, entry, lead):
+        """A sub-item of an entry, on one line."""
+        nested = "\n".join(line[2:] if line.startswith("  ") else line for line in entry.split("\n")[1:])
+        return " ".join(list_item(nested, lead).split())
+
+    def test_the_heading(self):
+        # The date is a placeholder until the release is published.
+        m = re.match(r"## (\S+) — (?:\d{4}-\d{2}-\d{2}|YYYY-MM-DD)$", self.heading)
+        self.assertIsNotNone(m, self.heading)
+        self.assertRegex(m.group(1), A_RELEASE)
+        # A blank line before the heading, and before the next one.
+        self.assertIn("\n\n%s\n\n" % self.heading, read(CHANGELOG))
+        self.assertTrue(self.text.endswith("\n"))
+
+    def test_the_subsections(self):
+        found = [title for _, level, title in headings(self.text) if level == 3]
+        self.assertIn(found, (["Security", "Changed", "Tests and CI", "Upgrade notes"],
+                              ["Security", "Changed", "Tests and CI", "Upgrade notes", "Validation"]))
+        if "Validation" in found:
+            self.assertIn("\n\nNot validated live:", section(self.text, "Validation"))
+
+    def test_the_commands_are_the_documented_blocks(self):
+        upgrade = UPGRADE % {"version": self.version}
+        self.assertEqual(fenced_blocks(self.text), [upgrade, VERIFY_GRAFANA, SQL_OFF, SQL_CHECK])
+        self.assertEqual(fenced_blocks(section(self.text, "Security")), [upgrade, VERIFY_GRAFANA, SQL_OFF, SQL_CHECK])
+        self.assertEqual(fenced_blocks(self.entry("CVE-2026-142621")), [SQL_OFF, SQL_CHECK])
+
+    def test_each_cve_has_an_entry_with_its_sources(self):
+        security = section(self.text, "Security")
+        # In the order of their numbers, and no other.
+        self.assertEqual(re.findall(r"^- \*\*(CVE-\d{4}-\d+)\b", security, re.M), [cve for cve, _ in GRAFANA_CVES])
+        for cve, ghsa in GRAFANA_CVES:
+            with self.subTest(cve=cve):
+                entry = self.entry(cve)
+                prose = " ".join(entry.split())
+                advisory = "https://grafana.com/security/security-advisories/%s" % cve.lower()
+                if ghsa is None:
+                    self.assertIn("No public source describes it.", prose)
+                    self.assertNotIn(advisory, prose)
+                    self.assertNotIn("https://github.com/advisories/", prose)
+                    self.assertNotIn("**This stack.**", prose)
+                    continue
+                self.assertEqual(re.findall(r"^  - (\*\*[A-Z][a-z ]+\.\*\*)", entry, re.M)[:4],
+                                 ["**What it is.**", "**This stack.**", "**Affected releases.**", "**Sources.**"])
+                sources = self.sub_item(entry, "Sources.")
+                for url in (advisory, "https://github.com/advisories/%s" % ghsa,
+                            "https://www.cve.org/CVERecord?id=%s" % cve):
+                    self.assertIn("<%s>" % url, sources)
+                verdict = self.sub_item(entry, "This stack.")
+                for setup in ("default install", "Cognito sign-in", "`docs/public-access.md`"):
+                    self.assertIn(setup, verdict)
+                self.assertRegex(verdict, r"^- \*\*This stack\.\*\* (Not affected|Affected) ")
+
+    def test_the_notes_name_the_pinned_grafana_and_the_one_it_replaces(self):
+        self.while_newest()
+        tag = pinned_tags()["grafana/grafana"]
+        image = [found for found in images(read(HEAD_YML)) if found.startswith("grafana/grafana:")]
+        self.assertEqual(len(image), 1)
+        self.assertNotEqual(image[0], PREVIOUS_GRAFANA)
+        self.assertIn("**Component versions.** Grafana %s (from 13.3.3), pinned by digest." % tag, self.prose)
+        # What the three Verify commands print: the container and its image
+        # (and v3.6's), the version that Grafana reports, and the line that
+        # remove_replaced_image logs for the image of v3.6.
+        self.assertIn("`grafana %s`" % image[0], self.prose)
+        self.assertIn("v3.6 prints `grafana %s`" % PREVIOUS_GRAFANA, self.prose)
+        self.assertIn("The second prints `\"version\": \"%s\",`" % tag, self.prose)
+        self.assertIn('log "Removed image ${ref}, which this release no longer runs"', read(COMMON_SH))
+        self.assertIn("`[monitoring-install] Removed image %s, which this release no longer runs`" % PREVIOUS_GRAFANA,
+                      self.prose)
+        self.assertIn("    container_name: grafana\n", service_block(read(HEAD_YML), "grafana"))
+
+    def test_the_upgrade_recreates_grafana_and_no_other(self):
+        # Compose recreates a container when the definition of its service
+        # changes. The grafana service's image is the one line of
+        # compose/head.yml that is not v3.6's.
+        self.while_newest()
+        lines = read(HEAD_YML).split("\n")
+        rest = [line for line in lines if not line.startswith("    image: grafana/grafana:")]
+        self.assertEqual(len(lines) - len(rest), 1)
+        self.assertEqual(hashlib.sha256("\n".join(rest).encode("utf-8")).hexdigest(), V36_HEAD_WITHOUT_GRAFANA_IMAGE)
+        self.assertIn("From v3.6, it recreates the `grafana` container, once, and no other.", self.prose)
+        note = " ".join(list_item(section(self.text, "Upgrade notes"),
+                                  "The upgrade recreates the `grafana` container,").split())
+        self.assertIn("the image of the grafana service is the only line of `compose/head.yml` that changes.", note)
+
+    def test_the_manual_fix_names_what_the_stack_uses(self):
+        head = read(HEAD_YML)
+        anchor, added = re.search(r'sed -i "/\^(.+?)/a\\(.+?)" ', SQL_OFF).groups()
+        # The line after which the fix adds its own: one environment item of
+        # the grafana service, with the same indentation.
+        self.assertEqual([line for line in head.split("\n") if line.startswith(anchor)],
+                         [anchor + "/run/grafana-secrets/admin-password'"])
+        self.assertIn("\n%s/run/grafana-secrets/admin-password'\n" % anchor, service_block(head, "grafana"))
+        self.assertEqual(added, "      - 'GF_FEATURE_TOGGLES_sqlExpressions=false'")
+        self.assertTrue(anchor.startswith("      - '"))
+        # Grafana reads the toggle under the name that the advisory gives,
+        # sqlExpressions, written that way, and the file sets no toggle yet.
+        self.assertIn("grep -q 'GF_FEATURE_TOGGLES_sqlExpressions' ", SQL_OFF)
+        self.assertNotIn("GF_FEATURE_TOGGLES_", head)
+        self.assertIn("Write the name as it is: `GF_FEATURE_TOGGLES_SQLEXPRESSIONS=false` leaves SQL expressions on.",
+                      self.prose)
+        # The node's copy of the file, which the upgrade replaces, and the
+        # installer's Compose project and the container's name.
+        post_install = read(POST_INSTALL)
+        self.assertIn('MONITORING_DIR_NAME="aws-parallelcluster-monitoring"', post_install)
+        self.assertIn('MONITORING_HOME="/opt/${MONITORING_DIR_NAME}"', post_install)
+        self.assertIn('tar xzf "${TARBALL}" -C "${MONITORING_HOME}" --strip-components 1', post_install)
+        self.assertIn('docker compose -f "${MONITORING_HOME}/compose/head.yml" -p monitoring-head up -d nginx',
+                      read(INSTALL_SH))
+        self.assertTrue(SQL_OFF.split("\n")[-1].startswith("sudo docker compose -f /opt/aws-parallelcluster-monitoring/"
+                                                           "compose/head.yml -p monitoring-head up -d "))
+        self.assertIn("    container_name: grafana\n", service_block(head, "grafana"))
+        # SQL_CHECK reads the toggle's value from Grafana's FeatureToggles
+        # line, true or false.
+        pattern = re.search(r"grep -o '([^']+)'", SQL_CHECK).group(1)
+        self.assertEqual(re.findall(pattern, "msg=FeatureToggles provisioning=true sqlExpressions=false x=true"),
+                         ["sqlExpressions=false"])
+        self.assertEqual(re.findall(pattern, "msg=FeatureToggles sqlExpressions=true"), ["sqlExpressions=true"])
+        # No dashboard of the stack has an expression query.
+        for path in sorted(glob.glob(os.path.join(q.REPO, "grafana", "dashboards", "**", "*.json"), recursive=True)):
+            with self.subTest(dashboard=os.path.relpath(path, q.REPO)):
+                self.assertNotIn("__expr__", read(path))
+        self.assertIn("none has a query of the `__expr__` data source", self.prose)
+
+    def test_the_manual_fix_adds_one_line_once(self):
+        # The edit of SQL_OFF, as root runs it, on a copy of the stack's
+        # compose/head.yml: the line comes right after the anchor, and a
+        # second run changes nothing.
+        edit = SQL_OFF.split("\n")[:2]
+        self.assertTrue(edit[1].startswith("    sudo sed -i "), edit[1])
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work)
+        copy = os.path.join(work, "head.yml")
+        head = read(HEAD_YML)
+        with open(copy, "w", encoding="utf-8") as f:
+            f.write(head)
+        script = "\n".join(edit).replace("sudo ", "").replace("/opt/aws-parallelcluster-monitoring/compose/head.yml",
+                                                                 copy)
+        anchor = "      - 'GF_SECURITY_ADMIN_PASSWORD__FILE=/run/grafana-secrets/admin-password'\n"
+        expected = head.replace(anchor, anchor + "      - 'GF_FEATURE_TOGGLES_sqlExpressions=false'\n")
+        self.assertEqual(expected.count("GF_FEATURE_TOGGLES_sqlExpressions"), 1)
+        for run in (1, 2):
+            with self.subTest(run=run):
+                result = subprocess.run(["bash", "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        universal_newlines=True)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+                self.assertEqual(read(copy), expected)
+        self.assertIn("A second run changes nothing.", self.prose)
+
+    def test_the_upgrade_notes_on_earlier_releases_and_custom_amis(self):
+        notes = " ".join(section(self.text, "Upgrade notes").split())
+        self.assertIn("- **Clusters whose queues, node groups or user data name an earlier release** keep it on every "
+                      "node that launches", notes)
+        self.assertIn("- **A head or login node that installs v3.6 again runs Grafana 13.3.3 again:**", notes)
+        # The alert waits 24 hours.
+        rules = read(os.path.join(q.PROMETHEUS, "rules", "monitoring-health.yml"))
+        alert = rules[rules.index("      - alert: MonitoringVersionSkew\n"):].split("\n      - alert: ")[0]
+        self.assertIn("\n        for: 24h\n", alert)
+        self.assertIn("A day after the upgrade of the head or login node, `MonitoringVersionSkew` lists the compute "
+                      "nodes that report another version", notes)
+        # The AMI build pulls the images of compute nodes, and no Grafana.
+        component = read(AMI_COMPONENT)
+        self.assertNotIn("head.yml", component)
+        self.assertNotIn("grafana", component.lower())
+        self.assertIn("compose/compute.yml", component)
+        self.assertIn("- **Custom AMIs hold no Grafana image:**", notes)
 
 
 if __name__ == "__main__":
