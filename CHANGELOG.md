@@ -15,7 +15,8 @@ v3.6, the upgrade recreates the Grafana container and no other. Compute
 nodes run no Grafana and need nothing. A node that can't be upgraded at
 once can turn SQL expressions off, which prevents CVE-2026-142621, as its
 advisory says (see Security). Read the Upgrade notes for clusters whose
-queues or node groups name an earlier release.
+queues or node groups name an earlier release, and Known issues before
+you upgrade an Ubuntu head node through AWS Systems Manager.
 
 ### Security
 
@@ -28,12 +29,16 @@ queues or node groups name an earlier release.
       sudo bash "${tmp}" vNEXT
   ```
 
-  From v3.6, it recreates the `grafana` container, once, and no other.
-  Grafana doesn't answer for some seconds while the new container starts,
-  and `/grafana/` returns 502 meanwhile. The landing page and Prometheus
-  answer throughout. From an earlier release, the Upgrade notes of the
-  releases in between apply too. `latest` resolves to vNEXT once it is
-  released.
+  From v3.6, it recreates the `grafana` container, once, and no other. On
+  an Ubuntu head node, a run that AWS Systems Manager starts ends with an
+  error: see Known issues. Grafana doesn't answer while the new container
+  starts, and `/grafana/` returns 502 meanwhile: in the validation, on
+  c6i.large nodes, for at most 19.0 seconds on a ParallelCluster head
+  node with Amazon Linux 2023, 38.2 seconds on an AWS PCS login node
+  with Amazon Linux 2023, and 72.1 seconds on a head node with Ubuntu
+  22.04. The landing page and Prometheus answer throughout. From an
+  earlier release, the Upgrade notes of the releases in between apply
+  too. `latest` resolves to vNEXT once it is released.
 - **Verify**, after the upgrade, on the head or login node:
 
   ```bash
@@ -47,7 +52,8 @@ queues or node groups name an earlier release.
      v3.6 prints
      `grafana grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64`.
   2. The second prints `"version": "13.3.4",`: the version that the
-     running Grafana reports.
+     running Grafana reports. While Grafana starts, it prints nothing: run
+     it again once `/grafana/` answers.
   3. After the upgrade from v3.6, the third prints
      `[monitoring-install] Removed image grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64, which this release no longer runs`.
      After a new install, it prints nothing.
@@ -70,7 +76,9 @@ queues or node groups name an earlier release.
     to 13.3.3, and a listed 13.0.0 as 13.0.0 to 13.0.15. Where a record
     gives a range, such as 9.0.0 to 11.6.16, the range decides.
   - What an entry says Grafana reports was read from Grafana 13.3.3 and
-    13.3.4, started with the settings of `compose/head.yml`.
+    13.3.4, started with the settings of `compose/head.yml`, and again
+    from the running Grafana of the validation's nodes, on v3.6 and on
+    this release (see Validation).
 - **CVE-2026-110329, medium (4.6): a plugin could escape the Plugin
   Frontend Sandbox.**
   - **What it is.** A plugin that runs in Grafana's Plugin Frontend
@@ -136,7 +144,7 @@ queues or node groups name an earlier release.
 - **CVE-2026-121466, severity not published.** No public source describes
   it. Grafana's release notes of 13.3.4 list "Security: Fix
   CVE-2026-121466", as those of 13.4.1, 13.2.9, 13.1.13, 13.0.16 and
-  12.4.18 do. On 2026-12-29, Grafana's list of security advisories had no
+  12.4.18 do. On 2026-12-30, Grafana's list of security advisories had no
   entry for it and the address of its advisory answered 404, the CVE List
   had no record of it, and the GitHub Advisory Database no advisory. The
   CHANGELOG.md of Grafana's repository at the tag v13.3.4 lists the other
@@ -256,7 +264,8 @@ queues or node groups name an earlier release.
     toggle prevents the issue." This adds
     `GF_FEATURE_TOGGLES_sqlExpressions=false` to the `grafana` service of
     the node's `compose/head.yml` and recreates that container, so
-    Grafana doesn't answer for some seconds:
+    Grafana doesn't answer for a moment, at most 4.3 seconds on the login
+    node of the validation:
 
     ```bash
     grep -q 'GF_FEATURE_TOGGLES_sqlExpressions' /opt/aws-parallelcluster-monitoring/compose/head.yml ||
@@ -354,6 +363,206 @@ queues or node groups name an earlier release.
   `docs/custom-ami.md` pulls the images of compute nodes only
   (`parallelcluster-setup/build-custom-ami-component.sh`). Nothing has to
   be rebuilt.
+
+### Known issues
+
+- **On an Ubuntu head node, an installer run that AWS Systems Manager
+  starts ends with an error,** since v3.4.2, which began to signal
+  Prometheus's process. This release runs v3.6's installer and doesn't
+  change that. The upgrade command of Security is such a run when Run
+  Command starts it. A command that Session Manager starts carries the
+  same label (below), so expect the error in a Session Manager shell
+  too: the installer was not run there. A node's first install, which
+  ParallelCluster starts, is not affected.
+  - **What you see.** The run ends with exit status 1 and without the
+    line `[monitoring-install] Done.`. Its last two lines are
+    `/opt/aws-parallelcluster-monitoring/installer/common.sh: line 1595: kill: (<pid>) - Permission denied`
+    and
+    `[monitoring-install][ERROR] Could not send SIGHUP to Prometheus (pid <pid>)`.
+    The line's number is the one of v3.6 and of this release.
+  - **Why.** Near its end, the installer signals Prometheus to load its
+    configuration again. On Ubuntu the SSM agent is a snap, and the
+    commands that it starts carry the AppArmor label
+    `snap.amazon-ssm-agent.amazon-ssm-agent`, also under `sudo`. Docker's
+    `docker-default` profile, under which the stack's containers run,
+    refuses a signal from that label, and the kernel logs the denial.
+  - **What the upgrade has done by then.** It has recreated the `grafana`
+    container with Grafana 13.3.4, and no other, and nginx has reloaded.
+    Once Grafana answers, the first two Verify commands print what
+    Security says. The third prints nothing: the installer stops before
+    it removes the image of Grafana 13.3.3, which stays on the disk. It
+    also stops before it writes the version that the node reports
+    ([Installed versions](README.md#installed-versions)), which stays
+    `v3.6` after an upgrade from v3.6.
+  - **The way round.** Start the installer in a transient systemd unit,
+    whose processes don't carry that label:
+
+    ```bash
+    tmp="$(mktemp)" &&
+        curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+        sudo systemd-run --quiet --wait --pipe --collect bash "${tmp}" vNEXT
+    ```
+
+    It prints the installer's output and ends with
+    `[monitoring-install] Done.`. As the first command on a head node of
+    v3.6, it does what the upgrade does, and the three Verify commands
+    print what Security says. On a head node where the upgrade ended with
+    the error, it reloads Prometheus, writes the node's version and
+    recreates no container. The image of Grafana 13.3.3 stays there. The
+    command of v3.4.5's Upgrade notes lists it, as the image whose digest
+    the first Verify command doesn't print, and
+    `sudo docker image rm <ID>` removes it.
+  - **The fix** comes with the next release.
+
+### Validation
+
+This release was validated live on 2026-12-30 in us-east-1, with
+ParallelCluster 3.16.3, on six clusters. Every head and login node was a
+c6i.large:
+
+- ParallelCluster 3.16.3, Amazon Linux 2023, native Slurm metrics,
+  CloudWatch logs on, `Imds.Secured: true`, a static c6i.large compute
+  node: created with v3.6 and upgraded in place;
+- AWS PCS, Slurm 26.05, the AWS PCS sample AMI for Amazon Linux 2023, a
+  login node and a static c6i.large compute node, both from launch
+  templates with v3.6's user data: created with v3.6. The login node got
+  the manual fix of Security, and then the upgrade;
+- ParallelCluster 3.16.3, Amazon Linux 2023, the first cluster's
+  configuration: created with this release;
+- three clusters with ParallelCluster 3.16.3 and Ubuntu 22.04, created
+  with v3.6, whose head nodes served the checks of Known issues.
+
+The five commands of this section ran as printed, by the cluster's
+default user, through AWS Systems Manager Run Command, with the branch
+under test in place of vNEXT, and so did the Verify and Check commands of
+v3.4.2 to v3.6 that the list below names. The test fixtures were jobs
+that slept, so that the dashboards had data, a star and a preference of
+the admin, and a session of the admin whose cookie stayed on the node. No
+request tried any of the eight CVEs: what an advisory names was read from
+the running Grafana. These checks passed:
+
+- **The upgrade from v3.6.** On the ParallelCluster head node and on the
+  AWS PCS login node, the upgrade command ended without an error and
+  recreated the `grafana` container, once: the four other containers kept
+  their IDs and their start times, and nginx and Prometheus reloaded.
+  Probed about four times a second, Grafana's health endpoint answered
+  502 for at most 19.0 seconds on the head node and 38.2 seconds on the
+  login node, and the landing page and Prometheus answered every probe.
+  Most of that time passed before Grafana wrote its first log line. The
+  installer logged the removal of the image of Grafana 13.3.3, and no
+  image of it was left. The three Verify commands printed what Security
+  describes. Each node then held this release's files. Sixty-five
+  minutes later, past a rotation of the node's role key, every container
+  had the same start time and no restart.
+- **Grafana's data.** After the upgrade, on both nodes, the data volume
+  was the one of before, `admin` was the only user, the admin's star was
+  there, the session that had signed in before the upgrade still
+  answered, and the admin signed in with the password of Parameter
+  Store. On the login node the admin's preference was as before. Metrics
+  Drilldown 3.4.0 was the only app, and the only plugin in the data
+  volume.
+- **The dashboards.** Every dashboard that Grafana lists, 14 on
+  ParallelCluster and 13 on AWS PCS, was opened in a browser through
+  nginx, signed in as admin, before and after the upgrade and on the new
+  cluster. No panel had an error badge. Of the 230 panels on
+  ParallelCluster and the 202 on AWS PCS, the same 67 said "No data" each
+  time: those of the GPU, Amazon RES and storage dashboards for which the
+  clusters had no GPU, no desktop and no file system. The other panels'
+  texts differed only where time had passed, and on Monitoring Health,
+  which showed the new version of the head or login node and the compute
+  node on v3.6. Every panel's Prometheus queries, run through Grafana,
+  returned the same series before and after, but for those of Monitoring
+  Health. The seven panels of Cluster Logs query CloudWatch Logs
+  instead: see AWS access.
+- **The settings of v3.4.5.** Grafana 13.3.4 reported them as Grafana
+  13.3.3 had, on the upgraded nodes and on the new cluster: no usage
+  reports and no update checks, the `Secure` attribute on both session
+  cookies, Metrics Drilldown 3.4.0 as the one preinstalled app, the four
+  other apps disabled, and HTTP on the Unix socket, with no TCP listener
+  of Grafana's process.
+- **The eight CVEs.** What the advisories name was read on the nodes of
+  v3.6 and again on this release, with the same result: `admin` as the
+  only user, new users as Viewers, anonymous access off, no Git Sync
+  repository, `conf/provisioning` as the one directory whose name begins
+  with a permitted provisioning path, Explore on and the admin with
+  Explore access, SQL expressions on, and the sandbox's setting empty.
+  One read differs: in Grafana's frontend settings, 13.3.3 gave the
+  sandbox a list with one empty name, and 13.3.4 gives it no list.
+- **The manual fix.** On the AWS PCS login node of v3.6, its two commands
+  ran as printed. The first added the one line and recreated the
+  `grafana` container and no other, and Grafana's health endpoint
+  answered 502 for at most 4.3 seconds. The check then printed
+  `sqlExpressions=false`, where it had printed `sqlExpressions=true`,
+  and the toggle was no longer among those that Grafana's frontend
+  settings list as on. The 13 dashboards rendered as before, and every
+  panel's queries returned the same series. A second run added no line
+  and recreated nothing. The upgrade replaced the file, the line was
+  gone, and the check printed `sqlExpressions=true` on Grafana 13.3.4.
+- **A new install.** The cluster created with this release installed it
+  on both nodes. On its head node the first two Verify commands printed
+  what Security describes and the third nothing, Grafana 13.3.4
+  downloaded Metrics Drilldown 3.4.0 into the new volume, and the 14
+  dashboards rendered with the same panels as on the upgraded cluster.
+  An hour and a half after the install, past a rotation of the node's
+  role key, every container had its first start time and no restart.
+- **AWS access.** After the upgrade and on the new cluster, Prometheus's
+  EC2 discovery and cloudwatch-exporter reached AWS, and so did
+  Grafana's CloudWatch data source, with the same plugin, 12.11.5: on
+  ParallelCluster its health check passed and each of the seven queries
+  of Cluster Logs answered, as before the upgrade. On AWS PCS, whose
+  login node's policy has no CloudWatch Logs action, the check's metrics
+  part passed and its logs part failed, before and after alike.
+- **Compute nodes and the version alert.** The compute nodes stayed on
+  v3.6 and kept reporting. After the upgrade of the head node, the
+  versions query of v3.6's notes printed the head node on this release
+  and the compute node on v3.6, Monitoring Health listed that compute
+  node, and `MonitoringVersionSkew` was pending for it.
+- **The checks of earlier releases.** On the upgraded head node, on the
+  upgraded login node and on the new head node, the Verify commands of
+  v3.4.2, v3.4.4, v3.4.5, v3.5 and v3.6 printed what their notes
+  describe, and so did v3.4.3's check of the reload, v3.4.5's checks of
+  the installed release, the replaced images, Grafana's provisioning
+  errors and the images left, and v3.6's checks of HTTPS over IPv6,
+  Prometheus's memory and the versions; on ParallelCluster also v3.4.3's
+  check of the Cluster Logs dashboard. v3.6's check of the metadata
+  service printed `200` twice, as it does on a node without
+  `--imds-root-only`, which no node had. Two outputs differ with this
+  release, as they should: v3.4.5's first Verify command lists Grafana
+  13.3.4, and v3.6's fourth prints the name of the installed release.
+- **Ubuntu head nodes.** On the three head nodes with Ubuntu 22.04, on
+  v3.6, the first Verify command printed what Security says of v3.6. On
+  two of them, the upgrade command, started by Run Command, ended as
+  Known issues says: with the two lines and exit status 1, `grafana` on
+  13.3.4 and no other container touched, the image of 13.3.3 on the
+  disk, the node reporting `v3.6`, and the denial in the kernel's log.
+  The same command, started from a transient systemd unit, ran to its
+  end. The command of Known issues, started by Run Command, ran to its
+  end three times: as the first command on a head node of v3.6, where it
+  did what the upgrade does and Grafana's health endpoint answered 502
+  for at most 72.1 seconds; on a node that had met the error, where it
+  recreated nothing; and as a repeated run. On the node that had met the
+  error, v3.4.5's command listed the image of 13.3.3 and
+  `sudo docker image rm <ID>` removed it. A command that Session Manager
+  started on such a node carried the same label as one of Run Command.
+
+Not validated live: a sign-in through Amazon Cognito, for which the role
+of new users was read from Grafana and no user pool was made; the load
+balancer of `docs/public-access.md`, and a node that is reachable from
+outside its VPC; GPU nodes, Amazon RES desktops and FSx or EFS file
+systems, so the panels of their dashboards said "No data"; head nodes
+with RHEL, Rocky Linux or Amazon Linux 2, Ubuntu 24.04, and arm64; the
+upgrade from a release before v3.6 in one step; the manual fix on a
+ParallelCluster head node and on v2.12 to v3.5, whose edit was run on
+the Compose file of each of those releases without a node;
+CVE-2026-121466, which no public source describes; the hosts that
+Grafana 13.3.4 contacts, of which only the settings were read; a cluster
+behind a proxy; ParallelCluster 3.16.4; on Ubuntu, the installer in a
+Session Manager shell or an SSH session, a login node of AWS PCS, and the
+error on v3.4.2 to v3.6 themselves, whose installers send the same
+signal; the 24 hours after which `MonitoringVersionSkew` fires; a login
+node that AWS PCS replaces after the upgrade of the one before it; a
+cluster from a custom AMI; and the time that Grafana takes to start on
+instance types other than c6i.large.
 
 ## v3.6 — 2026-12-21
 

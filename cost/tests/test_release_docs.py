@@ -101,7 +101,10 @@
     Grafana's release notes an entry, with the setups that it affects, the
     affected releases and the sources, and what they say of the pin, the
     upgrade and the manual fix for SQL expressions follows from the
-    configuration.
+    configuration. Their Known issues subsection quotes what the installer
+    prints when it can't signal Prometheus, and its command is the upgrade
+    command with the installer in a transient systemd unit. Their
+    Validation subsection gives the times that Security gives.
 """
 import glob
 import hashlib
@@ -2206,6 +2209,12 @@ SQL_OFF = r"""grep -q 'GF_FEATURE_TOGGLES_sqlExpressions' /opt/aws-parallelclust
     sudo sed -i "/^      - 'GF_SECURITY_ADMIN_PASSWORD__FILE=/a\      - 'GF_FEATURE_TOGGLES_sqlExpressions=false'" /opt/aws-parallelcluster-monitoring/compose/head.yml
 sudo docker compose -f /opt/aws-parallelcluster-monitoring/compose/head.yml -p monitoring-head up -d grafana"""
 SQL_CHECK = "sudo docker logs grafana 2>&1 | grep -o 'sqlExpressions=[a-z]*' | tail -n 1"
+# The command of the Known issues entry: UPGRADE with the installer started
+# in a transient systemd unit, whose processes don't carry the AppArmor
+# label of the SSM agent's snap.
+UPGRADE_FROM_A_UNIT = """tmp="$(mktemp)" &&
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/%(version)s/post-install.sh -o "${tmp}" &&
+    sudo systemd-run --quiet --wait --pipe --collect bash "${tmp}" %(version)s"""
 
 
 def grafana_security_release():
@@ -2235,9 +2244,11 @@ class GrafanaSecurityNotesTest(unittest.TestCase):
     docs/public-access.md, the affected releases and the sources, or that
     no public source describes it. The commands are the notes' blocks, and
     what the notes say of the upgrade and of the manual fix follows from
-    the configuration. The notes may also have a Known issues subsection,
-    with commands of its own. What they say of the pin is checked while
-    that release is the newest one."""
+    the configuration. The notes have a Known issues subsection, for an
+    issue of earlier releases that the upgrade meets on Ubuntu, with a
+    command of its own, and a Validation subsection. What they say of the
+    pin and of the installer is checked while that release is the newest
+    one."""
 
     def setUp(self):
         self.version, self.text = grafana_security_release()
@@ -2279,23 +2290,28 @@ class GrafanaSecurityNotesTest(unittest.TestCase):
 
     def test_the_subsections(self):
         # After the four: Known issues, for an issue of earlier releases that
-        # the upgrade meets, and Validation, which comes with the live
-        # validation. Each may be there, in this order.
-        found = self.subsections()
-        self.assertEqual(found[:4], ["Security", "Changed", "Tests and CI", "Upgrade notes"])
-        self.assertIn(found[4:], ([], ["Known issues"], ["Validation"], ["Known issues", "Validation"]))
-        if "Validation" in found:
-            self.assertIn("\n\nNot validated live:", section(self.text, "Validation"))
+        # the upgrade meets, and Validation, which ends with what was not
+        # validated live.
+        self.assertEqual(self.subsections(), ["Security", "Changed", "Tests and CI", "Upgrade notes",
+                                              "Known issues", "Validation"])
+        validation = section(self.text, "Validation")
+        self.assertIn("\n\nNot validated live:", validation)
+        self.assertTrue(validation.rstrip("\n").split("\n\n")[-1].startswith("Not validated live:"))
 
     def test_the_commands_are_the_documented_blocks(self):
         upgrade = UPGRADE % {"version": self.version}
         commands = [upgrade, VERIFY_GRAFANA, SQL_OFF, SQL_CHECK]
         self.assertEqual(fenced_blocks(section(self.text, "Security")), commands)
         self.assertEqual(fenced_blocks(self.entry("CVE-2026-142621")), [SQL_OFF, SQL_CHECK])
-        # A known issue may print commands of its own. No other subsection
-        # prints one.
-        known = fenced_blocks(section(self.text, "Known issues")) if "Known issues" in self.subsections() else []
-        self.assertEqual(fenced_blocks(self.text), commands + known)
+        # The known issue prints one command of its own: the upgrade command
+        # with the installer in a transient systemd unit. No other
+        # subsection prints one.
+        unit = UPGRADE_FROM_A_UNIT % {"version": self.version}
+        self.assertEqual(unit.split("\n")[:2], upgrade.split("\n")[:2])
+        self.assertEqual(unit.split("\n")[2:], [upgrade.split("\n")[2].replace(
+            "sudo bash ", "sudo systemd-run --quiet --wait --pipe --collect bash ")])
+        self.assertEqual(fenced_blocks(section(self.text, "Known issues")), [unit])
+        self.assertEqual(fenced_blocks(self.text), commands + [unit])
 
     def test_each_cve_has_an_entry_with_its_sources(self):
         security = section(self.text, "Security")
@@ -2418,6 +2434,60 @@ class GrafanaSecurityNotesTest(unittest.TestCase):
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
                 self.assertEqual(read(copy), expected)
         self.assertIn("A second run changes nothing.", self.prose)
+
+    def test_the_known_issue_on_ubuntu_quotes_the_installer(self):
+        issues = " ".join(section(self.text, "Known issues").split())
+        self.assertIn("- **On an Ubuntu head node, an installer run that AWS Systems Manager starts ends with an "
+                      "error,**", issues)
+        # The upgrade entry sends Ubuntu head nodes here, right after it says
+        # what the upgrade recreates.
+        self.assertIn("From v3.6, it recreates the `grafana` container, once, and no other. On an Ubuntu head node, "
+                      "a run that AWS Systems Manager starts ends with an error: see Known issues.", self.prose)
+        # The two lines that such a run prints last: bash's, for the kill
+        # that sends the signal, and the installer's.
+        self.assertIn("`[monitoring-install][ERROR] Could not send SIGHUP to Prometheus (pid <pid>)`", issues)
+        line = re.search(r"`/opt/aws-parallelcluster-monitoring/installer/common\.sh: line (\d+): kill: \(<pid>\) - "
+                         r"Permission denied`", issues)
+        self.assertIsNotNone(line)
+        # The profile and the label that the entry names are quoted whole.
+        for name in ("`snap.amazon-ssm-agent.amazon-ssm-agent`", "`docker-default`"):
+            self.assertIn(name, issues)
+        # The image that such a run leaves is removed with the command of
+        # v3.4.5's notes.
+        self.assertIn("`sudo docker image rm <ID>`", issues)
+        self.assertIn("other line is an older image: `sudo docker image rm <ID>` removes it", " ".join(read(CHANGELOG).split()))
+        # While this release's installer is the one that the entry describes.
+        self.while_newest()
+        common = read(COMMON_SH).split("\n")
+        self.assertIn('die()  { printf \'[monitoring-install][ERROR] %s\\n\' "$*" >&2; exit 1; }', common)
+        signal = [n for n, text in enumerate(common, 1)
+                  if 'kill -s HUP "${pid}" || die "Could not send SIGHUP to Prometheus (pid ${pid})' in text]
+        self.assertEqual(signal, [int(line.group(1))])
+        # The order that the entry gives: Compose recreates the containers,
+        # the installer signals Prometheus, then it removes the replaced
+        # images, and it writes the node's version last.
+        install = read(INSTALL_SH)
+        order = [install.index("            -p monitoring-head up -d\n"),
+                 install.index("\n        reload_prometheus_load_rules\n"),
+                 install.index('\n        remove_replaced_images "${MONITORING_HOME}/compose/head.yml" monitoring-head'),
+                 install.index("\nwrite_version_metric\n")]
+        self.assertEqual(order, sorted(order))
+
+    def test_the_validation_gives_the_times_of_security(self):
+        # How long Grafana doesn't answer during the upgrade and during the
+        # manual fix: the entries of Security give the measured times, and
+        # the Validation subsection has each of them.
+        validation = " ".join(section(self.text, "Validation").split())
+        upgrade = " ".join(list_item(section(self.text, "Security"), "Upgrade.").split())
+        fix = self.sub_item(self.entry("CVE-2026-142621"), "Manual fix,")
+        times = re.findall(r"\b(\d+(?:\.\d+)?) seconds\b", upgrade)
+        self.assertGreaterEqual(len(times), 2, upgrade)
+        self.assertEqual(len(re.findall(r"\b(\d+(?:\.\d+)?) seconds\b", fix)), 1, fix)
+        for seconds in times + re.findall(r"\b(\d+(?:\.\d+)?) seconds\b", fix):
+            with self.subTest(seconds=seconds):
+                self.assertRegex(validation, r"(?<![0-9.])%s seconds" % re.escape(seconds))
+        self.assertNotIn("some seconds", upgrade + fix)
+        self.assertIn("ParallelCluster 3.16.3", validation)
 
     def test_the_upgrade_notes_on_earlier_releases_and_custom_amis(self):
         notes = " ".join(section(self.text, "Upgrade notes").split())
