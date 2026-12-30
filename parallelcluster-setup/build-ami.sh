@@ -10,10 +10,16 @@
 #
 # Usage:
 #   build-ami.sh [--type cpu|gpu] [--os <os>] [--region <region>]
-#                [--image-id <name>] [--arch x86_64|arm64] [--wait]
+#                [--image-id <name>] [--arch x86_64|arm64]
+#                [--instance-type <type>] [--wait]
 #
 # Defaults: --type cpu  --os alinux2023  --region ${AWS_DEFAULT_REGION:-us-east-1}
 #           --arch x86_64  --image-id monitoring-compute-<type>-<os>
+#           --instance-type: the build instance, of the AMI's architecture.
+#             On x86_64 the template's InstanceType (c5.xlarge for cpu,
+#             g4dn.xlarge for gpu); on arm64 c7g.xlarge for cpu and
+#             g5g.xlarge for gpu. Give another type when that one has no
+#             capacity in your Region.
 #
 # Requires: pcluster CLI (same version as your cluster), python3, credentials.
 
@@ -24,6 +30,7 @@ OS=alinux2023
 REGION="${AWS_DEFAULT_REGION:-us-east-1}"
 ARCH=x86_64
 IMAGE_ID=""
+INSTANCE_TYPE=""
 WAIT=0
 
 while [[ $# -gt 0 ]]; do
@@ -33,6 +40,7 @@ while [[ $# -gt 0 ]]; do
         --region)   REGION="$2"; shift 2 ;;
         --image-id) IMAGE_ID="$2"; shift 2 ;;
         --arch)     ARCH="$2"; shift 2 ;;
+        --instance-type) INSTANCE_TYPE="$2"; shift 2 ;;
         --wait)     WAIT=1; shift ;;
         -h|--help)  grep '^#' "$0" | grep -vE 'bin/bash|Copyright|SPDX-' | sed 's/^#\{1,\} \{0,1\}//'; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
@@ -46,6 +54,16 @@ case "${TYPE}" in
     *)   echo "--type must be 'cpu' or 'gpu'" >&2; exit 2 ;;
 esac
 [[ -r "${TEMPLATE}" ]] || { echo "template not found: ${TEMPLATE}" >&2; exit 1; }
+if [[ -z "${INSTANCE_TYPE}" ]]; then
+    case "${ARCH}:${TYPE}" in
+        x86_64:*)  INSTANCE_TYPE="$(sed -n 's/^  InstanceType: *//p' "${TEMPLATE}")" ;;
+        arm64:cpu) INSTANCE_TYPE=c7g.xlarge ;;
+        arm64:gpu) INSTANCE_TYPE=g5g.xlarge ;;
+        *)         echo "--arch must be 'x86_64' or 'arm64'" >&2; exit 2 ;;
+    esac
+fi
+[[ "${INSTANCE_TYPE}" =~ ^[a-z0-9-]+\.[a-z0-9]+$ ]] \
+    || { echo "not an EC2 instance type: '${INSTANCE_TYPE}'" >&2; exit 2; }
 command -v pcluster >/dev/null 2>&1 || { echo "pcluster CLI not found on PATH" >&2; exit 1; }
 [[ -n "${IMAGE_ID}" ]] || IMAGE_ID="monitoring-compute-${TYPE}-${OS}"
 
@@ -56,10 +74,11 @@ d=json.load(sys.stdin); arch=sys.argv[1]
 ids=[i["amiId"] for i in d.get("images",[]) if i.get("architecture")==arch]
 print(ids[0] if ids else "")' "${ARCH}")"
 [[ -n "${PARENT}" ]] || { echo "could not resolve a base AMI for os=${OS} arch=${ARCH} in ${REGION}" >&2; exit 1; }
-echo "Base AMI: ${PARENT}"
+echo "Base AMI: ${PARENT} (${ARCH}), build instance type: ${INSTANCE_TYPE}"
 
 CONFIG="$(mktemp "${TMPDIR:-/tmp}/build-image-${TYPE}-XXXXXX.yaml")"
-sed "s|__PARENT_IMAGE__|${PARENT}|g" "${TEMPLATE}" > "${CONFIG}"
+sed -e "s|__PARENT_IMAGE__|${PARENT}|g" -e "s|^  InstanceType: .*$|  InstanceType: ${INSTANCE_TYPE}|" \
+    "${TEMPLATE}" > "${CONFIG}"
 echo "Generated build config: ${CONFIG}"
 echo "Image id: ${IMAGE_ID}"
 

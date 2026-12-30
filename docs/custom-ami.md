@@ -65,9 +65,14 @@ parallelcluster-setup/build-ami.sh --type cpu --os alinux2023 --region us-east-1
 
 # GPU AMI (builds on a GPU instance; bakes the NVIDIA toolkit + dcgm-exporter image)
 parallelcluster-setup/build-ami.sh --type gpu --os alinux2023 --region us-east-1 --wait
+
+# CPU AMI on Amazon Linux 2023 for Graviton (arm64) instances
+parallelcluster-setup/build-ami.sh --type cpu --os alinux2023 --region us-east-1 --arch arm64 --wait
 ```
 
 It uses the templates [`build-image-cpu.yaml`](../parallelcluster-setup/build-image-cpu.yaml) / [`build-image-gpu.yaml`](../parallelcluster-setup/build-image-gpu.yaml). The manual steps below explain what it does and how to customize the build. Either way, continue at Step 5 to use the resulting AMI.
+
+The build runs on an instance of the AMI's architecture. With `--arch x86_64`, the default, that is the template's `InstanceType`: `c5.xlarge` for a CPU AMI and `g4dn.xlarge` for a GPU AMI. With `--arch arm64` it is `c7g.xlarge` for a CPU AMI and `g5g.xlarge` for a GPU AMI. `--instance-type <type>` names another one, for example when that type has no capacity in your Region. The script prints the type next to the base AMI. A cluster's head node and compute nodes have one architecture, so an arm64 AMI is for the compute nodes of a cluster whose head node is arm64 too.
 
 ## Step 1 — Find the official ParallelCluster base AMI for your version
 

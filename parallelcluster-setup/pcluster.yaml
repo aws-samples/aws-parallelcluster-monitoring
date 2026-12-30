@@ -54,6 +54,11 @@ HeadNode:
   InstanceType: c5.xlarge
   Networking:
     SubnetId: subnet-123456
+    # A security group of yours that admits TCP 443 from your own address
+    # ranges, never from 0.0.0.0/0 or ::/0: for Option A of "Access Grafana"
+    # in the README, which opens the dashboards at the head node's address.
+    # Leave these two lines out for SSM port forwarding or an SSH tunnel,
+    # which need no rule of their own.
     AdditionalSecurityGroups:
       - sg-123456
   Ssh:

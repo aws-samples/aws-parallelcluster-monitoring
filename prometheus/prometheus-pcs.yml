@@ -111,9 +111,11 @@ scrape_configs:
       - targets: ['127.0.0.1:9090']
         labels: {instance: 'localhost:9090'}
 
-  # Login node (this host) — scraped via static_configs because the
-  # login node isn't part of a PCS compute-node-group and therefore
-  # doesn't get the aws:pcs:cluster-id tag that EC2 SD filters on.
+  # Login node (this host): its own node_exporter, scraped at 127.0.0.1
+  # through static_configs, as instance_name HeadNode. Its node group
+  # carries the aws:pcs:cluster-id tag too, so the ec2_instances job below
+  # discovers it as well, and drops it there (relabel_configs): the login
+  # node is scraped once.
   - job_name: 'login_node'
     scrape_interval: 5s
     static_configs:

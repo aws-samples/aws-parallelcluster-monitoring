@@ -200,14 +200,16 @@ and the Slurm panels that native metrics feed read 0 or show no data.
 shows this state. It leaves out the job `slurm_openmetrics_jobs_users_accts`,
 whose endpoint is also empty when the cluster has no jobs. The Slurm
 snapshot keeps feeding its panels until the re-run.
-For up to 5 minutes after the re-run, the node and CPU panels can read
-double: Prometheus writes no staleness markers when the installer restarts
-it, so the snapshot's last node-state series stay visible next to the Slurm
-exporter's until they age out. The same can happen after the upgrade to
-v3.4 on AWS PCS and on ParallelCluster with native metrics, with v3.3's
-series next to the snapshot's. CPUs Allocated, CPUs Idle and CPU Allocation
-are not affected: they read `cluster:slurm_cpus:sum`, which records from one
-source at a time.
+After the re-run nothing reads double. The node counts read 0 for a
+moment instead: in our tests of v3.4.3, Total Nodes read 0 for 35 seconds,
+until Prometheus's first scrape of the Slurm exporter. Since v3.4.2 the
+installer reloads Prometheus, where earlier releases restarted it, and the
+series of the native scrape jobs end shortly after the reload. The upgrade
+to v3.4, whose installer still restarted Prometheus, could show v3.3's
+series next to the snapshot's for up to 5 minutes, on AWS PCS and on
+ParallelCluster with native metrics. CPUs Allocated, CPUs Idle and CPU
+Allocation are not affected: they read `cluster:slurm_cpus:sum`, which
+records from one source at a time.
 
 To keep the Slurm exporter on a cluster, don't set `MetricsType`.
 

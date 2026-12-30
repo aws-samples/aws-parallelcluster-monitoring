@@ -219,7 +219,7 @@ definition. The installer reloads Prometheus (SIGHUP) at every run.
 - **Slurm 25.11 native /metrics endpoints**: much of what we use EC2 SD
   for (discovering compute nodes) could be replaced by querying Slurm
   directly. If we drop `ec2_sd_configs`, Prometheus no longer needs AWS
-  credentials at all. This is Phase 3 territory.
+  credentials at all. No release plans it.
 - **Container networking redesign**: if we ever move off `network_mode:
   host`, we could add a sidecar in the same pod/network namespace that
   runs privileged and proxies IMDS. But `network_mode: host` is
