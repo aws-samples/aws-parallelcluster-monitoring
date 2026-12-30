@@ -131,6 +131,8 @@ stage. See [how the estimates are made](docs/cost-estimates.md).
   parameter.
 - `jq`, for the AWS PCS settings command of the quickstart and for the
   Cognito setup.
+- `python3`, which `iam/render-policy.sh` and
+  `parallelcluster-setup/build-ami.sh` run.
 - The Session Manager plugin of the AWS CLI, for SSM port forwarding
   (Option B of [Access Grafana](#access-grafana)).
 - On ParallelCluster, the ParallelCluster CLI, `pcluster`, of the version
@@ -2472,12 +2474,17 @@ is left.
      [Disabling Cognito](cognito/README.md#disabling-cognito) says, and the
      app client that `cognito/setup-grafana-client.sh` created in your user
      pool.
-   - The IAM policies. On AWS PCS, detach the login node's policy from the
-     login node's role first:
+   - The IAM policies. IAM deletes a policy only once no role has it. The
+     roles that ParallelCluster created for the cluster are gone with it.
+     On AWS PCS the roles of the node groups are yours, and stay: detach
+     each policy from the role that has it before you delete it. The
+     login node's role has `pcs-monitoring-<cluster-name>`, and the
+     compute node groups' role has `pcluster-monitoring-compute-nodes`
+     where you attached it:
 
      ```bash
-     aws iam detach-role-policy --role-name <login-node-role> \
-         --policy-arn arn:aws:iam::<account-id>:policy/pcs-monitoring-<cluster-name>
+     aws iam detach-role-policy --role-name <role-name> \
+         --policy-arn arn:aws:iam::<account-id>:policy/<policy-name>
      ```
 
      Then delete each policy, with `pcluster-monitoring-<cluster-name>` on

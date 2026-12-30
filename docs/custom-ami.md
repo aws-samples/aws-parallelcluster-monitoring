@@ -74,6 +74,8 @@ It uses the templates [`build-image-cpu.yaml`](../parallelcluster-setup/build-im
 
 The build runs on an instance of the AMI's architecture. With `--arch x86_64`, the default, that is the template's `InstanceType`: `c5.xlarge` for a CPU AMI and `g4dn.xlarge` for a GPU AMI. With `--arch arm64` it is `c7g.xlarge` for a CPU AMI and `g5g.xlarge` for a GPU AMI. `--instance-type <type>` names another one, for example when that type has no capacity in your Region. The script prints the type next to the base AMI. A cluster's head node and compute nodes have one architecture, so an arm64 AMI is for the compute nodes of a cluster whose head node is arm64 too.
 
+The image's ID is `monitoring-compute-<type>-<os>`, whatever the architecture, and ParallelCluster refuses an ID that is in use. `--image-id <id>` names another one: the arm64 example above needs it when the image of the first example exists.
+
 ## Step 1 — Find the official ParallelCluster base AMI for your version
 
 The custom AMI must be built on the official ParallelCluster AMI matching your CLI version and target OS. List them:

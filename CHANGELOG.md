@@ -97,7 +97,8 @@ now fails.
   node counts at 0 for about 35 seconds, and no double count. The text said
   that they read double for up to 5 minutes.
 - `docs/custom-ami.md` has the arm64 example of `build-ami.sh`, and says that
-  an arm64 AMI is for a cluster whose head node is arm64 too.
+  an arm64 AMI is for a cluster whose head node is arm64 too, and when a
+  build needs an image ID of its own.
 - `RELEASING.md` (new) says how a release is built and published.
   `CONTRIBUTING.md` names the `main` branch. Two comments that described an
   earlier design are corrected: in `prometheus/prometheus-pcs.yml` and in
@@ -134,10 +135,11 @@ now fails.
   `post-install.sh` unpacks the new archive over the installed tree and
   deletes nothing, so a node that is upgraded keeps the copies that the
   release before put there. Nothing of the stack reads them: no command of
-  the README or of any release's notes names them, and Prometheus, whose
-  container mounts `prometheus/` with the old `prometheus/tests/` in it,
-  reads only its configuration and its `rules/` directory. They can stay.
-  To delete them, on the head, login or compute node, as its default user:
+  the README or of any release's notes names them on a node, and
+  Prometheus, whose container mounts `prometheus/` with the old
+  `prometheus/tests/` in it, reads only its configuration and its `rules/`
+  directory. They can stay. To delete them, on the head, login or compute
+  node, as its default user:
 
   ```bash
   cd /opt/aws-parallelcluster-monitoring &&

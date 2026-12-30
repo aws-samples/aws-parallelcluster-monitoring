@@ -329,8 +329,8 @@ fi
 sudo rm -rf /opt/aws-parallelcluster-monitoring /etc/aws-parallelcluster-monitoring /var/lib/prometheus/node-exporter \
     /var/log/parallelcluster-monitoring-install.log /usr/local/bin/efa-metrics.sh
 sudo rmdir --ignore-fail-on-non-empty /var/lib/prometheus'''
-PCS_DETACH = """aws iam detach-role-policy --role-name <login-node-role> \\
-    --policy-arn arn:aws:iam::<account-id>:policy/pcs-monitoring-<cluster-name>"""
+PCS_DETACH = """aws iam detach-role-policy --role-name <role-name> \\
+    --policy-arn arn:aws:iam::<account-id>:policy/<policy-name>"""
 POLICY_DELETE = r'''policy=arn:aws:iam::<account-id>:policy/<policy-name>
 for version in $(aws iam list-policy-versions --policy-arn "${policy}" --query 'Versions[?!IsDefaultVersion].VersionId' --output text); do
     aws iam delete-policy-version --policy-arn "${policy}" --version-id "${version}"
@@ -2658,11 +2658,17 @@ class RequirementsDocsTest(unittest.TestCase):
             with self.subTest(tool=tool):
                 self.assertTrue(called)
                 self.assertIn(tool, self.prose.replace("The AWS CLI v2", "the AWS CLI v2"))
-        # The three scripts that the README runs from a clone.
+        # The three scripts that the README runs from a clone. Two of them
+        # run python3 on the workstation.
+        runs_python = []
         for script in ("iam/render-policy.sh", "cognito/setup-grafana-client.sh", "parallelcluster-setup/build-ami.sh"):
             with self.subTest(script=script):
                 self.assertTrue(os.path.isfile(os.path.join(q.REPO, script)))
                 self.assertIn("`%s`" % script, self.prose)
+                if re.search(r"^(?: *\| )?python3 -", q.without_comments(read(os.path.join(q.REPO, script))), re.M):
+                    runs_python.append("`%s`" % script)
+        self.assertEqual(len(runs_python), 2)
+        self.assertIn("`python3`, which %s run." % " and ".join(runs_python), self.prose)
 
     def test_the_ports_are_those_that_prometheus_scrapes(self):
         # The ports of EC2 service discovery, on compute nodes and Amazon
@@ -2910,6 +2916,19 @@ class UninstallDocsTest(unittest.TestCase):
             with self.subTest(policy=name):
                 self.assertIn("`%s`" % name, prose)
         self.assertIn("--policy-arn arn:aws:iam::<account-id>:policy/pcs-monitoring-<cluster-name>", LOGIN_POLICY)
+        # IAM deletes a policy only once no role has it. On AWS PCS the
+        # roles stay after the cluster: the login node's role with its
+        # policy, and the compute node groups' role with the compute
+        # nodes' policy, where the quickstart's advice for SSM was taken.
+        self.assertIn("aws iam attach-role-policy --role-name <login-node-role> \\\n", LOGIN_POLICY)
+        self.assertIn("For SSM access to compute nodes, attach the policy of",
+                      " ".join(section(read(README), "3. IAM instance profile permissions").split()))
+        self.assertIn("IAM deletes a policy only once no role has it.", prose)
+        self.assertIn("The login node's role has `pcs-monitoring-<cluster-name>`, and the compute node groups' role "
+                      "has `pcluster-monitoring-compute-nodes` where you attached it:", prose)
+        arn = "arn:aws:iam::<account-id>:policy/<policy-name>"
+        self.assertIn(" --policy-arn %s" % arn, one_line(PCS_DETACH))
+        self.assertTrue(POLICY_DELETE.startswith("policy=%s\n" % arn))
         self.assertIn("(cognito/README.md#disabling-cognito)", self.text)
         # Access Grafana says where the command is.
         self.assertIn("Delete it when you delete the cluster: [Uninstalling](#uninstalling) has the command.",

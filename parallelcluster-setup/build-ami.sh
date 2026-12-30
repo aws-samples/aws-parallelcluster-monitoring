@@ -62,7 +62,7 @@ if [[ -z "${INSTANCE_TYPE}" ]]; then
         *)         echo "--arch must be 'x86_64' or 'arm64'" >&2; exit 2 ;;
     esac
 fi
-[[ "${INSTANCE_TYPE}" =~ ^[a-z0-9-]+\.[a-z0-9]+$ ]] \
+[[ "${INSTANCE_TYPE}" =~ ^[a-z0-9-]+\.[a-z0-9-]+$ ]] \
     || { echo "not an EC2 instance type: '${INSTANCE_TYPE}'" >&2; exit 2; }
 command -v pcluster >/dev/null 2>&1 || { echo "pcluster CLI not found on PATH" >&2; exit 1; }
 [[ -n "${IMAGE_ID}" ]] || IMAGE_ID="monitoring-compute-${TYPE}-${OS}"
