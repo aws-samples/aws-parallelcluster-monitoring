@@ -908,7 +908,7 @@ stack_checks() {
     # The SIGHUP came from inside the prometheus container, where docker exec
     # runs the image's kill (prometheus_sighup): the kernel can refuse a
     # signal from the installer's own shell to a process of a container, as
-    # AppArmor does on Ubuntu when Systems Manager started the shell.
+    # AppArmor did on Ubuntu when Run Command had started the installer.
     check "[${node_type}] docker-calls has 'docker exec prometheus kill -s HUP' with the PID that docker inspect printed" \
         grep -q -x -F "docker exec prometheus kill -s HUP $(cat "${S}/prometheus.pid" 2>/dev/null)" "${calls}"
     check_eq "[${node_type}] the SIGHUPs that the prometheus stand-in got, and those that docker exec sent" \

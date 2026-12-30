@@ -10,8 +10,8 @@ container that `docker kill` signals as stopped by hand, and then doesn't
 start it again at the next boot. And it sends it from inside the container,
 with `docker exec prometheus kill`, not from its own shell: the kernel can
 refuse a signal from the shell to a process of a container, as AppArmor
-does on Ubuntu to a shell that Systems Manager started, and from v3.4.2 to
-v3.6.1 an installer run ended there. These tests run
+did on Ubuntu to an installer that Run Command had started, and from v3.4.2
+to v3.6.1 such a run ended there. These tests run
 reload_prometheus_load_rules with bash, stubs of docker and curl, and a
 stand-in process named prometheus, and install_changed on temp files.
 """
@@ -255,7 +255,7 @@ class ReloadPrometheusTest(unittest.TestCase):
                                         "[monitoring-install] Prometheus loaded the cluster_cost recording rules\n")
 
     def test_a_shell_whose_own_signal_is_refused_reloads_all_the_same(self):
-        # On Ubuntu, a shell that Systems Manager starts carries the
+        # On Ubuntu, the commands that Systems Manager starts carry the
         # AppArmor label of the SSM agent's snap, also under sudo, and
         # Docker's profile for containers refuses a signal from it: from
         # v3.4.2 to v3.6.1 the installer sent the SIGHUP from its own shell,

@@ -9,10 +9,11 @@ where no earlier release started it. On every other node it listens as in
 v3.6.1. A reload of nginx that doesn't take effect, because the new
 configuration needs an address that another process holds, now fails the
 install and says why, where the install ended with `Done.` and nginx kept
-its configuration of before. On Ubuntu, an installer run that AWS Systems
-Manager starts reloads Prometheus, where the installers of v3.4.2 to
-v3.6.1 ended with an error at that reload, a known issue of v3.6.1. The
-IAM policies allow two reads that AWS refused at every call:
+its configuration of before. On an Ubuntu head node, an installer run
+that Run Command of AWS Systems Manager starts reloads Prometheus, where
+the installers of v3.4.2 to v3.6.1 ended with an error at that reload, a
+known issue of v3.6.1. The IAM policies allow two reads that AWS refused
+at every call:
 `ec2:DescribeAvailabilityZones`, and `oam:ListSinks` on ParallelCluster
 head nodes. Grafana Live is off, so Grafana's pages no longer ask for a
 websocket that nginx refused. The example cluster configuration no longer
@@ -27,7 +28,7 @@ screenshots: about 0.5 MB, where v3.6.1's was 6.9 MB.
 `parallelcluster-setup/build-ami.sh --arch arm64` builds on an arm64
 instance. The tests and the docs no longer hold names, IDs or an address of
 earlier test clusters, and CI checks that every address and ID in the
-repository is a made-up one.
+repository is made up or public.
 
 Upgrade every ParallelCluster head node and AWS PCS login node: from v3.6.1
 the upgrade recreates the `grafana` container, once. Then update the IAM
@@ -168,9 +169,10 @@ effect now fails.
   - **Affected releases.** v3.4.2, which began to reload Prometheus by a
     signal, to v3.6.1, whose notes have it under Known issues. It was seen
     through Run Command, on ParallelCluster head nodes with Ubuntu 22.04
-    and 24.04. It hits every installer run that Systems Manager starts
-    there: the Upgrade command of each of these releases' notes, and every
-    command of the README, of [docs/](docs/) and of
+    and 24.04. Every installer run on a head node ends with that reload, so
+    expect the error from each one that Run Command starts there: the
+    Upgrade command of each of these releases' notes, and every command of
+    the README, of [docs/](docs/) and of
     [cognito/README.md](cognito/README.md) that runs
     `installer/install.sh` again. The Cognito guide tells you to run its
     command through Session Manager, whose commands carry the same label:
@@ -518,9 +520,10 @@ effect now fails.
   counters under traffic; the AMI build, a boot from a custom AMI and the
   offline boot mode; and of login node pools, one pool without the stack,
   whose node the cost collector counts. It found what this release fixes
-  about the reload of Prometheus on Ubuntu through Systems Manager, the two
-  refused reads and Grafana Live (Fixed): each is older than ParallelCluster
-  3.16.4, and the first two are on record on 3.16.3 too.
+  about the reload of Prometheus on an Ubuntu head node through Run
+  Command, the two refused reads and Grafana Live (Fixed): each is older
+  than ParallelCluster 3.16.4, and the first two are on record on 3.16.3
+  too.
 - **Corrected from v3.6's notes:** its entry on apt locks on Ubuntu said
   that ParallelCluster's Ubuntu AMI has Docker. ParallelCluster's Ubuntu
   22.04 and 24.04 AMIs hold no Docker, on 3.16.3 as on 3.16.4: the stack
@@ -710,10 +713,23 @@ effect now fails.
 - **Every install logs which address families nginx listens on,** and the
   installer reads the processes of the nginx container (`docker top`) at
   every reload.
-- **Nothing changes on a cluster** with these changes: they touch tests,
-  fixtures, CI, the screenshot tool, one example of a document, and
-  images that nothing showed. A node's download no longer has the seven
-  images.
+- **The installer sends Prometheus's reload signal from inside its
+  container,** at every run on a head or login node: it runs
+  `docker exec prometheus kill -s HUP <pid>`, as it reloads nginx with a
+  `docker exec`, where the installers of v3.4.2 to v3.6.1 sent the signal
+  from their own shell. The image's `kill` runs in the container, as the
+  image's user. When Docker can't run it, the install fails with a new
+  line,
+  `[monitoring-install][ERROR] Could not send SIGHUP to Prometheus (pid <pid>): 'docker exec prometheus kill -s HUP <pid>' failed, with the message above`
+  (Fixed). The README's command for
+  [reloading Prometheus by hand](README.md#reloading-prometheus-by-hand)
+  changed the same way. The command that the notes of v3.4.3 print, which a
+  script of yours may hold, still sends the signal from its own shell, and
+  works only where nothing confines that shell.
+- **The made-up values of the tests, the fixtures and one example of the
+  docs, the identifier check, the screenshot tool and the seven images
+  that left `docs/` change nothing on a cluster:** no node runs or shows
+  any of them. A node's download no longer has the seven images.
 - **Grafana Live is off.** Grafana's pages no longer open a websocket, and
   a dashboard or a panel that streams data through Grafana Live, which
   none of the stack's does, gets no data. The upgrade recreates the

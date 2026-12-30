@@ -11,9 +11,9 @@ makes Docker record the container as stopped by hand.
 
 RELOAD sends the signal from inside the container, with docker exec. V343,
 the command that v3.4.3's notes and the README up to v3.6.1 print, sends it
-from the shell itself, and the kernel can refuse that: on an Ubuntu head or
-login node, AppArmor refuses a signal to a container's process from a shell
-that Systems Manager started.
+from the shell itself, and the kernel can refuse that: on an Ubuntu head
+node, AppArmor refused the installer's signal of that kind when Run Command
+had started the installer.
 
 These tests check that every fenced block of the docs that reloads
 Prometheus by hand is RELOAD, byte for byte, but the published one of

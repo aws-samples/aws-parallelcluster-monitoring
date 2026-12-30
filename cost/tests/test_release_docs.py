@@ -3645,6 +3645,62 @@ class ParallelClusterVersionsDocsTest(unittest.TestCase):
                                         "validated live, and on which ParallelCluster version."), 2)
 
 
+class PrometheusSignalNoteTest(unittest.TestCase):
+    """The release after v3.6.1 has the installer send Prometheus's SIGHUP
+    from inside the container. Its Upgrade notes say what a user of an
+    earlier release meets: one more docker exec at every run on a head or
+    login node, the line of a signal that Docker couldn't send, and the
+    README's command, next to the one of v3.4.3's notes."""
+
+    def note(self, lead):
+        """The Upgrade note of the newest release that starts with these
+        words in bold, on one line. The words can go over several lines of
+        the file, which list_item doesn't take."""
+        version, text = newest_section()
+        found = []
+        for item in re.split(r"^(?=- )", section(text, "Upgrade notes"), flags=re.M)[1:]:
+            line = " ".join(item.split())
+            if line.startswith("- **%s**" % lead):
+                found.append(line)
+        self.assertEqual(len(found), 1, lead)
+        return found[0]
+
+    def test_the_upgrade_note_names_the_command_and_the_line(self):
+        note = self.note("The installer sends Prometheus's reload signal from inside its container,")
+        self.assertIn("at every run on a head or login node: it runs `docker exec prometheus kill -s HUP <pid>`, as "
+                      "it reloads nginx with a `docker exec`, where the installers of v3.4.2 to v3.6.1 sent the "
+                      "signal from their own shell.", note)
+        common = read(COMMON_SH)
+        self.assertIn('docker exec "${c}" kill -s HUP "${PROMETHEUS_PID}" || return 1',
+                      shell_function(common, "prometheus_sighup"))
+        self.assertIn('local c="${1:-prometheus}"', shell_function(common, "prometheus_sighup"))
+        self.assertIn('docker exec "${c}" nginx -s reload', shell_function(common, "reload_nginx"))
+        # The line of a signal that Docker couldn't send, as the installer
+        # prints it, with the PID as <pid>.
+        line = re.search(r'die "(Could not send SIGHUP to Prometheus \(pid \$\{PROMETHEUS_PID\}\): '
+                         r'(?:[^"$]|\$\{)*)\$\(', shell_function(common, "reload_prometheus_load_rules"))
+        self.assertIsNotNone(line)
+        self.assertIn("`[monitoring-install][ERROR] %s`" % line.group(1).replace("${PROMETHEUS_PID}", "<pid>"), note)
+        # The README's command changed with it, and v3.4.3's stays as its
+        # notes print it.
+        self.assertIn("The README's command for [reloading Prometheus by hand]"
+                      "(README.md#reloading-prometheus-by-hand) changed the same way.", note)
+        self.assertIn("The command that the notes of v3.4.3 print, which a script of yours may hold, still sends the "
+                      "signal from its own shell", note)
+        self.assertIn('docker exec prometheus kill -s HUP "${pid}"',
+                      section(read(README), "Reloading Prometheus by hand"))
+
+    def test_no_upgrade_note_speaks_for_the_whole_release_without_saying_so(self):
+        # A note that says that nothing changes on a cluster names what it
+        # speaks of: the subsection lists what does change.
+        version, text = newest_section()
+        self.assertNotIn("**Nothing changes on a cluster**", section(text, "Upgrade notes"))
+        note = self.note("The made-up values of the tests, the fixtures and one example of the docs, the identifier "
+                         "check, the screenshot tool and the seven images that left `docs/` change nothing on a "
+                         "cluster:")
+        self.assertIn("no node runs or shows any of them", note)
+
+
 # The release after v3.6.1: what a cluster's head node admits on its SSH
 # port, and how to narrow it. ParallelCluster opens port 22 of the head
 # node to HeadNode/Ssh/AllowedIps, and to 0.0.0.0/0 when that is missing,
