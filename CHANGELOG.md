@@ -1015,21 +1015,24 @@ ParallelCluster image has it disabled. These checks passed:
   Check printed `allowed` twice for the head node's role, and `allowed` and
   `implicitDeny` for the login node's. AWS went on refusing the EC2 call
   for three to five minutes after the update, and then answered it: on one
-  of the nodes nothing else was done meanwhile. On the nodes whose role had
-  this release's policy from their first boot, Prometheus made one call per
-  discovery within two seconds of its start, 3 on a ParallelCluster head
-  node, x86_64 and arm64, and 2 on an AWS PCS login node, and none
-  afterwards: for half an hour on the x86_64 head node and on the login
-  node, across the installer's own reload and a reload by hand, while the
-  discoveries refreshed once a minute. Grafana made 3 to 5 `oam:ListSinks`
-  calls within one second at the first load of Cluster Logs after its
-  start: 5 on each of the three head nodes of this release, and 3 on the
-  head node that went back to v3.6.1. It made none at a later load, on the
-  two nodes where the dashboard was loaded again. No login node's role made
-  that call. From the moment AWS answered the EC2 call, no call of the
-  stack's components was refused in the role session of the upgraded head
-  node, for 26 minutes, nor in those of the AWS PCS login nodes: the only
-  calls with an error code read a parameter that doesn't exist.
+  of the nodes nothing else was done meanwhile. The validation counted the
+  calls of three nodes whose role had this release's policy from their
+  first boot. On the head node of the quickstart's cluster and on an AWS
+  PCS login node, Prometheus made one call per discovery within two seconds
+  of its start, 3 on the head node and 2 on the login node, and none
+  afterwards: for half an hour on each, across the installer's own reload
+  and a reload by hand, while the discoveries refreshed once a minute. On
+  the arm64 head node, its 3 calls came within one second, and none in the
+  19 minutes that followed; its record has no start time of Prometheus.
+  Grafana made 3 to 5 `oam:ListSinks` calls within one second at the first
+  load of Cluster Logs after its start: 5 on each of the three head nodes
+  of this release, and 3 on the head node that went back to v3.6.1. It made
+  none at a later load, on the two nodes where the dashboard was loaded
+  again. No login node's role made that call. From the moment AWS answered
+  the EC2 call, no call of the stack's components was refused in the role
+  session of the upgraded head node, for 26 minutes, nor in those of the
+  AWS PCS login nodes: the only calls with an error code read a parameter
+  that doesn't exist.
 - **Grafana Live.** On v3.6.1, right after every dashboard had been opened,
   the Check counted 49 requests for the websocket on the ParallelCluster
   head node and 44 on the AWS PCS login node. After the upgrade, and on the
@@ -1083,9 +1086,9 @@ ParallelCluster image has it disabled. These checks passed:
   both c7g.large nodes, and this release's Checks and the Verify commands
   of v3.6 and v3.6.1 printed what they print on x86_64.
 - **Compute nodes and the version alert.** The compute nodes of the
-  upgraded clusters stayed on v3.6.1 and kept reporting. After the upgrade
-  of the ParallelCluster head node, the versions query printed the head
-  node on this release and the compute node on v3.6.1, and
+  upgraded ParallelCluster clusters stayed on v3.6.1 and kept reporting.
+  After the upgrade of the ParallelCluster head node, the versions query
+  printed the head node on this release and the compute node on v3.6.1, and
   `MonitoringVersionSkew` was pending for that compute node. On the cluster
   created with this release, the alert had no series.
 - **The checks of earlier releases.** On the upgraded ParallelCluster head
@@ -1113,9 +1116,10 @@ calls of an AWS PCS login node and with Amazon RES discovery, the message
 of the earlier reload command on Ubuntu, and the interactive Session
 Manager shell, in which the error of the earlier releases was seen too. The
 first attempt of the harness on GitHub's runners failed in 1 of its 108
-runs, on an install that had waited for the locks as it should: that
-scenario no longer depends on the runner's speed (Tests and CI). No node
-runs it.
+runs, on an install that had done everything right: its `apt-get install`
+reached the lock of dpkg after the test had given it back, so it didn't
+wait. That scenario no longer depends on the runner's speed (Tests and CI).
+No node runs it.
 
 Not validated live: a kernel without the IPv6 address family on Ubuntu,
 RHEL, Rocky Linux and Amazon Linux 2, on arm64 and on an AWS PCS login
