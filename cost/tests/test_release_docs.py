@@ -3914,22 +3914,23 @@ class PrometheusSignalNoteTest(unittest.TestCase):
 
 class RefusedReadsNoteTest(unittest.TestCase):
     """The release after v3.6.1 allows two reads that AWS refused. Its notes
-    give the pace of the refused EC2 read where it was counted, on a
-    ParallelCluster head node, and say what to expect on an AWS PCS login
-    node and with Amazon RES discovery, by the EC2 discoveries of each
-    Prometheus configuration. They date the policies by the releases that
-    first had them."""
+    give the pace of the refused EC2 read where it was counted: on a
+    ParallelCluster head node, without and with Amazon RES discovery, and on
+    an AWS PCS login node, one call a minute for each EC2 discovery of the
+    node's Prometheus configuration. They date the policies by the releases
+    that first had them."""
 
     def setUp(self):
         self.prose = " ".join(section(archive_release()[1], "Fixed").split())
 
-    def test_the_pace_of_the_refused_ec2_read_is_a_parallelcluster_head_nodes(self):
+    def test_the_pace_of_the_refused_ec2_read_is_one_call_a_minute_for_each_discovery(self):
         # Each entry of ec2_sd_configs is one discovery, which asks for the
         # zones at every refresh until it gets an answer. A ParallelCluster
         # head node has three, an AWS PCS login node, whose prometheus.yml
         # is prometheus-pcs.yml, two, and Amazon RES discovery appends its
         # two to either. The calls were counted on ParallelCluster head
-        # nodes only.
+        # nodes, and in the validation of this release also on one with
+        # Amazon RES discovery and on an AWS PCS login node.
         count = dict((name, len(discovery_entries(read(os.path.join(q.PROMETHEUS, name)))))
                      for name in ("prometheus.yml", "prometheus-pcs.yml", "prometheus-res.yml"))
         self.assertEqual(count, {"prometheus.yml": 3, "prometheus-pcs.yml": 2, "prometheus-res.yml": 2})
@@ -3946,9 +3947,12 @@ class RefusedReadsNoteTest(unittest.TestCase):
                       "day." % (number[head], head, head * 6), self.prose)
         # 3 a minute are 4,320 a day, and 18 a minute 25,920.
         self.assertEqual((head * 60 * 24, head * 6 * 60 * 24), (4320, 25920))
-        self.assertIn("An AWS PCS login node has %s discoveries, and Amazon RES discovery adds %s on either platform: "
-                      "expect one refused call from each at every refresh there too, which no run counted."
-                      % (number[count["prometheus-pcs.yml"]], number[count["prometheus-res.yml"]]), self.prose)
+        login, res = count["prometheus-pcs.yml"], count["prometheus-res.yml"]
+        self.assertIn("An AWS PCS login node has %s discoveries, and Amazon RES discovery adds %s on either platform. "
+                      "The validation of this release counted them on v3.6.1: %d refused calls a minute on an AWS PCS "
+                      "login node, and %d a minute on a ParallelCluster head node with Amazon RES discovery on."
+                      % (number[login], number[res], login, head + res), self.prose)
+        self.assertNotIn("which no run counted", self.prose)
         for words in ("AWS PCS login nodes alike", "one discovery more"):
             with self.subTest(words=words):
                 self.assertNotIn(words, self.prose)

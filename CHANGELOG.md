@@ -10,10 +10,10 @@ v3.6.1. A reload of nginx that doesn't take effect, because the new
 configuration needs an address that another process holds, now fails the
 install and says why, where the install ended with `Done.` and nginx kept
 its configuration of before. On an Ubuntu head node, an installer run
-that Run Command of AWS Systems Manager starts reloads Prometheus, where
-the installers of v3.4.2 to v3.6.1 ended with an error at that reload, a
-known issue of v3.6.1. The IAM policies allow two reads that AWS refused
-at every call:
+that AWS Systems Manager starts, through Run Command or in a Session
+Manager shell, reloads Prometheus, where the installers of v3.4.2 to
+v3.6.1 ended with an error at that reload, a known issue of v3.6.1. The
+IAM policies allow two reads that AWS refused at every call:
 `ec2:DescribeAvailabilityZones`, and `oam:ListSinks` on ParallelCluster
 head nodes. Grafana Live is off, so Grafana's pages no longer ask for a
 websocket that nginx refused. The example cluster configuration no longer
@@ -153,11 +153,11 @@ whose reload of nginx doesn't take effect now fails.
   by SIGHUP, and the installer sent that signal from its own shell. On
   Ubuntu the SSM agent is a snap, and the commands that it starts carry the
   AppArmor label `snap.amazon-ssm-agent.amazon-ssm-agent`, also under
-  `sudo`: the label was read for Run Command and for a non-interactive
-  Session Manager command, and not for an interactive Session Manager
-  shell. Docker's AppArmor profile for containers, `docker-default`, takes
-  no signal from a process with that label. So the run ended with exit
-  status 1 and without `[monitoring-install] Done.`, after the two lines
+  `sudo`: the label was read for Run Command, for a non-interactive Session
+  Manager command and for an interactive Session Manager shell. Docker's
+  AppArmor profile for containers, `docker-default`, takes no signal from a
+  process with that label. So the run ended with exit status 1 and without
+  `[monitoring-install] Done.`, after the two lines
   `/opt/aws-parallelcluster-monitoring/installer/common.sh: line <n>: kill: (<pid>) - Permission denied`
   and
   `[monitoring-install][ERROR] Could not send SIGHUP to Prometheus (pid <pid>)`.
@@ -170,9 +170,10 @@ whose reload of nginx doesn't take effect now fails.
   removed by then, so the Slurm panels had no data until a run succeeded.
   - **Affected releases.** v3.4.2, which began to reload Prometheus by a
     signal, to v3.6.1, whose notes have it under Known issues. It was seen
-    through Run Command, on ParallelCluster head nodes with Ubuntu 22.04
-    and 24.04. Every installer run on a head node ends with that reload, so
-    expect the error from each one that Run Command starts there: the
+    on ParallelCluster head nodes: through Run Command with Ubuntu 22.04
+    and 24.04, and in an interactive Session Manager shell with Ubuntu
+    24.04. Every installer run on a head node ends with that reload, so
+    expect the error from each one that Systems Manager starts there: the
     Upgrade command of each of these releases' notes, and every command of
     the README, of [docs/](docs/) and of
     [cognito/README.md](cognito/README.md) that runs
@@ -180,11 +181,12 @@ whose reload of nginx doesn't take effect now fails.
     command through Session Manager, whose commands carry the same label:
     expect the error there too. The README's command for
     [reloading Prometheus by hand](README.md#reloading-prometheus-by-hand)
-    sent the same signal: expect `kill: (<pid>) - Permission denied` from
-    it there. An AWS PCS login node with Ubuntu runs the same code: expect
-    the same there. Not affected: the install at a node's first boot, a run
-    that a process without that label starts, such as a transient systemd
-    unit, and Amazon Linux, RHEL and Rocky Linux, which have no AppArmor.
+    sent the same signal: through Run Command on Ubuntu 22.04 it ended with
+    `sh: 3: kill: Permission denied` and exit status 1. An AWS PCS login
+    node with Ubuntu runs the same code: expect the same there. Not
+    affected: the install at a node's first boot, a run that a process
+    without that label starts, such as a transient systemd unit, and Amazon
+    Linux, RHEL and Rocky Linux, which have no AppArmor.
   - **The fix.** The installer has the signal sent from inside the
     container: `docker exec prometheus kill -s HUP <pid>`, with the PID that
     Docker reports for the container, after the same test that this process
@@ -249,9 +251,10 @@ whose reload of nginx doesn't take effect now fails.
     and there the refused calls were counted: 3 a minute on v3.6, about
     4,300 a day for one cluster, and 18 a minute on v3.5 and v3.4.5, which
     refreshed every 10 s, about 26,000 a day. An AWS PCS login node has two
-    discoveries, and Amazon RES discovery adds two on either platform:
-    expect one refused call from each at every refresh there too, which no
-    run counted.
+    discoveries, and Amazon RES discovery adds two on either platform. The
+    validation of this release counted them on v3.6.1: 2 refused calls a
+    minute on an AWS PCS login node, and 5 a minute on a ParallelCluster
+    head node with Amazon RES discovery on.
   - **`oam:ListSinks`.** Before each CloudWatch Logs query, Grafana's
     CloudWatch data source asks whether the account is a monitoring account
     of CloudWatch cross-account observability. The Cluster Logs dashboard of
@@ -282,7 +285,11 @@ whose reload of nginx doesn't take effect now fails.
     account has a sink, and the role can read no other account's data. The
     login node's policy doesn't get it: no dashboard of AWS PCS runs a Logs
     query. With the answers, Prometheus asks once per discovery when it
-    loads its configuration, and Grafana once while it runs.
+    starts, and not again at a refresh or at a reload of its configuration:
+    3 calls on a ParallelCluster head node and 2 on an AWS PCS login node,
+    in the validation of this release. Grafana asks at the first load of
+    the Cluster Logs dashboard after it starts, 3 to 5 calls within one
+    second in that validation, and not at later loads.
     [iam/README.md](iam/README.md) says what calls each action.
   - **Existing clusters.** Nothing changes for a cluster until its role has
     the new policy: the calls stay refused, and every figure stays. The
@@ -312,8 +319,10 @@ whose reload of nginx doesn't take effect now fails.
     an old one that is not the default first, with
     `aws iam delete-policy-version`. If you host `post-install.sh` in your
     own S3 bucket, give `render-policy.sh` the account ID and the bucket
-    too, as when you created the policy. The containers need no restart:
-    the next call gets the answer.
+    too, as when you created the policy. The containers need no restart.
+    AWS goes on refusing the call for some minutes after the update, up to
+    five in the validation of this release. Prometheus then gets its
+    answer at a refresh, and doesn't ask again.
   - **Check** the node's role with the IAM policy simulator:
 
     ```bash
@@ -600,6 +609,16 @@ whose reload of nginx doesn't take effect now fails.
   Amazon ECR Public and Docker Hub hold under one digest. `tests/README.md`
   says what each job does when a registry refuses. No job was added, renamed
   or removed.
+- **The harness scenario `apt-lock` doesn't depend on the runner's speed.**
+  Its lock holder gave each lock back after a fixed time, so an
+  `apt-get install` that reached the lock of dpkg late never waited: on
+  GitHub's runners the scenario failed once, in 1 of the 108 runs of the
+  full matrix, on an install that had done everything right. The holder
+  now reads the install log: it gives the lock of the package lists back
+  once the installer has logged that `apt-get update` met it, and the lock
+  of dpkg 3 s after `apt-get install` has printed that it waits for it.
+  The scenario came with v3.6. The installer's waits for the two locks are
+  unchanged.
 - **The head node stack smoke test has a fifth layout,** `pc-noinet6`, a
   ParallelCluster head node on a kernel without the IPv6 address family:
   every container of the stack runs under the same seccomp profile, and
