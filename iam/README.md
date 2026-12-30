@@ -417,6 +417,15 @@ the cost collector calls passed on 2026-11-26:
   price cache was removed fetched the list prices again and reported every
   stage OK.
 
+With v3.6, after its release, on ParallelCluster 3.16.4: a cluster whose
+head node had only this policy and `AmazonSSMManagedInstanceCore`, with
+CloudWatch logs off and so without `CloudWatchAgentServerPolicy`, made
+every call that the stack made there without a refusal, but
+`ec2:DescribeAvailabilityZones`, which the policy then lacked: 63 minutes
+of CloudTrail's history of its head node. That cluster had no Cluster Logs
+dashboard, and so made no `oam:ListSinks` call, and no file system, so
+cloudwatch-exporter made no `cloudwatch:GetMetricStatistics` call.
+
 `monitoring-compute-node-policy.json` was checked on 2026-12-18 with IAM
 Access Analyzer (`aws accessanalyzer validate-policy`: no finding) and the
 IAM policy simulator (`aws iam simulate-custom-policy`):

@@ -196,7 +196,8 @@ now fails.
     fi'
     ```
 
-    It prints `Sent SIGHUP to Prometheus (pid <pid>)`. The notes of v3.4.3
+    It prints `Sent SIGHUP to Prometheus (pid <pid>)`, and as before it
+    signals nothing when the container doesn't run. The notes of v3.4.3
     print the command of before, which works only where nothing confines
     the shell.
   - **Upgrade.** Run this release's upgrade command, in any shell: it runs
@@ -240,8 +241,10 @@ now fails.
   - **Affected releases.** The policies of `iam/` have named neither action
     since they came, with v2.1. The refused calls were measured on v3.4.5,
     v3.5 and v3.6, on ParallelCluster 3.16.3 and 3.16.4; v3.6.1 has the same
-    policies. Whether the Prometheus and Grafana of earlier releases make
-    them was not checked.
+    policies. By the source, v2.13 to v3.4.4 make the EC2 call too: their
+    Prometheus, v3.16.0, has the same EC2 discovery. The Prometheus of
+    earlier releases, and the Grafana of releases before v3.4.5, were not
+    read.
   - **The fix.** The EC2 statement of both policies,
     `iam/monitoring-head-node-policy.json` and
     `iam/monitoring-login-node-policy.json`, allows
@@ -452,6 +455,76 @@ now fails.
 - `docs/slurm-metrics.md`: the switch back to the Slurm exporter shows the
   node counts at 0 for about 35 seconds, and no double count. The text said
   that they read double for up to 5 minutes.
+- **v3.6 on ParallelCluster 3.16.4.** After its release, on 2026-12-29 and
+  2026-12-30, v3.6 was validated live on ParallelCluster 3.16.4 with Slurm
+  25.11.9, x86_64, on 11 clusters and 3 custom images that the 3.16.4 CLI
+  created. What ran:
+  - Amazon Linux 2023: a head node, CPU and GPU compute nodes (c6i.large,
+    and g4dn.xlarge with a Tesla T4), static and dynamic, with native Slurm
+    metrics and CloudWatch logs on, and a login node pool, which the cost
+    collector counts;
+  - Ubuntu 24.04: a head node, a CPU and a GPU compute node, with native
+    Slurm metrics, CloudWatch logs off and only the README's policies on
+    the roles;
+  - Ubuntu 22.04: a head node, a CPU and a GPU compute node, with the Slurm
+    exporter, and with native Slurm metrics after the switch of
+    [docs/slurm-metrics.md](docs/slurm-metrics.md);
+  - RHEL 9.9: a head node, a CPU and a GPU compute node, with native Slurm
+    metrics;
+  - on Amazon Linux 2023 also: EFA on c5n.9xlarge under traffic, a cluster
+    behind a proxy, ParallelCluster's GPU health checks next to the GPU
+    exporter on one T4, four T4 and four NVIDIA L4, v3.5 and v3.4.5 from
+    their tags, and v3.6's upgrade from v3.5;
+  - the custom AMIs of `build-ami.sh`: for Amazon Linux 2023, CPU and GPU,
+    in the default and the offline mode, and for Ubuntu 24.04, CPU, in the
+    default mode.
+
+  Every scrape target was up but port 9400 of nodes without a GPU, every
+  dashboard rendered without an error on the 8 clusters where all were
+  rendered, and the job panels agreed with `squeue` on the 5 clusters of
+  v3.6 and v3.5 where they were compared. Limits: the GPU dashboards were
+  rendered for nodes with
+  one T4 only, and for the nodes with four GPUs the GPU exporter's figures
+  and Prometheus's series were checked; no cluster had an FSx or EFS file
+  system, so the Storage dashboard rendered without data; no queue had Spot
+  instances. Of what v3.6's notes list under "Not validated live", this
+  ran: a head node on Ubuntu and on RHEL 9, nodes with several GPUs and a
+  GPU other than the T4, within the limit above, EFA counters under
+  traffic, the AMI build, a boot from a custom AMI and the offline boot
+  mode. It found what this release fixes about the reload of Prometheus on
+  Ubuntu through Systems Manager, the two refused reads and Grafana Live
+  (Fixed): each is older than ParallelCluster 3.16.4, and the first two
+  are on record on 3.16.3 too.
+- **Corrected from v3.6's notes:** its entry on apt locks on Ubuntu said
+  that ParallelCluster's Ubuntu AMI has Docker. ParallelCluster's Ubuntu
+  22.04 and 24.04 AMIs hold no Docker, on 3.16.3 as on 3.16.4: the stack
+  installs Docker CE at every boot there. The entry's conclusion, that
+  their first boot is not affected, holds for another reason: these AMIs
+  switch the apt timers off, and no install of that check met an apt lock.
+- The docs name ParallelCluster 3.16.4 where it ran, and keep the version
+  of each earlier record: the platform row and the Requirements of the
+  README (the CLI of 3.16.4 needs Python 3.10 or later, and
+  `test-clusters/README.md` says the same),
+  [docs/slurm-metrics.md](docs/slurm-metrics.md),
+  [docs/cost-estimates.md](docs/cost-estimates.md), the Validation section
+  of [iam/README.md](iam/README.md), the boot times of
+  [docs/custom-ami.md](docs/custom-ami.md), which no longer says that the
+  ParallelCluster bootstrap takes as long on both AMIs, the series of
+  "Prometheus disk use", and "Clusters behind a proxy" on ParallelCluster's
+  CloudWatch agent. `parallelcluster-setup/pcluster.yaml` names no version:
+  it points to the README's table.
+- `docs/custom-ami.md`: the offline boot mode asks for ParallelCluster
+  3.16.4 or later. Its notes fix the custom action executor, which logged
+  the session token and the access key ID of the node's credentials when
+  it downloaded a script from S3, as an offline queue's `post-install.sh`
+  is. On ParallelCluster 3.16.3 an offline queue's nodes did so at each
+  boot, in logs that reach the cluster's log group with CloudWatch logs on.
+- README: the two commands that stop using a proxy say what they do on a
+  node whose only way out is the proxy; Troubleshooting has a failed
+  creation that is not the stack's, for want of EC2 capacity; the table of
+  operating systems has ParallelCluster's own note on Ubuntu 22.04; and the
+  FP64 activity of the GPU dashboards says that some GPUs, such as the
+  NVIDIA L4, have none.
 - `docs/custom-ami.md` has the arm64 example of `build-ami.sh`, and says that
   an arm64 AMI is for a cluster whose head node is arm64 too, and when a
   build needs an image ID of its own.

@@ -47,11 +47,15 @@ snapshot, on AWS PCS and on ParallelCluster with native metrics. See
 
 ## Requirements
 
-- **ParallelCluster 3.15 or later**, which ship Slurm 25.11. Validated on
-  ParallelCluster 3.16.3 (Slurm 25.11.8) with Amazon Linux 2023, Ubuntu
-  24.04 and RHEL 9 head nodes. Not validated: ParallelCluster 3.15, arm64
-  head nodes, Ubuntu 22.04, clusters with Slurm accounting or memory-based
-  scheduling, and large clusters.
+- **ParallelCluster 3.15 or later**, which ship Slurm 25.11. Validated with
+  Amazon Linux 2023, Ubuntu 24.04 and RHEL 9 head nodes on ParallelCluster
+  3.16.3 (Slurm 25.11.8), and with v3.6 after its release on ParallelCluster
+  3.16.4 (Slurm 25.11.9), there also with Ubuntu 22.04 through
+  [the switch](#enable-native-metrics): the notes of vNEXT in
+  [CHANGELOG.md](../CHANGELOG.md) say what ran. Not validated:
+  ParallelCluster 3.15, arm64 head nodes, a cluster created with
+  `MetricsType` on Ubuntu 22.04, clusters with Slurm accounting or
+  memory-based scheduling, and large clusters.
 - **Amazon Linux 2023 on ParallelCluster 3.15** may serve no HTTP at all.
   ParallelCluster 3.16.0 fixed the dynamic linker's discovery of the
   http-parser library on Amazon Linux 2023, which slurmctld's HTTP listener
@@ -63,7 +67,9 @@ snapshot, on AWS PCS and on ParallelCluster with native metrics. See
   which Slurm 25.11 reads as no restriction. With any real value, such as
   `PrivateData=jobs`, slurmctld answers the metrics endpoints with HTTP 401
   for every user, root included, and the installer uses the Slurm exporter.
-  Slurm 25.11.8 has no setting that exempts the metrics.
+  Slurm 25.11.8 has no setting that exempts the metrics, and no change of
+  25.11.9, which ParallelCluster 3.16.4 ships, touches `PrivateData` or the
+  metrics endpoints.
 - **HTTP stays enabled.** `CommunicationParameters=disable_http` turns the
   endpoints off.
 - If the cluster config sets `CustomSlurmSettingsIncludeFile` instead of
@@ -92,8 +98,9 @@ On a running cluster:
    pcluster update-cluster --cluster-name <cluster-name> --cluster-configuration <config.yaml>
    ```
 
-   In tests on ParallelCluster 3.16.3, the update needed no compute fleet
-   stop: slurmctld restarted, and running and suspended jobs kept running.
+   In tests on ParallelCluster 3.16.3 and 3.16.4, the update needed no
+   compute fleet stop: slurmctld restarted, and running and suspended jobs
+   kept running.
 2. Re-run the installer on the head node. `pcluster update-cluster` doesn't
    run it, so until then the head node keeps its Slurm exporter:
 
@@ -616,7 +623,8 @@ at the same moment, with both sources.
 | `slurm_cpu_load`, `slurm_backfill_job_count`, `slurm_partition_weight`, `slurm_feature_cpu_alloc`, `slurm_feature_mem_alloc`, `slurm_feature_total` | No equivalent |
 | `slurm_diag_scrape_duration`, `slurm_job_scrape_duration`, `slurm_node_scrape_duration`, `slurm_diag_scrape_error`, `slurm_node_scrape_error` | `scrape_duration_seconds` and `up` of the jobs `slurm_openmetrics.*` |
 
-The native endpoints serve 252 metric names in Slurm 25.11.8, all gauges. See
+The native endpoints serve 252 metric names in Slurm 25.11.8, all gauges, and
+the same names in 25.11.9. See
 [Slurm's metrics documentation](https://slurm.schedmd.com/metrics.html).
 
 ### Panels

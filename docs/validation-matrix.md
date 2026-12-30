@@ -50,6 +50,11 @@ Validation:
 
 ## v3.6
 
+After its release, v3.6 was also validated live on ParallelCluster 3.16.4,
+on more operating systems and node roles than the rows below: the notes of
+vNEXT in [CHANGELOG.md](../CHANGELOG.md), under Documentation, record what
+ran. The rows below are those of its own validation.
+
 Recorded in the notes of [v3.6](../CHANGELOG.md#v36--2026-12-21), under
 Validation:
 

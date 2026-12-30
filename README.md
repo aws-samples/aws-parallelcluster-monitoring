@@ -16,7 +16,7 @@ cluster for rightsizing.
 - **Slurm 25.11 native metrics**: scrapes OpenMetrics directly from slurmctld — no extra exporter — on AWS PCS, and on ParallelCluster 3.15 and later when `MetricsType` is set ([details](docs/slurm-metrics.md))
 - **Per-minute Slurm snapshot**: one `scontrol show nodes`, `squeue` and `sdiag` call a minute fills what native metrics lack (pending reasons, RPC statistics, partition CPU load, memory per user and per account, and each node's `sinfo` state), and feeds the job mapping and the cost estimates, so on AWS PCS and on ParallelCluster with native metrics the stack queries Slurm at most once a minute per command; on head nodes with the Slurm exporter, the exporter adds one `squeue` and one `sinfo` a minute ([details](docs/slurm-metrics.md#the-slurm-snapshot))
 - **Per-user / per-account / per-partition visibility**: see who's using what, queue health, scheduler RPC stats
-- **GPU profiling**: SM activity, tensor-core utilization, FP64/32/16 pipe activity (Volta+). While the exporter collects them, NVIDIA's own profilers can't use the GPU: a switch leaves them out ([details](#nvidia-profilers-on-gpu-nodes))
+- **GPU profiling**: SM activity, tensor-core utilization, FP64/32/16 pipe activity (Volta+; the exporter serves no FP64 activity for some GPUs, such as the NVIDIA L4). While the exporter collects them, NVIDIA's own profilers can't use the GPU: a switch leaves them out ([details](#nvidia-profilers-on-gpu-nodes))
 - **GPU health monitoring**: XID errors, throttle reasons, ECC counters, NVLink errors, retired pages
 - **Secure by default**: per-cluster random password in SSM, optional Cognito SSO
 - **GPU-ready**: NVIDIA DCGM exporter with custom counters auto-deploys on GPU instances
@@ -136,8 +136,10 @@ stage. See [how the estimates are made](docs/cost-estimates.md).
 - The Session Manager plugin of the AWS CLI, for SSM port forwarding
   (Option B of [Access Grafana](#access-grafana)).
 - On ParallelCluster, the ParallelCluster CLI, `pcluster`, of the version
-  that the cluster runs. [Supported platforms](#supported-platforms) lists
-  the versions.
+  that the cluster runs: 3.14, 3.15 or 3.16.
+  [Supported platforms](#supported-platforms) says which versions were
+  validated live. The CLI of ParallelCluster 3.16.4 needs Python 3.10 or
+  later.
 
 **On the nodes:**
 
@@ -1500,12 +1502,14 @@ When you size the cap:
 - Compute nodes make most of the samples: Prometheus scrapes each one every
   5 seconds. On ParallelCluster 3.16.3 with Amazon Linux 2023, a c5.large
   compute node has 732 series, about 146 samples per second, and a
-  g4dn.xlarge GPU node 864 series, about 173 samples per second.
+  g4dn.xlarge GPU node 864 series, about 173 samples per second. On
+  ParallelCluster 3.16.4, with v3.6, a c6i.large had 734 series and a
+  g4dn.xlarge 867.
   node_exporter adds about 22 series per vCPU: in our tests a c6i.large,
   with 2 vCPUs, had 741 series, and a c7i.48xlarge, with 192 vCPUs, 4,921.
   So a node with 96 vCPUs has about 2,800 series, about 560 samples per
   second. The head node and Prometheus itself add about 400 samples per
-  second. On a running cluster,
+  second, and about 450 on ParallelCluster 3.16.4. On a running cluster,
   `rate(prometheus_tsdb_head_samples_appended_total[1h])` gives the samples
   per second, and `count by (instance_id) ({job="ec2_instances"})` the
   series of each node.
@@ -1802,7 +1806,8 @@ containers.
 
 On ParallelCluster, the Cluster Logs dashboard reads the log groups that
 ParallelCluster's own CloudWatch agent fills. In our tests with
-ParallelCluster 3.16.3 that agent didn't use the cluster's proxy. So behind
+ParallelCluster 3.16.3 and 3.16.4 that agent didn't use the cluster's
+proxy. So behind
 a proxy the dashboard stays empty unless the VPC has an endpoint for
 CloudWatch Logs, while Grafana's own queries go through the proxy.
 
@@ -1856,6 +1861,14 @@ To stop using a proxy:
 sudo rm -f /etc/aws-parallelcluster-monitoring/proxy.env
 sudo bash /opt/aws-parallelcluster-monitoring/installer/install.sh
 ```
+
+These two commands are for a node that has another way out. On a node
+whose only way out is the proxy, the run without it reaches neither GitHub
+nor AWS: in our tests it removed the Cluster Logs dashboard, with
+`WARN: could not resolve PC log group (logging disabled?); removing Logs dashboard`,
+ended with exit status 1 at the download of the Slurm exporter, and
+Prometheus found no compute node. Set the proxy again with the command
+above.
 
 On an [Amazon RES desktop](#2-run-the-exporters-on-the-res-desktops), name
 the environment in both, as the desktop's install does. The installer knows
@@ -2255,7 +2268,7 @@ Health** shows the desktops' GPU faults when its Fleet selector is on RES.
 
 | Platform | Slurm Source | Notes |
 |----------|-------------|-------|
-| ParallelCluster 3.14–3.16 | Native OpenMetrics (slurmctld:6820) when slurmctld serves them ([3.15 and later, `MetricsType` set](#native-slurm-metrics-parallelcluster-315-and-later)); rivosinc/prometheus-slurm-exporter otherwise | AL2023, Ubuntu 22.04/24.04, RHEL 9; Amazon Linux 2 only on 3.14–3.15 (ParallelCluster 3.16 dropped it). Validated live on 3.16.3 (AL2023, Ubuntu 24.04) |
+| ParallelCluster 3.14–3.16 | Native OpenMetrics (slurmctld:6820) when slurmctld serves them ([3.15 and later, `MetricsType` set](#native-slurm-metrics-parallelcluster-315-and-later)); rivosinc/prometheus-slurm-exporter otherwise | AL2023, Ubuntu 22.04/24.04, RHEL 9; Amazon Linux 2 only on 3.14–3.15 (ParallelCluster 3.16 dropped it). Validated live on 3.16.4 with this release, and with v3.6 after its release on Amazon Linux 2023, Ubuntu 22.04 and 24.04 and RHEL 9; on 3.16.3 with the releases from v3.2 to v3.6.1. Of 3.14 and 3.15, the last live run was v3.4.4's, on 3.15.1 with Amazon Linux 2. The table below names the release of each operating system and node role |
 | AWS PCS (Slurm 25.11+) | Native OpenMetrics (slurmctld:6817) | Validated live on Slurm 25.11, and on 26.05 after an in-place upgrade. Both node group configurations: [standard configuration](#standard-configuration-node-lifecycle-actions) (node lifecycle actions) and [launch templates](#launch-template-configuration-user-data) (user data). Standard configuration validated live on Slurm 26.05 with login, CPU and GPU node groups on the PCS-ready DLAMI and a CPU node group on the AL2023 sample AMI. Clusters with IPv6 networking: Prometheus scrapes Slurm's metrics at the controller's IPv6 address, and nginx answers on port 443 over IPv6 as over IPv4 |
 | Amazon RES (VDI desktops) | n/a — not Slurm-managed | Add-on: desktops monitored as compute nodes via an existing ParallelCluster/PCS monitoring host; discovered by the `res:EnvironmentName` tag ([details](#2-run-the-exporters-on-the-res-desktops)). RES 2026.09 is its final release, which AWS supports until 2027-09-30: see [where Amazon RES stands](#monitoring-amazon-res-desktops) |
 
@@ -2289,7 +2302,7 @@ Each cell of this table has one of three values:
 | ParallelCluster | Amazon Linux 2023, arm64 | Accepted, not validated | Accepted, not validated | Accepted, not validated | Graviton instances. [`build-ami.sh --arch arm64`](docs/custom-ami.md) builds a custom AMI for them |
 | ParallelCluster | Amazon Linux 2 | Validated: v3.4.4 | Accepted, not validated | Accepted, not validated | ParallelCluster 3.14 and 3.15 only. Amazon Linux 2 reached its end of support on 2026-06-30 |
 | ParallelCluster | Ubuntu 24.04 | Validated: v3.2 | Accepted, not validated | Accepted, not validated | |
-| ParallelCluster | Ubuntu 22.04 | Accepted, not validated | Accepted, not validated | Accepted, not validated | |
+| ParallelCluster | Ubuntu 22.04 | Accepted, not validated | Accepted, not validated | Accepted, not validated | ParallelCluster's notes of 3.16.2 call it the last release that supports Ubuntu 22.04; 3.16.3 and 3.16.4 still offer it |
 | ParallelCluster | RHEL 9 | Validated: v3.4.5 | Accepted, not validated | Accepted, not validated | |
 | ParallelCluster | Rocky Linux 9 | Accepted, not validated | Accepted, not validated | Accepted, not validated | |
 | ParallelCluster | RHEL 8, Rocky Linux 8 | Refused | Refused | Refused | |
@@ -2399,6 +2412,13 @@ exist once it is gone. Then create the cluster again, with
 `--rollback-on-failure false` added to the create command of that section:
 ParallelCluster then keeps the head node after the failure. Delete that
 cluster too, with the command above, once you have read the log.
+
+A creation can also fail for a reason outside the stack. When EC2 has no
+capacity for a static compute node, ParallelCluster reports a failure of
+the head node, `HeadNodeBootstrapFailure`, after 35 minutes: in our tests
+on ParallelCluster 3.16.4, the install log ended with
+`[monitoring-install] Done.`, and ParallelCluster's `clustermgtd` log on the
+head node named `InsufficientInstanceCapacity`.
 
 A compute node whose install fails is replaced:
 [Failed installs on compute nodes](#failed-installs-on-compute-nodes) says

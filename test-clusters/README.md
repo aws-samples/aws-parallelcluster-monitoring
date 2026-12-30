@@ -175,8 +175,10 @@ publish it.
 
 - **ParallelCluster version.** `pc-create.sh` and `teardown.sh` run the
   pcluster CLI on `PATH`, or `$PCLUSTER`. The CLI's version is the cluster's
-  version. pcluster 3.16 runs on Python 3.9-3.14, so it needs no separate
-  Python environment.
+  version. The CLI of ParallelCluster 3.16.4 needs Python 3.10 or later,
+  where 3.16.3's also ran on Python 3.9. On Amazon Linux 2023, whose
+  `python3` is 3.9, install it with a newer Python, in a virtual environment
+  of its own.
 - **AMIs.** ParallelCluster uses its official Amazon Linux 2023 AMI. On AWS
   PCS, the login and CPU nodes use the newest AWS PCS sample AMI for Amazon
   Linux 2023, and the GPU node the newest PCS-ready DLAMI (Ubuntu 24.04),

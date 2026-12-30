@@ -36,7 +36,9 @@ On a custom AMI, `installer/install.sh` detects that the container runtime is al
 > - **CPU (`c5.large`)**: time from EC2 launch to `node-exporter` running was **~109 s on the custom AMI vs ~126 s on the stock AMI (~17 s faster)**. On the custom node the installer logged *"Container runtime already present (pre-baked AMI) — skipping OS bootstrap"*: **zero** Compose-plugin downloads and **zero** image pulls at boot, versus one of each on the stock node. Both served 665 `node_` metrics.
 > - **GPU (`g4dn.xlarge`, Tesla T4)**: both the `node-exporter` image and the `dcgm-exporter` image (about 49 MB to download, about 150 MB on disk with Docker 25) were served from the pre-baked cache with **zero pulls at boot**, the NVIDIA Container Toolkit install was a no-op, and the OS bootstrap was skipped. This is where pre-baking helps most, since the stock path would otherwise download the large `dcgm-exporter` image on every scale-up.
 >
-> The launch-to-ready times above are dominated by the OS boot and the ParallelCluster bootstrap (identical on both AMIs); the delta is the monitoring stack's contribution. Measure in your own environment before drawing conclusions.
+> The launch-to-ready times above include the OS boot and the ParallelCluster bootstrap. Measure in your own environment before drawing conclusions.
+>
+> **On ParallelCluster 3.16.4**, with v3.6 after its release, one node of each type: launch to `node-exporter` running took 138 s in the default mode and 135 s in the offline mode against 188 s on the stock AMI on a `c6i.large` with Amazon Linux 2023, 151 s against 172 s on a `g4dn.xlarge`, and 191 s against 236 s on a `c6i.large` with Ubuntu 24.04. There the ParallelCluster bootstrap was not the same on both AMIs: from launch to the installer's start took 49 to 82 s longer on the custom AMIs.
 
 **Benefits of the custom AMI approach:**
 
@@ -222,6 +224,7 @@ Without `--offline`, nodes behave as Step 5 describes.
   The component writes this file as its last step, so it exists only when the build installed everything. AMIs built by earlier releases don't have it; rebuild them.
 - For GPU queues, a GPU AMI (`build-ami.sh --type gpu`) that holds the default `dcgm-exporter` image. A CPU AMI has neither the NVIDIA Container Toolkit nor the `dcgm-exporter` image. If you set `DCGM_EXPORTER_IMAGE` when you build an AMI for offline GPU queues, the AMI holds only the override: add `--dcgm-exporter-image=IMAGE`, with the same image, to the queue's `Args`, next to `--offline`. Without it Compose asks for the default image, and `--pull never` doesn't fetch it.
 - ParallelCluster compute queues. The head node stays on the default mode (see [Head and login nodes](#head-and-login-nodes)). AWS PCS isn't covered.
+- ParallelCluster 3.16.4 or later, so that the node's credentials stay out of its logs. ParallelCluster's notes of 3.16.4 fix "the custom action executor logging the session token and the access key id of the node credentials, as part of the signed requests used to download custom action scripts from S3", which is how an offline queue gets its `post-install.sh`. On ParallelCluster 3.16.3 the nodes of an offline queue logged those temporary credentials of the queue's role at each boot, in logs that ParallelCluster ships to the cluster's log group when CloudWatch logs are on, and that the Cluster Logs dashboard shows. Versions before 3.16.3 were not checked. A script at an `https://` address, as in the README's quickstart, is downloaded without a signature, and was not affected.
 
 ### Get `post-install.sh` from S3
 

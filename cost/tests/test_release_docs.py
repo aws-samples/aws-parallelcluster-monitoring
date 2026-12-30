@@ -1356,7 +1356,7 @@ class ProxyDocsTest(unittest.TestCase):
         self.assertIn('"logGroups": [{ "arn": "__LOG_GROUP_ARN__", "name": "__LOG_GROUP_NAME__" }]', dashboard)
         text = " ".join(section(read(README), "Clusters behind a proxy").split())
         self.assertIn("On ParallelCluster, the Cluster Logs dashboard reads the log groups that ParallelCluster's "
-                      "own CloudWatch agent fills. In our tests with ParallelCluster 3.16.3 that agent didn't use "
+                      "own CloudWatch agent fills. In our tests with ParallelCluster 3.16.3 and 3.16.4 that agent didn't use "
                       "the cluster's proxy. So behind a proxy the dashboard stays empty unless the VPC has an "
                       "endpoint for CloudWatch Logs, while Grafana's own queries go through the proxy.", text)
 
@@ -3416,6 +3416,156 @@ class SupportTableTest(unittest.TestCase):
         text = section(read(README), "Operating systems and node roles")
         self.assertIn("[validation matrix](docs/validation-matrix.md)", text)
         self.assertIn("(../README.md#supported-platforms)", read(MATRIX))
+
+
+# The release after v3.6.1, from the check of v3.6 on ParallelCluster
+# 3.16.4: what the docs say of the ParallelCluster and Slurm versions, each
+# with the record that it rests on. A record of a measurement keeps the
+# version that it was measured on.
+TEST_CLUSTERS_README = os.path.join(q.REPO, "test-clusters", "README.md")
+SLURM_METRICS = os.path.join(q.REPO, "docs", "slurm-metrics.md")
+COST_ESTIMATES = os.path.join(q.REPO, "docs", "cost-estimates.md")
+CUSTOM_AMI = os.path.join(q.REPO, "docs", "custom-ami.md")
+# The record in this release's notes: v3.6, after its release, on
+# ParallelCluster 3.16.4.
+CHECK_RECORD = ("After its release, on 2026-12-29 and 2026-12-30, v3.6 was validated live on ParallelCluster 3.16.4 "
+                "with Slurm 25.11.9, x86_64, on 11 clusters and 3 custom images that the 3.16.4 CLI created.")
+
+
+class ParallelClusterVersionsDocsTest(unittest.TestCase):
+
+    def prose(self, path, title=None):
+        text = read(path)
+        return " ".join((section(text, title) if title else text).split())
+
+    def test_this_release_records_the_check_of_v36(self):
+        version, notes = newest_section()
+        documentation = " ".join(section(notes, "Documentation").split())
+        self.assertIn(CHECK_RECORD, documentation)
+        for words in ("Amazon Linux 2023: a head node, CPU and GPU compute nodes",
+                      "Ubuntu 24.04: a head node, a CPU and a GPU compute node",
+                      "Ubuntu 22.04: a head node, a CPU and a GPU compute node",
+                      "RHEL 9.9: a head node, a CPU and a GPU compute node",
+                      "no cluster had an FSx or EFS file system, so the Storage dashboard rendered without data"):
+            with self.subTest(words=words):
+                self.assertIn(words, documentation)
+        # v3.6's sentence on ParallelCluster's Ubuntu AMI, corrected.
+        self.assertIn("ParallelCluster's Ubuntu 22.04 and 24.04 AMIs hold no Docker", documentation)
+        self.assertIn("ParallelCluster's Ubuntu AMI, which has Docker, are not affected",
+                      " ".join(changelog_sections()[0]["v3.6"].split()))
+
+    def test_the_platform_row_and_the_requirements(self):
+        row = [line for line in section(read(README), "Supported platforms").split("\n")
+               if line.startswith("| ParallelCluster 3.14–3.16 |")]
+        self.assertEqual(len(row), 1)
+        self.assertIn("Validated live on 3.16.4 with this release, and with v3.6 after its release on Amazon Linux "
+                      "2023, Ubuntu 22.04 and 24.04 and RHEL 9; on 3.16.3 with the releases from v3.2 to v3.6.1. Of 3.14 "
+                      "and 3.15, "
+                      "the last live run was v3.4.4's, on 3.15.1 with Amazon Linux 2.", row[0])
+        self.assertNotIn("Validated live on 3.16.3 (AL2023, Ubuntu 24.04)", row[0])
+        # Each release from v3.2 to the one before this one ran on 3.16.3,
+        # and v3.4.4 also on 3.15.1 with Amazon Linux 2.
+        sections, order = changelog_sections()
+        releases = order[order.index(newest_section()[0]) + 1:order.index("v3.2") + 1]
+        self.assertGreaterEqual(len(releases), 10)
+        for release in releases:
+            with self.subTest(release=release):
+                self.assertIn("ParallelCluster 3.16.3", sections[release].split("\n### Validation\n", 1)[1])
+        self.assertIn("ParallelCluster 3.15.1, Amazon Linux 2,", " ".join(sections["v3.4.4"].split()))
+        prose = self.prose(README, "Requirements")
+        self.assertIn("On ParallelCluster, the ParallelCluster CLI, `pcluster`, of the version that the cluster "
+                      "runs: 3.14, 3.15 or 3.16. [Supported platforms](#supported-platforms) says which versions were "
+                      "validated live. The CLI of ParallelCluster 3.16.4 needs Python 3.10 or later.", prose)
+        # ParallelCluster's own note on Ubuntu 22.04.
+        ubuntu = [cells for cells in os_table() if cells[:2] == ["ParallelCluster", "Ubuntu 22.04"]]
+        self.assertEqual(len(ubuntu), 1)
+        self.assertIn("ParallelCluster's notes of 3.16.2 call it the last release that supports Ubuntu 22.04; 3.16.3 "
+                      "and 3.16.4 still offer it", ubuntu[0][-1])
+
+    def test_the_cli_needs_python_310(self):
+        prose = self.prose(TEST_CLUSTERS_README)
+        self.assertIn("The CLI of ParallelCluster 3.16.4 needs Python 3.10 or later, where 3.16.3's also ran on Python "
+                      "3.9. On Amazon Linux 2023, whose `python3` is 3.9, install it with a newer Python, in a virtual "
+                      "environment of its own.", prose)
+        self.assertNotIn("3.9-3.14", prose)
+
+    def test_slurm_metrics(self):
+        prose = self.prose(SLURM_METRICS)
+        self.assertIn("Validated with Amazon Linux 2023, Ubuntu 24.04 and RHEL 9 head nodes on ParallelCluster 3.16.3 "
+                      "(Slurm 25.11.8), and with v3.6 after its release on ParallelCluster 3.16.4 (Slurm 25.11.9), "
+                      "there also with Ubuntu 22.04 through [the switch](#enable-native-metrics): the notes of vNEXT "
+                      "in [CHANGELOG.md](../CHANGELOG.md) say what ran. Not validated: ParallelCluster 3.15, arm64 "
+                      "head nodes, a cluster created with `MetricsType` on Ubuntu 22.04,", prose)
+        self.assertIn("Slurm 25.11.8 has no setting that exempts the metrics, and no change of 25.11.9, which "
+                      "ParallelCluster 3.16.4 ships, touches `PrivateData` or the metrics endpoints.", prose)
+        self.assertIn("In tests on ParallelCluster 3.16.3 and 3.16.4, the update needed no compute fleet stop", prose)
+        self.assertIn("The native endpoints serve 252 metric names in Slurm 25.11.8, all gauges, and the same names "
+                      "in 25.11.9.", prose)
+        # Records of a measurement and of a source keep their version.
+        self.assertIn("Measured on a 5-node cluster with ParallelCluster 3.16.3:", prose)
+        self.assertIn("What the calls cost slurmctld, from the Slurm 25.11.8 source:", prose)
+
+    def test_cost_estimates(self):
+        prose = self.prose(COST_ESTIMATES)
+        self.assertIn("with v3.6, after its release, on 2026-12-29 and 2026-12-30: ParallelCluster 3.16.4 with Slurm "
+                      "25.11.9 on Amazon Linux 2023, Ubuntu 22.04 and 24.04 and RHEL 9, with On-Demand CPU and GPU "
+                      "queues and no Spot queue. Its six stages passed on each cluster, at the list prices, the RHEL "
+                      "prices on RHEL, and the error formats of AWS CLI 2.44.2 map as the tests expect;", prose)
+
+    def test_custom_amis(self):
+        prose = self.prose(CUSTOM_AMI)
+        self.assertNotIn("identical on both AMIs", prose)
+        self.assertIn("**On ParallelCluster 3.16.4**, with v3.6 after its release, one node of each type: launch to "
+                      "`node-exporter` running took 138 s in the default mode and 135 s in the offline mode against "
+                      "188 s on the stock AMI on a `c6i.large` with Amazon Linux 2023, 151 s against 172 s on a "
+                      "`g4dn.xlarge`, and 191 s against 236 s on a `c6i.large` with Ubuntu 24.04. There the "
+                      "ParallelCluster bootstrap was not the same on both AMIs: from launch to the installer's start "
+                      "took 49 to 82 s longer on the custom AMIs.", prose)
+        offline = " ".join(section(read(CUSTOM_AMI), "Requirements").split())
+        self.assertIn("ParallelCluster 3.16.4 or later, so that the node's credentials stay out of its logs. "
+                      "ParallelCluster's notes of 3.16.4 fix \"the custom action executor logging the session token "
+                      "and the access key id of the node credentials, as part of the signed requests used to download "
+                      "custom action scripts from S3\", which is how an offline queue gets its `post-install.sh`.",
+                      offline)
+
+    def test_the_iam_guide_records_the_pass_on_3164(self):
+        prose = self.prose(IAM_README, "Validation")
+        self.assertIn("With v3.6, after its release, on ParallelCluster 3.16.4: a cluster whose head node had only "
+                      "this policy and `AmazonSSMManagedInstanceCore`, with CloudWatch logs off and so without "
+                      "`CloudWatchAgentServerPolicy`, made every call that the stack made there without a refusal, "
+                      "but `ec2:DescribeAvailabilityZones`, which the policy then lacked", prose)
+        self.assertIn("A live ParallelCluster 3.16.3 cluster whose HeadNode has only this policy", prose)
+
+    def test_the_readme(self):
+        disk = self.prose(README, "Prometheus disk use")
+        self.assertIn("On ParallelCluster 3.16.4, with v3.6, a c6i.large had 734 series and a g4dn.xlarge 867.", disk)
+        self.assertIn("The head node and Prometheus itself add about 400 samples per second, and about 450 on "
+                      "ParallelCluster 3.16.4.", disk)
+        features = self.prose(README, "Features")
+        self.assertIn("FP64/32/16 pipe activity (Volta+; the exporter serves no FP64 activity for some GPUs, such as "
+                      "the NVIDIA L4)", features)
+        proxy = self.prose(README, "Clusters behind a proxy")
+        self.assertIn("These two commands are for a node that has another way out. On a node whose only way out is "
+                      "the proxy, the run without it reaches neither GitHub nor AWS: in our tests it removed the "
+                      "Cluster Logs dashboard, with `WARN: could not resolve PC log group (logging disabled?); "
+                      "removing Logs dashboard`, ended with exit status 1 at the download of the Slurm exporter, and "
+                      "Prometheus found no compute node. Set the proxy again with the command above.", proxy)
+        self.assertIn('log "WARN: could not resolve PC log group (logging disabled?); removing Logs dashboard"',
+                      read(COMMON_SH))
+        trouble = self.prose(README, "Troubleshooting")
+        self.assertIn("A creation can also fail for a reason outside the stack. When EC2 has no capacity for a static "
+                      "compute node, ParallelCluster reports a failure of the head node, `HeadNodeBootstrapFailure`, "
+                      "after 35 minutes: in our tests on ParallelCluster 3.16.4, the install log ended with "
+                      "`[monitoring-install] Done.`, and ParallelCluster's `clustermgtd` log on the head node named "
+                      "`InsufficientInstanceCapacity`.", trouble)
+
+    def test_the_example_points_to_the_table(self):
+        text = read(EXAMPLE_CONFIG)
+        self.assertNotIn("Validated on ParallelCluster", text)
+        comments = " ".join(line.strip().lstrip("#").strip() for line in text.split("\n")
+                            if line.strip().startswith("#"))
+        self.assertEqual(comments.count("\"Supported platforms\" in the README says which operating systems were "
+                                        "validated live, and on which ParallelCluster version."), 2)
 
 
 # The release after v3.6.1: what a cluster's head node admits on its SSH

@@ -776,6 +776,12 @@ Validated live:
 - ParallelCluster 3.16.3 with Slurm 25.11.8 on Amazon Linux 2023
   (On-Demand, Spot and GPU queues, upgraded in place from v2.13) and on
   Ubuntu 24.04;
+- with v3.6, after its release, on 2026-12-29 and 2026-12-30:
+  ParallelCluster 3.16.4 with Slurm 25.11.9 on Amazon Linux 2023, Ubuntu
+  22.04 and 24.04 and RHEL 9, with On-Demand CPU and GPU queues and no Spot
+  queue. Its six stages passed on each cluster, at the list prices, the
+  RHEL prices on RHEL, and the error formats of AWS CLI 2.44.2 map as the
+  tests expect;
 - AWS PCS with Slurm 25.11.8, upgraded in place to 26.05.5, on the Amazon
   Linux 2023 sample AMI (the GPU node on the PCS-ready DLAMI), size SMALL
   with accounting `STANDARD`;
