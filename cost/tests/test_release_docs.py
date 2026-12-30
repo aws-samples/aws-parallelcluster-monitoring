@@ -4118,6 +4118,19 @@ class ReleasingDocsTest(unittest.TestCase):
                                                                                      "workflows", "pins.yml")))
         for name in ("Installer (full matrix)", "Pinned versions against upstream"):
             self.assertIn("`%s`" % name, prose)
+        # These two run on a pull request only when it changes their files,
+        # and RELEASING.md says which: the installer for the full matrix,
+        # and each path of pins.yml for the pins.
+        self.assertIn("  pull_request:\n    paths:\n      - 'post-install.sh'\n      - 'installer/**'\n",
+                      read(os.path.join(q.REPO, ".github", "workflows", "installer-full.yml")))
+        paths = re.search(r"^  pull_request:\n    paths:\n((?:      - '[^'\n]+'\n)+)",
+                          read(os.path.join(q.REPO, ".github", "workflows", "pins.yml")), re.M)
+        self.assertIsNotNone(paths)
+        self.assertEqual(re.findall(r"'([^']+)'", paths.group(1)),
+                         ["compose/**", "installer/common.sh", ".github/workflows/*.yml", ".github/ci/check-pins.py"])
+        self.assertIn("`Installer (full matrix)` when the pull request changes the installer, `Pinned versions "
+                      "against upstream` when it changes a file of `compose/`, `installer/common.sh`, a workflow or "
+                      "`.github/ci/check-pins.py`, and GitHub's code scanning.", prose)
 
     def test_the_release_in_the_making_and_its_snippets(self):
         # RELEASING.md names the two placeholders as such, also once the

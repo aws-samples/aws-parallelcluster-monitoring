@@ -339,9 +339,11 @@ profile `tests/installer/no-inet6.json`, in place of Docker's default one:
 every socket of the family fails with `EAFNOSUPPORT`, as on a kernel booted
 with `ipv6.disable=1`, and every other call is allowed. `nginx.conf` is
 rendered without its IPv6 listeners, as the installer renders it there.
-Check 17 starts one more container in the stack's namespace, from nginx's
-image, which listens on `[::]:443` and closes every connection without an
-answer, and removes it before the next check.
+
+Check 18, in the layouts with the address family, starts one more container
+in the stack's namespace, from nginx's image, which listens on `[::]:443`
+and closes every connection without an answer, and removes it before the
+next check.
 
 It needs Docker with the Compose plugin (`COMPOSE=<path>` names another
 Compose binary), jq, openssl and ss. With the images on the host it takes

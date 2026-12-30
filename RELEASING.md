@@ -100,8 +100,9 @@ such as `v3.6.1`. The tags of releases have the same names.
 
    These run too, and `main` doesn't require them, so look at them as well:
    `Cost collector unit tests (Python 3.15)`, `Installer (full matrix)`
-   when the commit changes the installer, `Pinned versions against
-   upstream`, and GitHub's code scanning.
+   when the pull request changes the installer, `Pinned versions against
+   upstream` when it changes a file of `compose/`, `installer/common.sh`,
+   a workflow or `.github/ci/check-pins.py`, and GitHub's code scanning.
 3. **Fast-forward `main`** to that commit and push it. `main` takes only a
    commit whose required checks passed on GitHub, and it can't be
    force-pushed or deleted. If `main` moved meanwhile, rebase onto it and
