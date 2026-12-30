@@ -1,0 +1,169 @@
+# The identifiers that the repository may hold: made-up values and public
+# constants. .github/ci/check-identifiers.py fails on every identifier of a
+# tracked text file that this list doesn't name; its docstring says which
+# shapes it looks for. One value per line, and # starts a comment.
+#
+# A value read from a live resource never goes here, also not in part. A
+# made-up value follows the patterns below: private IPv4 addresses that
+# start with 10, IPv6 addresses in 2001:db8::/32, IDs of zeros or repeated
+# digits and a counter, and 123456789012 for an account. Add it in the
+# change that adds it to a test, a fixture or a document.
+
+# IPv4: public constants.
+0.0.0.0                                 # the unspecified address
+127.0.0.1                               # loopback
+127.0.0.2                               # loopback, an endpoint that answers nothing
+169.254.169.254                         # the instance metadata service
+172.18.0.0                              # a network of Docker's default address pools
+192.0.2.0                               # documentation (RFC 5737)
+192.0.2.1
+203.0.113.0                             # documentation (RFC 5737)
+
+# IPv4: made up. An ip-a-b-c-d host name is checked as its address.
+10.0.0.5
+10.0.0.6
+10.0.0.8
+10.0.0.9
+10.0.0.10
+10.0.0.11
+10.0.0.12
+10.0.0.13
+10.0.0.14
+10.0.0.15
+10.0.0.16
+10.0.0.17
+10.0.0.18
+10.0.0.20
+10.0.0.21
+10.0.0.22
+10.0.0.23
+10.0.0.30
+10.0.0.40
+10.0.0.41
+10.0.0.42
+10.0.1.1
+10.0.1.2
+10.0.1.5
+10.0.1.11
+10.0.1.12
+10.0.1.13
+10.0.1.21
+10.0.1.22
+10.0.1.23
+10.0.1.24
+10.0.2.7
+10.0.2.11
+10.0.2.12
+10.0.2.13
+10.0.2.14
+10.0.2.15
+10.0.2.16
+10.0.3.11
+10.0.3.12
+10.0.3.13
+10.9.9.9                                # an address that no node of the test has
+
+# IPv6: public constants. Addresses are compared in their short form.
+2001:db8::                              # the documentation prefix (RFC 3849)
+::ffff:0:0                              # the prefix of IPv4-mapped addresses (RFC 4291)
+fd00:ec2::254                           # the instance metadata service
+fe80::1                                 # link-local, the same on every link
+
+# IPv6: made up.
+2001:db8::10
+2001:db8::11
+2001:db8::a
+2001:db8:0:1:1234:5678:9abc:def0
+fd00:ec2::10
+
+# AWS resource IDs: made up.
+ami-0123456789abcdef0
+fs-0123456789abcdef0
+i-00000001
+i-00000002
+i-0000000000000a000
+i-0000000000000a001
+i-0000000000000a002
+i-0000000000000a003
+i-01111111111111111
+i-0123456789abcdef0
+i-0a00000000000a001
+i-0a00000000000a002
+i-0a00000000000a003
+i-0a00000000000a004
+i-0a00000000000a005
+i-0a00000000000a006
+i-0a00000000000c001
+i-0a00000000000c002
+i-0a00000000000c003
+i-0a00000000000c004
+i-0a00000000000c005
+i-0a00000000000c006
+i-0a00000000000c007
+i-0a00000000000c008
+i-0a00000000000c009
+i-0a00000000000c010
+i-0a00000000000c011
+i-0a00000000000f001
+i-0a00000000000f002
+i-0a00000000000f003
+i-0aaaaaaaaaaaaaaaa
+i-0b00000000000a001
+i-0b00000000000a002
+i-0b00000000000a003
+i-0b00000000000a004
+i-0b00000000000a005
+i-0b00000000000a006
+i-0b00000000000a007
+i-0b00000000000a008
+i-0cccccccccccccccc
+i-0eeeeeeeeeeeeeeee
+i-0fedcba9876543210
+sg-0000000000000a001
+snap-0000000000000a001
+subnet-0000000000000a001
+subnet-0123456789abcdef0
+vol-0a00000000000b001
+vol-0a00000000000b002
+vol-0a00000000000b003
+vol-0a00000000000b004
+vol-0a00000000000b005
+vol-0a00000000000b006
+vol-0a00000000000b007
+vol-0b00000000000b001
+vol-0b00000000000b002
+vol-0b00000000000b003
+vol-0b00000000000b004
+vol-0b00000000000b005
+vol-0b00000000000b006
+vol-0b00000000000b007
+vol-0b00000000000b008
+
+# AWS PCS IDs: made up.
+pcs_abc123def4
+pcs_ci00000001
+pcs_ci00000002
+pcs_ng00000001
+pcs_ng00000cb1
+pcs_ng00000od1
+pcs_ng0000gpu1
+pcs_ng000spot1
+pcs_ng0login01
+pcs_ng0login02
+pcs_other00001
+# Two AWS PCS components of the cost collector, whose names have the form
+# of an ID.
+pcs_accounting
+pcs_controller
+
+# 12-digit numbers.
+123456789012                            # the account of AWS's documentation
+202611270000                            # log group suffixes, made up from a date
+202612170000
+202612181234
+
+# UUIDs, MAC addresses and Amazon Cognito user pool IDs: made up.
+12345678-1234-1234-1234-123456789012
+12345678-1234-1234-1234-123456789abc
+02:00:00:00:00:01
+us-east-1_abcDEF123
