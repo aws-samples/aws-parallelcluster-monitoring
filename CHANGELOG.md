@@ -1025,20 +1025,20 @@ ParallelCluster image has it disabled. These checks passed:
   the arm64 head node, its 3 calls came within one second, and none in the
   19 minutes that followed; its record has no start time of Prometheus.
   Grafana made 3 to 5 `oam:ListSinks` calls within one second at the first
-  load of Cluster Logs after its start: 5 on each of the three head nodes
-  of this release, and 3 on the head node that went back to v3.6.1. It made
-  none at a later load, on the two nodes where the dashboard was loaded
-  again. No login node's role made that call. From the moment AWS answered
-  the EC2 call, no call of the stack's components was refused in the role
-  session of the upgraded head node, for 26 minutes, nor in those of the
-  AWS PCS login nodes: the only calls with an error code read a parameter
-  that doesn't exist.
+  load of Cluster Logs after its start: 5 on the upgraded head node, on the
+  head node of the quickstart's cluster and on the arm64 head node, and 3
+  on the head node that went back to v3.6.1. It made none at a later load,
+  on the two nodes where the dashboard was loaded again. No login node's
+  role made that call. From the moment AWS answered the EC2 call, no call
+  of the stack's components was refused in the role session of the upgraded
+  head node, for 26 minutes, nor in those of the AWS PCS login nodes: the
+  only calls with an error code read a parameter that doesn't exist.
 - **Grafana Live.** On v3.6.1, right after every dashboard had been opened,
   the Check counted 49 requests for the websocket on the ParallelCluster
-  head node and 44 on the AWS PCS login node. After the upgrade, and on the
-  head and login nodes that installed this release first, it printed `0`
-  and `0` after the same pages were opened: on Amazon Linux 2023, x86_64
-  and arm64, on Ubuntu 22.04 and 24.04, on RHEL 9.9 and on AWS PCS.
+  head node and 44 on the AWS PCS login node. After the upgrade, and on two
+  head nodes and a login node that installed this release first, it printed
+  `0` and `0` after the same pages were opened: on Amazon Linux 2023,
+  x86_64 and arm64, on Ubuntu 22.04 and 24.04, on RHEL 9.9 and on AWS PCS.
 - **The head node's SSH range.** `pcluster create-cluster --dryrun true`
   refused the example configuration with its placeholder, with
   `'<your-address-range>' is neither a valid CIDR nor a valid prefix-list`,
@@ -1065,14 +1065,16 @@ ParallelCluster image has it disabled. These checks passed:
   `post-install.sh` that ended at its download left the install log of the
   run before, byte for byte. The commands of Uninstalling removed the stack
   from a head node, a CPU and a GPU compute node of ParallelCluster and
-  from two AWS PCS login nodes. Docker and Slurm went on running, and so
-  did the jobs on ParallelCluster. Its commands for the account deleted the
-  policies and the password parameters, and IAM refused to delete a policy
-  that a role still had. Going back to v3.6.1 worked in the three ways of
-  Upgrading: with v3.6.1's command on the ParallelCluster head node and on
-  the AWS PCS login node from a launch template, and through the node
-  group's lifecycle action for the login node in standard configuration,
-  where the command on the node had stopped with `Cannot detect platform`.
+  from two AWS PCS login nodes. Docker went on running on each of them,
+  Slurm on ParallelCluster and on the AWS PCS login node from a launch
+  template, and the jobs on ParallelCluster. Its commands for the account
+  deleted the policies and the password parameters, and IAM refused to
+  delete a policy that a role still had. Going back to v3.6.1 worked in the
+  three ways of Upgrading: with v3.6.1's command on the ParallelCluster
+  head node and on the AWS PCS login node from a launch template, and
+  through the node group's lifecycle action for the login node in standard
+  configuration, where the command on the node had stopped with `Cannot
+  detect platform`.
 - **arm64.** `build-ami.sh --type cpu --os alinux2023 --arch arm64`, with
   an image ID of its own, printed `build instance type: c7g.xlarge` and
   built an AMI in 30 minutes, and ParallelCluster refused a second build
