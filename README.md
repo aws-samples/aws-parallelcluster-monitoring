@@ -1077,16 +1077,18 @@ definition the new release changes, which its notes name.
 
 **What an upgrade leaves:** the files of the tree that the new release no
 longer has. From this release on, the source archive leaves out the tests,
-the CI files, `test-clusters/` and the screenshots of this README, and
-seven images of 2020 that no page showed are gone from `docs/`. An upgrade
-from an earlier release keeps that release's copies of them. Nothing of the
-stack reads them. To delete them, on the head, login or compute node, as
-its default user:
+the CI files, `test-clusters/` and the screenshots of this README. Seven
+images of 2020 that no page showed are gone from `docs/`, and so is
+`parallelcluster-setup/pcluster-template.config`, an example configuration
+for ParallelCluster 2. An upgrade from an earlier release keeps that
+release's copies of them. Nothing of the stack reads them. To delete them,
+on the head, login or compute node, as its default user:
 
 ```bash
 cd /opt/aws-parallelcluster-monitoring &&
     sudo rm -rf .github cost/tests docs/screenshots prometheus/tests test-clusters tests \
-        docs/Costs.png docs/HeadNode.png docs/List.png docs/Login1.png docs/Login2.png docs/Logs.png docs/ParallelCluster.png
+        docs/Costs.png docs/HeadNode.png docs/List.png docs/Login1.png docs/Login2.png docs/Logs.png docs/ParallelCluster.png \
+        parallelcluster-setup/pcluster-template.config
 ```
 
 **Going back to an earlier release.** An earlier release's command, run

@@ -416,7 +416,8 @@ effect now fails.
   [parallelcluster-setup/pcluster.yaml](parallelcluster-setup/pcluster.yaml).
   It installed this project by a script that the tree no longer has, and it
   gave the head node five broad AWS-managed policies and SSH from every
-  address. No doc named it.
+  address. No doc named it. A node that is upgraded keeps the copy of an
+  earlier release until you delete it: Upgrade notes have the command.
   - **Affected releases.** It was in every release from v0.3-beta to
     v3.6.1. Nobody who runs the stack on ParallelCluster 3 used it.
 - **The source archive holds what a node uses.** `.gitattributes` marks
@@ -686,7 +687,9 @@ effect now fails.
   validation matrix, the SSH tunnel's port against Grafana's root URL, and
   `RELEASING.md`'s checks against the CI jobs. `ArchiveTest` holds the
   archive's file list, read from `.gitattributes`, to every file that the
-  node-side code reads and every path that the docs name on a node.
+  node-side code reads and every path that the docs name on a node. It
+  also holds the command that deletes what an upgrade leaves to the files
+  that v3.6.1's archive had and this one's lacks, where git has that tag.
 
 ### Upgrade notes
 
@@ -758,9 +761,10 @@ effect now fails.
 - **Each node downloads less.** The archive of this release holds the files
   that a node uses and the docs: about 0.5 MB, where v3.6.1's held 6.9 MB. It
   no longer has `tests/`, `cost/tests/`, `prometheus/tests/`,
-  `test-clusters/`, `.github/`, `docs/screenshots/` and the seven images of
-  2020 in `docs/`. A node that installs this release first has none of them
-  in `/opt/aws-parallelcluster-monitoring`.
+  `test-clusters/`, `.github/`, `docs/screenshots/`, the seven images of
+  2020 in `docs/` and `parallelcluster-setup/pcluster-template.config`
+  (Changed). A node that installs this release first has none of them in
+  `/opt/aws-parallelcluster-monitoring`.
 - **An upgrade leaves the earlier release's copies of them.**
   `post-install.sh` unpacks the new archive over the installed tree and
   deletes nothing, so a node that is upgraded keeps the copies that the
@@ -774,7 +778,8 @@ effect now fails.
   ```bash
   cd /opt/aws-parallelcluster-monitoring &&
       sudo rm -rf .github cost/tests docs/screenshots prometheus/tests test-clusters tests \
-          docs/Costs.png docs/HeadNode.png docs/List.png docs/Login1.png docs/Login2.png docs/Logs.png docs/ParallelCluster.png
+          docs/Costs.png docs/HeadNode.png docs/List.png docs/Login1.png docs/Login2.png docs/Logs.png docs/ParallelCluster.png \
+          parallelcluster-setup/pcluster-template.config
   ```
 
   The README's [Upgrading](README.md#upgrading) section prints the same

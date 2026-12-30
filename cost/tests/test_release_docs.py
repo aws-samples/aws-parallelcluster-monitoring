@@ -125,6 +125,9 @@
     validation that ran after the release.
   - The source archive that .gitattributes describes keeps every file that
     the node-side code reads and every path that the docs name on a node.
+    The command of Upgrading deletes every file of an earlier release that
+    an upgrade leaves, also one that a release deleted from the tree, and
+    nothing of the archive.
     RELEASING.md names the checks that main requires by the jobs of ci.yml,
     and keeps the name and the date of a release in the making, which the
     final commit of a release replaces in every other file.
@@ -285,17 +288,22 @@ USER_DATA = """#!/bin/bash
 tmp="$(mktemp)" &&
     curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/%(version)s/post-install.sh -o "${tmp}" &&
     bash "${tmp}" %(version)s"""
-# What .gitattributes leaves out of the source archive, and the seven
-# images of 2020 that the release deletes from docs/. An upgrade leaves the
-# copies of both that an earlier release put on the node, and LEFTOVERS
-# deletes them.
+# What .gitattributes leaves out of the source archive, the seven images of
+# 2020 that the release deletes from docs/, and the example configuration
+# of ParallelCluster 2 that it deletes from parallelcluster-setup/. An
+# upgrade leaves the copies of all three that an earlier release put on the
+# node, and LEFTOVERS deletes them.
 EXPORT_IGNORED = (".github", "cost/tests", "docs/screenshots", "prometheus/tests", "test-clusters", "tests")
 IMAGES_2020 = ("docs/Costs.png", "docs/HeadNode.png", "docs/List.png", "docs/Login1.png", "docs/Login2.png",
                "docs/Logs.png", "docs/ParallelCluster.png")
+PC2_EXAMPLE = "parallelcluster-setup/pcluster-template.config"
 LEFTOVERS = ("cd /opt/aws-parallelcluster-monitoring &&\n"
              "    sudo rm -rf .github cost/tests docs/screenshots prometheus/tests test-clusters tests \\\n"
              "        docs/Costs.png docs/HeadNode.png docs/List.png docs/Login1.png docs/Login2.png docs/Logs.png "
-             "docs/ParallelCluster.png")
+             "docs/ParallelCluster.png \\\n"
+             "        parallelcluster-setup/pcluster-template.config")
+# The last release whose source archive held the whole tree.
+WHOLE_TREE_RELEASE = "v3.6.1"
 UNINSTALL_HEAD = r'''sudo docker compose -f /opt/aws-parallelcluster-monitoring/compose/head.yml -p monitoring-head --profile pushgateway down --volumes --rmi all
 for unit in grafana-password-refresh.timer grafana-password-refresh.service grafana-cognito-refresh.service \
         prometheus-creds-refresh.timer prometheus-creds-refresh.service cluster-cost.timer cluster-cost.service \
@@ -2799,11 +2807,22 @@ class UpgradingDocsTest(unittest.TestCase):
         words = one_line(LEFTOVERS).split()
         self.assertEqual(words[:5], ["cd", "/opt/aws-parallelcluster-monitoring", "&&", "sudo", "rm"])
         self.assertEqual(words[5], "-rf")
-        self.assertEqual(words[6:], list(EXPORT_IGNORED) + list(IMAGES_2020))
+        self.assertEqual(words[6:], list(EXPORT_IGNORED) + list(IMAGES_2020) + [PC2_EXAMPLE])
         self.assertEqual(tuple(sorted(archive_rules())), tuple(sorted(EXPORT_IGNORED)))
         # The notes of the release print the same block.
-        self.assertEqual(fenced_blocks(newest_section()[1]).count(LEFTOVERS), 1)
+        notes = newest_section()[1]
+        self.assertEqual(fenced_blocks(notes).count(LEFTOVERS), 1)
         self.assertEqual(fenced_blocks(read(README)).count(LEFTOVERS), 1)
+        # Both name the example that the release deleted, next to the
+        # images: an upgraded node keeps a deleted file as it keeps a file
+        # that the archive leaves out.
+        self.assertIn("Seven images of 2020 that no page showed are gone from `docs/`, and so is `%s`, an example "
+                      "configuration for ParallelCluster 2." % PC2_EXAMPLE, self.prose)
+        upgrade = " ".join(list_item(section(notes, "Upgrade notes"), "Each node downloads less.").split())
+        self.assertIn("the seven images of 2020 in `docs/` and `%s` (Changed)." % PC2_EXAMPLE, upgrade)
+        changed = " ".join(list_item(section(notes, "Changed"), "`%s` is gone." % PC2_EXAMPLE).split())
+        self.assertIn("A node that is upgraded keeps the copy of an earlier release until you delete it: Upgrade "
+                      "notes have the command.", changed)
 
     def test_the_way_back_goes_where_the_installer_finds_the_node(self):
         # installer/platform/platform.sh knows a ParallelCluster node by
@@ -3959,6 +3978,45 @@ class ArchiveTest(unittest.TestCase):
         for path in IMAGES_2020:
             with self.subTest(image=path):
                 self.assertEqual(path in self.files, path in present)
+
+    def test_the_block_of_upgrading_deletes_nothing_of_the_archive(self):
+        # The block deletes what an upgrade leaves of an earlier release. No
+        # path of it is a file or a directory of this release's archive, so
+        # it takes nothing from a node that the release put there.
+        for path in one_line(LEFTOVERS).split()[6:]:
+            with self.subTest(path=path):
+                self.assertNotIn(path, self.paths)
+
+    def test_the_block_of_upgrading_deletes_every_file_that_left_the_archive(self):
+        # post-install.sh unpacks a release's archive over the installed
+        # tree and deletes nothing, so a file that an earlier release's
+        # archive had and this one's lacks stays on a node that is upgraded:
+        # a file that .gitattributes leaves out, and a file that a release
+        # deletes from the tree. Where git has the tag of the last release
+        # whose archive held the whole tree, every such file is under a path
+        # of the block, and every path of the block holds one.
+        if shutil.which("git") is None or not os.path.exists(os.path.join(q.REPO, ".git")):
+            self.skipTest("needs git and a checkout")
+        earlier = subprocess.run(["git", "-C", q.REPO, "archive", "--format=tar", WHOLE_TREE_RELEASE],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if earlier.returncode:
+            self.skipTest("git has no archive of %s: %s"
+                          % (WHOLE_TREE_RELEASE, earlier.stderr.decode("utf-8", "replace").strip()))
+        with tarfile.open(fileobj=io.BytesIO(earlier.stdout)) as tar:
+            before = sorted(member.name for member in tar.getmembers() if member.isfile())
+        self.assertGreater(len(before), 250)
+        deleted = one_line(LEFTOVERS).split()[6:]
+
+        def under(path, top):
+            return path == top or path.startswith(top + "/")
+
+        gone = [path for path in before if path not in self.files]
+        self.assertEqual([path for path in gone if not any(under(path, top) for top in deleted)], [],
+                         "an upgrade leaves these files of %s, and the block of Upgrading doesn't delete them"
+                         % WHOLE_TREE_RELEASE)
+        for top in deleted:
+            with self.subTest(path=top):
+                self.assertTrue(any(under(path, top) for path in gone), top)
 
     def test_the_list_is_gits_archive(self):
         if shutil.which("git") is None or not os.path.exists(os.path.join(q.REPO, ".git")):
