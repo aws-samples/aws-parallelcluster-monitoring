@@ -100,6 +100,15 @@
 #   pull [-q] <image>           prints the image, unless flaky-pull,
 #                               pull-down or pull-needs-proxy
 #   exec -i                     consumes stdin
+#   exec prometheus kill -s HUP <pid>
+#                               as the kill of the prometheus image, run
+#                               inside the container: sends SIGHUP to the
+#                               stand-in when <pid> is its PID, and adds
+#                               the PID to /w/state/prometheus-exec-hups.
+#                               The signal then comes from this process,
+#                               not from the installer's shell. Exit 1 for
+#                               another PID, and before the stand-in runs,
+#                               as for a container that doesn't run.
 #   top nginx -eo pid,args      once an up started nginx, its processes as
 #                               docker top prints them: the master and two
 #                               workers, whose PIDs change at each
@@ -327,7 +336,16 @@ case "${1:-}" in
             esac
         done ;;
     exec)
-        [[ " $* " == *" -i "* ]] && cat > /dev/null ;;
+        [[ " $* " == *" -i "* ]] && cat > /dev/null
+        if [[ $# -eq 6 && "${*:1:5}" == "exec prometheus kill -s HUP" ]]; then
+            pid="$(standin_pid)" || { echo "Error response from daemon: container prometheus is not running (stub)" >&2; exit 1; }
+            if [[ "$6" != "${pid}" ]]; then
+                echo "kill: can't kill pid $6: No such process (stub: not the PID of the prometheus stand-in)" >&2
+                exit 1
+            fi
+            echo "${pid}" >> "${S}/prometheus-exec-hups"
+            kill -s HUP "${pid}"
+        fi ;;
     top)
         name="${2:-}"
         if [[ "${name}" != nginx ]] || ! started nginx; then

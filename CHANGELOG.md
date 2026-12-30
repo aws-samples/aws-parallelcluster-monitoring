@@ -131,6 +131,86 @@ now fails.
   - **Check:** the second command of the entry above prints that error
     line too, when a reload didn't take effect at the last run of
     `post-install.sh`.
+- **On an Ubuntu head or login node, an installer run that AWS Systems
+  Manager started ended with an error at the reload of Prometheus.** Every
+  installer run on a head or login node ends with a reload of Prometheus,
+  by SIGHUP, and the installer sent that signal from its own shell. On
+  Ubuntu the SSM agent is a snap, and every process that it starts, in a
+  Session Manager shell and through Run Command, carries the AppArmor label
+  `snap.amazon-ssm-agent.amazon-ssm-agent`, also under `sudo`. Docker's
+  AppArmor profile for containers, `docker-default`, takes no signal from a
+  process with that label. So the run ended with exit status 1 and without
+  `[monitoring-install] Done.`, after the two lines
+  `/opt/aws-parallelcluster-monitoring/installer/common.sh: line <n>: kill: (<pid>) - Permission denied`
+  and
+  `[monitoring-install][ERROR] Could not send SIGHUP to Prometheus (pid <pid>)`.
+  Prometheus kept the configuration that it had. The installer stopped
+  before what follows the reload: it didn't remove the images that the
+  release replaced, nor the container of a Pushgateway that is off, and
+  the node went on reporting the release of before to Monitoring Health. In
+  the switch to native Slurm metrics of
+  [docs/slurm-metrics.md](docs/slurm-metrics.md) the Slurm exporter is
+  removed by then, so the Slurm panels had no data until a run succeeded.
+  - **Affected releases.** v3.4.2, which began to reload Prometheus by a
+    signal, to v3.6.1, whose notes have it under Known issues. It hits
+    ParallelCluster head nodes with Ubuntu 22.04 or 24.04, for every
+    installer run that Systems Manager starts: the Upgrade command of each
+    of these releases' notes, and every command of the README, of
+    [docs/](docs/) and of [cognito/README.md](cognito/README.md) that runs
+    `installer/install.sh` again. The Cognito guide tells you to run its
+    command through Session Manager. The README's command for
+    [reloading Prometheus by hand](README.md#reloading-prometheus-by-hand)
+    sent the same signal and ended with
+    `kill: (<pid>) - Permission denied`. An AWS PCS login node with Ubuntu
+    runs the same code: expect the same there. Not affected: the install at
+    a node's first boot, a run that a process without that label starts,
+    such as a transient systemd unit, and Amazon Linux, RHEL and Rocky
+    Linux, which have no AppArmor.
+  - **The fix.** The installer has the signal sent from inside the
+    container: `docker exec prometheus kill -s HUP <pid>`, with the PID that
+    Docker reports for the container, after the same test that this process
+    is Prometheus. The sender is then a process of the container, with the
+    container's own AppArmor profile or SELinux label, and the kernel lets
+    the processes of a container signal one another, whatever started the
+    installer. nginx has always been reloaded that way, with
+    `docker exec nginx nginx -s reload`, which is why the runs that failed
+    got as far as Prometheus. The signal is still no `docker kill`, after
+    which Docker doesn't start a container again, and Prometheus still
+    reloads without a restart. When Docker can't run the command, the
+    install fails with
+    `[monitoring-install][ERROR] Could not send SIGHUP to Prometheus (pid <pid>): 'docker exec prometheus kill -s HUP <pid>' failed, with the message above`,
+    after Docker's own message.
+  - **Reloading Prometheus by hand.** The README's command sends the signal
+    the same way now:
+
+    ```bash
+    sudo sh -c 'if pid="$(docker inspect -f "{{.State.Pid}}" prometheus)" &&
+            [ "$(cat "/proc/${pid}/comm" 2>/dev/null)" = prometheus ]; then
+        docker exec prometheus kill -s HUP "${pid}" && echo "Sent SIGHUP to Prometheus (pid ${pid})"
+    else
+        echo "The prometheus container is not running: nothing was signaled" >&2
+        exit 1
+    fi'
+    ```
+
+    It prints `Sent SIGHUP to Prometheus (pid <pid>)`. The notes of v3.4.3
+    print the command of before, which works only where nothing confines
+    the shell.
+  - **Upgrade.** Run this release's upgrade command, in any shell: it runs
+    this release's installer, also on a node whose last upgrade ended with
+    the error. That run reloads Prometheus, removes the container of a
+    Pushgateway that is off, and writes the node's version. An image that
+    the failed upgrade replaced stays on the disk: the Known issues of
+    v3.6.1 say how to find and remove it.
+  - **Check**, on the head or login node, in the shell that ran the
+    upgrade:
+
+    ```bash
+    sudo grep -c '^\[monitoring-install\] Prometheus reloaded its configuration (SIGHUP), without a restart$' /var/log/parallelcluster-monitoring-install.log
+    ```
+
+    It prints `1`. The command above for a reload by hand prints its line
+    there too.
 
 ### Changed
 
@@ -224,8 +304,10 @@ now fails.
   that the installed `nginx.conf` is the release's, byte for byte, or, in
   `no-inet6`, the release's with its two IPv6 listen lines as comments, that
   the install logged which address families nginx listens on, and that the
-  installer read nginx's worker processes before and after the reload. The
-  set `pr` has 80 runs, and `full` 108.
+  installer read nginx's worker processes before and after the reload, and
+  that every SIGHUP that the stand-in for Prometheus got came through
+  `docker exec prometheus kill -s HUP <pid>`. The set `pr` has 80 runs,
+  and `full` 108.
 - **The harness tests the files that a node downloads.** Without `--ref`,
   it leaves out what `.gitattributes` marks `export-ignore`, as
   `git archive`, and so the source archive of a release, does.
@@ -235,13 +317,16 @@ now fails.
   `nginx.conf` is rendered as the installer renders it there. The stack
   answers over IPv4, the installer's reload takes effect, and the stack
   listens on ports 80, 443 and 9100 of every IPv4 address and on
-  `127.0.0.1:9090`, and on nothing else. **Check 17**, in the four layouts
+  `127.0.0.1:9090`, and on nothing else. **Check 18**, in the four layouts
   with the address family: nginx runs without the IPv6 listener of port
   443, as nginx of v3.5 does, and another process holds `[::]:443` in the
   stack's private network namespace. The installer's reload of the
   release's `nginx.conf` then fails with its error while nginx serves on,
-  and takes effect once that process is gone. The test prints
-  `== 84 checks, 0 failed`.
+  and takes effect once that process is gone. **Check 19**, in every
+  layout: the installer's signal for a reload, `docker exec` of the
+  Prometheus image's `kill` in its container, reaches Prometheus, which
+  loads its configuration again in the same process. The test prints
+  `== 94 checks, 0 failed`.
 - **Made-up values in the tests and fixtures.** None of the values that
   they replace was a credential.
   - `cost/tests/test_config.py` used the ID of an AWS PCS cluster of a

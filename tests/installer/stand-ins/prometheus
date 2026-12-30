@@ -8,7 +8,8 @@
 # head stack, and prints its PID for
 # "docker inspect -f {{.State.Pid}} prometheus". It is a script named
 # prometheus, so /proc/<pid>/comm says prometheus, which the installer checks
-# before it sends SIGHUP. Each SIGHUP adds a line to /w/state/prometheus-hups;
+# before it has SIGHUP sent with "docker exec prometheus kill -s HUP <pid>"
+# (the docker stub). Each SIGHUP adds a line to /w/state/prometheus-hups;
 # the curl stub derives lastConfigTime from the number of lines, as
 # Prometheus sets it at each successful reload. It calls /usr/bin/sleep, not
 # the stub sleep.

@@ -7,7 +7,11 @@ with SIGHUP instead of restarting it, and restarts the Slurm exporter only
 when its binary or unit changed, or when it isn't running. It sends the
 SIGHUP to Prometheus's process, not with `docker kill`: Docker records a
 container that `docker kill` signals as stopped by hand, and then doesn't
-start it again at the next boot. These tests run
+start it again at the next boot. And it sends it from inside the container,
+with `docker exec prometheus kill`, not from its own shell: the kernel can
+refuse a signal from the shell to a process of a container, as AppArmor
+does on Ubuntu to a shell that Systems Manager started, and from v3.4.2 to
+v3.6.1 an installer run ended there. These tests run
 reload_prometheus_load_rules with bash, stubs of docker and curl, and a
 stand-in process named prometheus, and install_changed on temp files.
 """
@@ -22,10 +26,12 @@ import time
 import unittest
 
 from . import test_queries as q
+from .test_nginx import service_block
 from .test_units import shell_function
 
 COMMON_SH = os.path.join(q.REPO, "installer", "common.sh")
 INSTALL_SH = os.path.join(q.REPO, "installer", "install.sh")
+POST_INSTALL_SH = os.path.join(q.REPO, "post-install.sh")
 
 # Logs its arguments. inspect prints the state and the restart count in
 # $STUB/status and $STUB/restarts, and the PID in $STUB/pid. $STUB/restarts
@@ -33,11 +39,22 @@ INSTALL_SH = os.path.join(q.REPO, "installer", "install.sh")
 # installer works: the first call for the restart count alone prints the
 # first line, and every later call, and the state, the last one.
 # $STUB/memory is the container's memory limit in bytes: without that file
-# inspect fails for it, as when Docker gives no answer. Any other command,
-# docker kill included, fails.
+# inspect fails for it, as when Docker gives no answer.
+# exec prometheus kill -s HUP <pid> sends the signal from this process, as a
+# process of the container does: a kill of the shell under test is not
+# involved. With $STUB/no-exec, Docker can't run the command, and says why,
+# as for a container that has stopped. Any other command, docker kill
+# included, fails.
 DOCKER = r'''#!/bin/sh
 printf '%s\n' "$*" >> "$STUB/docker.log"
 case "$1" in
+    exec)
+        if [ -e "$STUB/no-exec" ]; then
+            echo "Error response from daemon: container prometheus is not running (stub)" >&2
+            exit 1
+        fi
+        [ "$#" = 6 ] && [ "$2 $3 $4 $5" = "prometheus kill -s HUP" ] || exit 1
+        kill -s HUP "$6" ;;
     inspect)
         case "$3" in
             *State.Pid*) cat "$STUB/pid" ;;
@@ -119,7 +136,7 @@ AT_THE_LIMIT = ("; the kernel may have stopped Prometheus at the memory limit of
 # command. %(pid)d is the PID that Docker reports.
 #   no fields      Prometheus doesn't answer the question that follows
 #   no process     the process is gone before the signal
-#   no signal      the signal can't be sent
+#   no signal      the signal can't be sent: Docker can't run the command
 #   no reload      the configuration isn't loaded again within 60 s
 AFTER_READY = (
     ("no fields", {"runtimeinfo-before": ""}, "",
@@ -127,14 +144,18 @@ AFTER_READY = (
      "see 'docker logs prometheus'"),
     ("no process", {"pid": "0"}, "",
      "Could not find the process of the prometheus container (pid '0'); see 'docker ps -a'"),
-    ("no signal", {}, "kill() { return 1; }",
-     "Could not send SIGHUP to Prometheus (pid %(pid)d)"),
+    ("no signal", {"no-exec": "1"}, "",
+     "Could not send SIGHUP to Prometheus (pid %(pid)d): 'docker exec prometheus kill -s HUP %(pid)d' failed, with "
+     "the message above"),
     ("no reload", {}, "",
      "Prometheus did not reload its configuration within 60 s of SIGHUP (reloadConfigSuccess: true); "
      "see 'docker logs prometheus'"),
 )
 # In place of sleep: the shell's clock moves on, and nothing waits.
 NO_WAIT = "sleep() { SECONDS=$((SECONDS + 31)); }; "
+# In place of the shell's kill: the kernel refuses the signal, with bash's
+# message, as it does under the AppArmor label of the SSM agent's snap.
+KILL_REFUSED = 'kill() { echo "bash: kill: (${*: -1}) - Permission denied" >&2; return 1; }; '
 
 
 class ReloadPrometheusTest(unittest.TestCase):
@@ -195,7 +216,7 @@ class ReloadPrometheusTest(unittest.TestCase):
     def after_ready(self, files, functions, restarts, memory):
         """The last line of a run that fails after Prometheus answered that
         it is ready. Prometheus keeps the configuration that it had."""
-        self.forget("docker.log", "hup")
+        self.forget("docker.log", "hup", "no-exec")
         self.stub("runtimeinfo-before", runtimeinfo("2026-12-16T10:00:00Z", True))
         self.stub("runtimeinfo-after", runtimeinfo("2026-12-16T10:00:00Z", True))
         self.stub("pid", str(self.prometheus.pid))
@@ -204,7 +225,7 @@ class ReloadPrometheusTest(unittest.TestCase):
         self.stub("restarts", restarts)
         self.limit(memory)
         line = self.last_line(self.reload(NO_WAIT + functions))
-        if "SIGHUP" in line and "kill()" not in functions:
+        if "SIGHUP" in line and "no-exec" not in files:
             # The stand-in got the signal: let it write its file before the
             # next run removes it, or the test its directory.
             for _ in range(200):
@@ -224,12 +245,41 @@ class ReloadPrometheusTest(unittest.TestCase):
         result = self.reload()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(os.path.exists(os.path.join(self.dir, "hup")), "Prometheus's process got no SIGHUP")
+        self.assertEqual(self.docker_calls("exec"), ["exec prometheus kill -s HUP %d" % self.prometheus.pid])
         self.assertEqual(self.docker_calls("kill"), [])
         self.assertEqual(self.docker_calls("restart"), [])
         self.assertIsNone(self.prometheus.poll())
         self.assertEqual(result.stdout, "[monitoring-install] Prometheus reloaded its configuration (SIGHUP), "
                                         "without a restart\n"
                                         "[monitoring-install] Prometheus loaded the cluster_cost recording rules\n")
+
+    def test_a_shell_whose_own_signal_is_refused_reloads_all_the_same(self):
+        # On Ubuntu, a shell that Systems Manager starts carries the
+        # AppArmor label of the SSM agent's snap, also under sudo, and
+        # Docker's profile for containers refuses a signal from it: from
+        # v3.4.2 to v3.6.1 the installer sent the SIGHUP from its own shell,
+        # and ended there with exit status 1. The signal goes through
+        # docker exec, so the shell's kill isn't called.
+        self.stub("runtimeinfo-after", runtimeinfo("2026-12-16T10:05:01Z", True))
+        result = self.reload(KILL_REFUSED)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "hup")), "Prometheus's process got no SIGHUP")
+        self.assertEqual(self.docker_calls("exec"), ["exec prometheus kill -s HUP %d" % self.prometheus.pid])
+        self.assertEqual(result.stdout, "[monitoring-install] Prometheus reloaded its configuration (SIGHUP), "
+                                        "without a restart\n"
+                                        "[monitoring-install] Prometheus loaded the cluster_cost recording rules\n")
+
+    def test_a_signal_that_docker_cannot_send_says_why(self):
+        # The operator reads Docker's own message, and then the installer's.
+        self.stub("no-exec", "1")
+        result = self.reload()
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "hup")))
+        self.assertEqual(result.stderr.split("\n")[-3:-1], [
+            "Error response from daemon: container prometheus is not running (stub)",
+            "[monitoring-install][ERROR] Could not send SIGHUP to Prometheus (pid %d): 'docker exec prometheus kill "
+            "-s HUP %d' failed, with the message above" % (self.prometheus.pid, self.prometheus.pid)])
 
     def test_a_rejected_configuration_is_fatal(self):
         # Prometheus keeps the previous configuration and its load time.
@@ -360,6 +410,7 @@ class ReloadPrometheusTest(unittest.TestCase):
         time.sleep(0.2)
         self.assertFalse(os.path.exists(os.path.join(self.dir, "other-hup")))
         self.assertFalse(os.path.exists(os.path.join(self.dir, "hup")))
+        self.assertEqual(self.docker_calls("exec"), [])
         self.assertIsNone(other.poll())
 
 
@@ -426,6 +477,32 @@ class StaticTest(unittest.TestCase):
             with self.subTest(path=os.path.relpath(path, q.REPO)):
                 self.assertEqual([line for line in q.read(path).split("\n")
                                   if re.search(r"docker\s+kill\b", line) and not line.lstrip().startswith("#")], [])
+
+    def test_the_signal_is_sent_from_inside_the_container(self):
+        # The only kill of the installer is the one that docker exec runs
+        # in the prometheus container: no step signals a container's
+        # process from the installer's own shell, whose confinement the
+        # kernel can hold against it.
+        signals = []
+        for path in (COMMON_SH, INSTALL_SH, POST_INSTALL_SH):
+            for line in q.read(path).split("\n"):
+                if line.lstrip().startswith("#"):
+                    continue
+                # Without what is in double quotes: a message can name the
+                # command.
+                if re.search(r"(^|[\s;&|(])kill\s", re.sub(r'"(?:[^"\\]|\\.)*"', '""', line)):
+                    signals.append((os.path.relpath(path, q.REPO), line.strip()))
+        self.assertEqual(signals, [(os.path.join("installer", "common.sh"),
+                                    'docker exec "${c}" kill -s HUP "${PROMETHEUS_PID}" || return 1')])
+        lines = [line.strip() for line in shell_function(q.read(COMMON_SH), "reload_prometheus_load_rules").split("\n")]
+        self.assertEqual([line for line in lines if line.startswith("prometheus_sighup")], ["prometheus_sighup || rc=$?"])
+
+    def test_the_pid_that_docker_reports_is_the_one_that_the_container_sees(self):
+        # .State.Pid is the process's PID on the host. The kill that runs
+        # in the container gets it, so the container must share the host's
+        # PID namespace. Without pid: host, that number would name another
+        # process there, or none.
+        self.assertIn("    pid: host\n", service_block(q.read(os.path.join(q.REPO, "compose", "head.yml")), "prometheus"))
 
     def test_install_sh_reloads_prometheus_once(self):
         lines = [line.strip() for line in q.read(INSTALL_SH).split("\n")]

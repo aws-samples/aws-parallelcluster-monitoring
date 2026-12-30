@@ -92,6 +92,12 @@
 #       still serves. With that process gone, reload_nginx takes effect,
 #       and nginx listens on [::]:443. Check 18 runs after check 12, so
 #       that checks 13 and 14 see what it leaves
+#   19  the installer's signal for a reload reaches Prometheus:
+#       prometheus_sighup of installer/common.sh runs the kill of the
+#       prometheus image inside the container (docker exec), with the PID
+#       that Docker reports, and Prometheus loads its configuration again
+#       in the same process. It runs before check 14, which sees that no
+#       container restarted
 #
 # Not covered: cloudwatch-exporter and everything that calls AWS (EC2
 # service discovery, the CloudWatch data source, the Cluster Logs
@@ -836,6 +842,43 @@ reload_that_cannot_take_effect() {
     answers_as local "${local_hosts[@]}"
 }
 
+# Check 19: the installer's signal for a reload, with the real image. The
+# installer harness has a stand-in for the container's process and a stub
+# of docker; here prometheus_sighup runs the image's own kill in the
+# container, which shares the host's PID namespace as compose/head.yml
+# gives it (pid: host), so the PID that Docker reports is the one that the
+# kill gets. Prometheus then loads its configuration again: lastConfigTime,
+# which has a resolution of one second, moves on, and the container's
+# process is the same one.
+prometheus_reloads() {
+    local before after="" process capture="${TMP}/${project}/sighup.out" rc=0 _
+    before="$(http_get /prometheus/api/v1/status/runtimeinfo 2>/dev/null | jq -r '.data.lastConfigTime // empty' 2>/dev/null)" || before=""
+    process="$(docker inspect -f '{{.State.Pid}} {{.State.StartedAt}}' "${project}-prometheus" 2>/dev/null)" || process=""
+    if [[ -z "${before}" || -z "${process}" ]]; then
+        DETAIL="before the signal, lastConfigTime is '${before}' and the container's process '${process}'"
+        return 1
+    fi
+    sleep 1
+    ( . installer/common.sh && prometheus_sighup "${project}-prometheus" ) > "${capture}" 2>&1 || rc=$?
+    if [[ "${rc}" != 0 ]]; then
+        DETAIL="prometheus_sighup exited with status ${rc}: $(tr '\n' ' ' < "${capture}")"
+        return 1
+    fi
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        after="$(http_get /prometheus/api/v1/status/runtimeinfo 2>/dev/null \
+            | jq -r 'select(.data.reloadConfigSuccess == true) | .data.lastConfigTime // empty' 2>/dev/null)" || after=""
+        [[ -n "${after}" && "${after}" != "${before}" ]] && break
+        sleep 1
+    done
+    if [[ -z "${after}" || "${after}" == "${before}" ]]; then
+        DETAIL="10 s after the signal, lastConfigTime is '${after}', and it was '${before}' before: Prometheus did not load its configuration again"
+        return 1
+    fi
+    [[ "$(docker inspect -f '{{.State.Pid}} {{.State.StartedAt}}' "${project}-prometheus" 2>/dev/null)" == "${process}" ]] && return 0
+    DETAIL="the container's process was '${process}' before the signal and is another one now: Prometheus restarted"
+    return 1
+}
+
 # Gives the stack's network namespace the addresses that stand for the
 # node's own: a container joins the namespace as root, with the capability
 # to change its interfaces, adds them to the loopback interface, and ends.
@@ -1019,6 +1062,7 @@ run_layout() {
     else
         check 12 "a reload of the rendered file takes effect: new worker processes, the same container, IPv4 listeners only" reload_ipv4_only
     fi
+    check 19 "the installer's signal reloads Prometheus: the image's kill, run inside the container, and the same process afterwards" prometheus_reloads
     check 13 "the stack listens on $(stack_listeners), and on no other port" listeners_as_listed
     check 14 "no container restarted or exited" containers_stayed_up
     check 15 "every location of the nginx configuration reaches a service" locations_served

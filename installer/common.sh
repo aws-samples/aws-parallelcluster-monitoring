@@ -1635,6 +1635,42 @@ prometheus_runtimeinfo() {
 }
 
 # ---------------------------------------------------------------------------
+# Send SIGHUP to the main process of the prometheus container, at which
+# Prometheus loads its configuration again:
+#   prometheus_sighup [<container>]   (default: prometheus)
+# It leaves the PID that Docker reports for the container in PROMETHEUS_PID,
+# and returns 2 without a signal when that is not a process named
+# prometheus, as for a container that doesn't run, and 1 when the signal
+# can't be sent: Docker's message is then on standard error.
+# The signal is sent from inside the container, with docker exec. Its
+# sender is then a process of the container, with the container's own
+# AppArmor profile or SELinux label, and the kernel lets the processes of a
+# container signal one another. A signal from this shell depends on the
+# shell's confinement: on Ubuntu, every process that Systems Manager starts
+# carries the AppArmor label of the SSM agent's snap, also under sudo, and
+# Docker's profile for containers refuses a signal from it. From v3.4.2 to
+# v3.6.1 the installer sent the signal itself, and a run from Session
+# Manager or Run Command on an Ubuntu head node ended here.
+# Not docker kill: Docker records a container that `docker kill` signals,
+# with any signal, as stopped by hand, and then doesn't start it again when
+# it exits or at the next boot, despite restart: unless-stopped.
+# The container's main process is the image's entrypoint, /bin/prometheus,
+# and .State.Pid is its PID on the host. compose/head.yml gives the
+# container the host's PID namespace (pid: host), so that is the process's
+# PID for the kill of the image too, which runs as the image's user, as
+# Prometheus does: it can signal no process of another user. Never PID 1
+# there: with the host's PID namespace that is the node's init.
+# The smoke test (.github/ci/smoke-head-stack.sh) calls it with the name of
+# its own container.
+# ---------------------------------------------------------------------------
+prometheus_sighup() {
+    local c="${1:-prometheus}"
+    PROMETHEUS_PID="$(docker inspect -f '{{.State.Pid}}' "${c}" 2>/dev/null)" || PROMETHEUS_PID=""
+    [[ "${PROMETHEUS_PID}" =~ ^[1-9][0-9]*$ && "$(cat "/proc/${PROMETHEUS_PID}/comm" 2>/dev/null)" == prometheus ]] \
+        || return 2
+    docker exec "${c}" kill -s HUP "${PROMETHEUS_PID}" || return 1
+}
+# ---------------------------------------------------------------------------
 # Prometheus reads prometheus.yml and its rule files only when it starts or
 # reloads, and Compose doesn't recreate the container when only these
 # bind-mounted files change. Send it SIGHUP, so that an in-place upgrade or
@@ -1659,7 +1695,7 @@ prometheus_runtimeinfo() {
 # `curl | grep -q` can fail under pipefail.
 # ---------------------------------------------------------------------------
 reload_prometheus_load_rules() {
-    local restarts state before succeeded pid now ok deadline hint
+    local restarts state before succeeded now ok deadline hint rc=0
     restarts="$(docker inspect -f '{{.RestartCount}}' prometheus 2>/dev/null)" || restarts=0
     deadline=$((SECONDS + 300))
     # Match the body: another service on port 9090 may answer too.
@@ -1688,15 +1724,14 @@ reload_prometheus_load_rules() {
     # lastConfigTime has a resolution of one second: a reload in the second
     # of the last load would not change it.
     sleep 1
-    # Signal the process, not the container: Docker records a container that
-    # `docker kill` signals, with any signal, as stopped by hand, and then
-    # doesn't start it again when it exits or at the next boot, despite
-    # restart: unless-stopped. The container's main process is the image's
-    # entrypoint, /bin/prometheus, and .State.Pid is its PID on the host.
-    pid="$(docker inspect -f '{{.State.Pid}}' prometheus 2>/dev/null)" || pid=""
-    [[ "${pid}" =~ ^[1-9][0-9]*$ && "$(cat "/proc/${pid}/comm" 2>/dev/null)" == prometheus ]] \
-        || die "Could not find the process of the prometheus container (pid '${pid}'); see 'docker ps -a'$(prometheus_restarted_hint "${restarts}")"
-    kill -s HUP "${pid}" || die "Could not send SIGHUP to Prometheus (pid ${pid})$(prometheus_restarted_hint "${restarts}")"
+    # Signal the process, not the container, and from inside the container,
+    # not from this shell: prometheus_sighup says why.
+    prometheus_sighup || rc=$?
+    if [[ "${rc}" == 2 ]]; then
+        die "Could not find the process of the prometheus container (pid '${PROMETHEUS_PID}'); see 'docker ps -a'$(prometheus_restarted_hint "${restarts}")"
+    elif [[ "${rc}" != 0 ]]; then
+        die "Could not send SIGHUP to Prometheus (pid ${PROMETHEUS_PID}): 'docker exec prometheus kill -s HUP ${PROMETHEUS_PID}' failed, with the message above$(prometheus_restarted_hint "${restarts}")"
+    fi
     deadline=$((SECONDS + 60))
     while :; do
         sleep 1

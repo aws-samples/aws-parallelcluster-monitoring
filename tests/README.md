@@ -181,8 +181,10 @@ and record every call:
   installed Docker and Compose plugin do: it lists the images of a Compose
   file, pulls them, lists the containers that Compose started, and the
   processes of the nginx container, whose worker processes change at a
-  reload. A stand-in process takes the place of Prometheus, so that the
-  installer can signal it.
+  reload. A stand-in process takes the place of Prometheus, and
+  `docker exec prometheus kill -s HUP <pid>` signals it, as the installer
+  has Prometheus signaled from inside its container. Every head and login
+  run checks that each SIGHUP that the stand-in got came that way.
 - `systemctl`, `systemd-tmpfiles`, `crontab`, `logger`, `sleep`, `ss`,
   `modinfo`, `iptables` and `ip6tables` record their calls and do the least
   that the installer needs. The two firewall stubs keep the rules of their
@@ -295,9 +297,14 @@ not local, and prints one `ok` or `FAIL` line per check:
     IPv6 only: the installer's `reload_nginx` of the tree's file fails
     with its error, and nginx still serves. With that process gone,
     `reload_nginx` takes effect, and nginx listens on `[::]:443`. It runs
-    after check 12, so that checks 13 and 14 see what it leaves.
+    after check 12, so that checks 13 and 14 see what it leaves;
+19. the installer's signal for a reload reaches Prometheus:
+    `prometheus_sighup` of `installer/common.sh` runs the `kill` of the
+    Prometheus image inside the container (`docker exec`), with the PID that
+    Docker reports, and Prometheus loads its configuration again in the
+    same process. It runs before check 14.
 
-The last line is `== 89 checks, 0 failed` when every check passes: 17 in
+The last line is `== 94 checks, 0 failed` when every check passes: 18 in
 each of the five layouts, and check 18 in the four that have the IPv6
 address family.
 

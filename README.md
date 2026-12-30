@@ -1007,9 +1007,10 @@ cluster to this release:
        sudo bash "${tmp}" vNEXT
    ```
 
-   It needs none of the node's options again: the installer saved them
-   (below). Behind a proxy, read the proxy line of the Upgrade entry of
-   v3.6 in [CHANGELOG.md](CHANGELOG.md), and
+   Run it in any shell on the node: over SSH, in a Session Manager shell
+   or through Run Command. It needs none of the node's options again: the
+   installer saved them (below). Behind a proxy, read the proxy line of the
+   Upgrade entry of v3.6 in [CHANGELOG.md](CHANGELOG.md), and
    [Clusters behind a proxy](#clusters-behind-a-proxy).
 2. **Compute nodes.** Change the version in each queue's `Script` and
    `Args`, or in the AWS PCS node groups' lifecycle action or user data,
@@ -1103,6 +1104,12 @@ of before. Which way depends on the node:
   says. A node group that still names the earlier release, because you
   upgraded the login node in place, installs it on the next login node
   that AWS PCS launches.
+
+On an Ubuntu node, the installers of v3.4.2 to v3.6.1 end with an error
+at the reload of Prometheus when Systems Manager started them, in a Session
+Manager shell or through Run Command: the Known issues of v3.6.1 in
+[CHANGELOG.md](CHANGELOG.md) have the way round for an earlier release's
+command.
 
 ## Installer options
 
@@ -1706,7 +1713,7 @@ restart the container:
 ```bash
 sudo sh -c 'if pid="$(docker inspect -f "{{.State.Pid}}" prometheus)" &&
         [ "$(cat "/proc/${pid}/comm" 2>/dev/null)" = prometheus ]; then
-    kill -s HUP "${pid}" && echo "Sent SIGHUP to Prometheus (pid ${pid})"
+    docker exec prometheus kill -s HUP "${pid}" && echo "Sent SIGHUP to Prometheus (pid ${pid})"
 else
     echo "The prometheus container is not running: nothing was signaled" >&2
     exit 1
@@ -1719,6 +1726,14 @@ running, it signals nothing, prints
 `The prometheus container is not running: nothing was signaled` and exits with
 status 1. Don't use `docker kill -s HUP prometheus`: Docker then records the
 container as stopped by hand and doesn't start it again at the next boot.
+
+The signal is sent from inside the container, with `docker exec`, as the
+installer sends it. So the command works from every shell: over SSH, in a
+Session Manager shell and through Run Command. The command that this section
+printed up to v3.6.1 sent the signal from the shell itself. On an Ubuntu
+head or login node, in a shell that Systems Manager started, AppArmor
+refuses that signal, and the command ends with
+`kill: (<pid>) - Permission denied`.
 
 To check the reload:
 
@@ -2378,6 +2393,7 @@ where its error shows, and how to let such a node join the cluster.
 | `nginx is not serving https://127.0.0.1/ after 60 s; another process may hold port 80 or 443` | nginx didn't start, or doesn't answer. The lines above it list the listeners on ports 80 and 443, and nginx's last log lines | Stop the process that holds the port, or take it out of the image, and run the installer again. The installer stops `apache2` itself where it holds one of these ports |
 | `nginx did not apply this run's configuration: it still runs the configuration and the certificate that it had before (no new worker process within 10 s of the reload). Its log since the reload is above. When another process holds port 80 or 443, stop it and run the installer again` | nginx took the reload, and kept the configuration of before: for example, another process holds an address that the new configuration listens on. nginx's log since the reload, with its `[emerg]` lines, and the listeners on ports 80 and 443 are above the line | Stop that process and run the installer again. Until then nginx serves what it served before the run |
 | `nginx did not reload: it still runs the configuration and the certificate it started with. See 'docker logs nginx'` | The reload command failed, for example on a configuration that nginx refuses | Read nginx's log, `sudo docker logs nginx` |
+| `Could not send SIGHUP to Prometheus (pid <pid>): 'docker exec prometheus kill -s HUP <pid>' failed, with the message above…` | Docker couldn't run `kill` in the `prometheus` container, which is how the installer has Prometheus load its configuration again. Prometheus keeps the configuration that it had. The line above is Docker's own message, or `kill`'s: for example, the container stopped at that moment | Read `sudo docker ps -a` and `sudo docker logs prometheus`, and run the installer again. A release from v3.4.2 to v3.6.1 ends with `Could not send SIGHUP to Prometheus (pid <pid>)`, after `kill: (<pid>) - Permission denied`, on an Ubuntu node where Systems Manager started the installer: upgrade to this release, whose installer runs from there |
 | `These containers of the monitoring stack don't stay up: <containers>. …` | A container restarts or has exited | [Failed installs on compute nodes](#failed-installs-on-compute-nodes) has this line, with what to do |
 | A line that names the memory limit of Prometheus's container | The kernel may have stopped Prometheus at its memory limit | [Prometheus memory use](#prometheus-memory-use) |
 | `The monitoring stack's containers were not started or updated: <image> could not be pulled from <registry> (see 'Network requirements' in README.md)` | An image pull failed, after its attempts | The attempts and their messages are in [Failed installs on compute nodes](#failed-installs-on-compute-nodes), the hosts in [Network requirements](#network-requirements), and the proxy in [Clusters behind a proxy](#clusters-behind-a-proxy) |
