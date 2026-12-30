@@ -284,7 +284,7 @@
     "minor": "05"
    },
    "release": "26.05.5",
-   "cluster": "costrb-pcs"
+   "cluster": "mypcs"
   }
  },
  "errors": [],

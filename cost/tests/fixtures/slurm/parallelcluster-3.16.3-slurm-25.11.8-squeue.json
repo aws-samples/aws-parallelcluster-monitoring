@@ -39,7 +39,7 @@
       ],
       "burst_buffer": "",
       "burst_buffer_state": "",
-      "cluster": "costrb-al2023",
+      "cluster": "mycluster",
       "cluster_features": "",
       "command": "",
       "comment": "",
@@ -244,7 +244,7 @@
       },
       "mcs_label": "",
       "memory_per_tres": "",
-      "name": "costrb-A",
+      "name": "job-a",
       "network": "",
       "nodes": "od-st-c6il-1",
       "nice": 0,
@@ -358,7 +358,7 @@
       "shared": [
       ],
       "step_id": {
-        "sluid": "sDK5M8CXARR400",
+        "sluid": "s0000000000A00",
         "job_id": {
           "set": true,
           "infinite": false,
@@ -395,7 +395,7 @@
         "infinite": false,
         "number": 1795729744
       },
-      "submit_line": "sbatch -A A -p od -c 1 --mem=1G --nodelist=od-st-c6il-1 -D \/tmp -o \/dev\/null -J costrb-A --wrap sleep 21600",
+      "submit_line": "sbatch -A A -p od -c 1 --mem=1G --nodelist=od-st-c6il-1 -D \/tmp -o \/dev\/null -J job-a --wrap sleep 21600",
       "suspend_time": {
         "set": true,
         "infinite": false,
@@ -470,7 +470,7 @@
       ],
       "burst_buffer": "",
       "burst_buffer_state": "",
-      "cluster": "costrb-al2023",
+      "cluster": "mycluster",
       "cluster_features": "",
       "command": "",
       "comment": "",
@@ -698,7 +698,7 @@
       },
       "mcs_label": "",
       "memory_per_tres": "",
-      "name": "costrb-B",
+      "name": "job-b",
       "network": "",
       "nodes": "gpu-st-g4dnxl-1",
       "nice": 0,
@@ -812,7 +812,7 @@
       "shared": [
       ],
       "step_id": {
-        "sluid": "sDK5M8CXARX500",
+        "sluid": "s0000000000B00",
         "job_id": {
           "set": true,
           "infinite": false,
@@ -849,7 +849,7 @@
         "infinite": false,
         "number": 1795729744
       },
-      "submit_line": "sbatch -A B -p gpu -c 1 --mem=1G --gres=gpu:1 -D \/tmp -o \/dev\/null -J costrb-B --wrap sleep 21600",
+      "submit_line": "sbatch -A B -p gpu -c 1 --mem=1G --gres=gpu:1 -D \/tmp -o \/dev\/null -J job-b --wrap sleep 21600",
       "suspend_time": {
         "set": true,
         "infinite": false,
@@ -919,7 +919,7 @@
         "minor": "11"
       },
       "release": "25.11.8",
-      "cluster": "costrb-al2023"
+      "cluster": "mycluster"
     }
   },
   "errors": [

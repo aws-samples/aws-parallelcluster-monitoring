@@ -489,7 +489,7 @@
         "minor": "11"
       },
       "release": "25.11.8",
-      "cluster": "costrb-pcs"
+      "cluster": "mypcs"
     }
   },
   "errors": [

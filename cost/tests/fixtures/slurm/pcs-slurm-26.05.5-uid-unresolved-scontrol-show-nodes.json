@@ -113,7 +113,7 @@
       "threads": 1,
       "temporary_disk": 0,
       "weight": 1,
-      "topology": "network-tree:sw-root:us-east-1:use1-az6:use1-az6-standard",
+      "topology": "network-tree:sw-root:us-east-1:use1-az0:use1-az0-standard",
       "tres": "cpu=2,mem=15564M,billing=2,gres\/gpu=1",
       "version": "26.05.5"
     },
@@ -227,7 +227,7 @@
       "threads": 1,
       "temporary_disk": 0,
       "weight": 1,
-      "topology": "network-tree:sw-root:us-east-1:use1-az6:use1-az6-standard",
+      "topology": "network-tree:sw-root:us-east-1:use1-az0:use1-az0-standard",
       "tres": "cpu=1,mem=3891M,billing=1",
       "version": "26.05.5"
     },
@@ -342,7 +342,7 @@
       "threads": 1,
       "temporary_disk": 0,
       "weight": 1,
-      "topology": "network-tree:sw-root:us-east-1:use1-az6:use1-az6-standard",
+      "topology": "network-tree:sw-root:us-east-1:use1-az0:use1-az0-standard",
       "tres": "cpu=2,mem=7782M,billing=2",
       "version": "26.05.5"
     },
@@ -457,7 +457,7 @@
       "threads": 1,
       "temporary_disk": 0,
       "weight": 1,
-      "topology": "network-tree:sw-root:us-east-1:use1-az6:use1-az6-standard",
+      "topology": "network-tree:sw-root:us-east-1:use1-az0:use1-az0-standard",
       "tres": "cpu=1,mem=3891M,billing=1",
       "version": "26.05.5"
     }
@@ -492,7 +492,7 @@
         "minor": "05"
       },
       "release": "26.05.5",
-      "cluster": "costrb-pcs"
+      "cluster": "mypcs"
     }
   },
   "errors": [

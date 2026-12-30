@@ -38,7 +38,7 @@
       ],
       "burst_buffer": "",
       "burst_buffer_state": "",
-      "cluster": "costrb-pcs",
+      "cluster": "mypcs",
       "cluster_features": "",
       "command": "",
       "comment": "",
@@ -241,7 +241,7 @@
       "memory_per_tres": "",
       "memory_update_delay": 0,
       "memory_update_margin": 0,
-      "name": "costrb-A",
+      "name": "job-a",
       "network": "",
       "nodes": "ondemand-1",
       "nice": 0,
@@ -351,7 +351,7 @@
       "shared": [
       ],
       "step_id": {
-        "sluid": "s94DM8D454D400",
+        "sluid": "s0000000002A00",
         "job_id": {
           "set": true,
           "infinite": false,
@@ -388,7 +388,7 @@
         "infinite": false,
         "number": 1795736899
       },
-      "submit_line": "sbatch -A A -p cpu -c 1 --mem=1G --nodelist=ondemand-1 -D \/tmp -o \/dev\/null -J costrb-A --wrap sleep 21600",
+      "submit_line": "sbatch -A A -p cpu -c 1 --mem=1G --nodelist=ondemand-1 -D \/tmp -o \/dev\/null -J job-a --wrap sleep 21600",
       "suspend_time": {
         "set": true,
         "infinite": false,
@@ -462,7 +462,7 @@
       ],
       "burst_buffer": "",
       "burst_buffer_state": "",
-      "cluster": "costrb-pcs",
+      "cluster": "mypcs",
       "cluster_features": "",
       "command": "",
       "comment": "",
@@ -666,7 +666,7 @@
       "memory_per_tres": "",
       "memory_update_delay": 0,
       "memory_update_margin": 0,
-      "name": "costrb-B",
+      "name": "job-b",
       "network": "",
       "nodes": "gpu-1",
       "nice": 0,
@@ -776,7 +776,7 @@
       "shared": [
       ],
       "step_id": {
-        "sluid": "s94DM8D454Q200",
+        "sluid": "s0000000002B00",
         "job_id": {
           "set": true,
           "infinite": false,
@@ -813,7 +813,7 @@
         "infinite": false,
         "number": 1795736900
       },
-      "submit_line": "sbatch -A B -p gpu -c 1 --mem=1G --gres=gpu:1 -D \/tmp -o \/dev\/null -J costrb-B --wrap sleep 21600",
+      "submit_line": "sbatch -A B -p gpu -c 1 --mem=1G --gres=gpu:1 -D \/tmp -o \/dev\/null -J job-b --wrap sleep 21600",
       "suspend_time": {
         "set": true,
         "infinite": false,
@@ -884,7 +884,7 @@
         "minor": "05"
       },
       "release": "26.05.5",
-      "cluster": "costrb-pcs"
+      "cluster": "mypcs"
     }
   },
   "errors": [
