@@ -25,11 +25,14 @@ require SUBNET_ID "the ID of the subnet for the cluster's nodes"
 PCLUSTER="${PCLUSTER:-pcluster}"
 echo "Using pcluster $("${PCLUSTER}" version | jq -r .version) ($(command -v "${PCLUSTER}"))"
 
+# The range that the head node's SSH port admits: ParallelCluster opens it
+# to every IPv4 address when the configuration names none, also without a
+# key pair.
+SSH_ALLOWED_IPS="${SSH_ALLOWED_IPS:-$(vpc_cidr "${SUBNET_ID}")}"
 # Optional parts of the configuration, each starting on a new line.
-SSH=""
+KEY_NAME_LINE=""
 if [[ -n "${KEY_NAME}" ]]; then
-    SSH="
-  Ssh:
+    KEY_NAME_LINE="
     KeyName: ${KEY_NAME}"
 fi
 SHARED_STORAGE=""
@@ -64,7 +67,9 @@ Image:
 HeadNode:
   InstanceType: t3.medium
   Networking:
-    SubnetId: ${SUBNET_ID}${SSH}
+    SubnetId: ${SUBNET_ID}
+  Ssh:
+    AllowedIps: ${SSH_ALLOWED_IPS}${KEY_NAME_LINE}
   LocalStorage:
     RootVolume:
       VolumeType: gp3

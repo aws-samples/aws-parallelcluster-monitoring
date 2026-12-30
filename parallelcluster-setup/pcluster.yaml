@@ -63,6 +63,13 @@ HeadNode:
       - sg-123456
   Ssh:
     KeyName: keypair
+    # The address range that may reach the head node's SSH port, in CIDR
+    # notation: your own network's, or the VPC's, for a bastion host inside
+    # it or for SSM port forwarding only. ParallelCluster opens port 22 of
+    # the head node to this range, and to every IPv4 address (0.0.0.0/0)
+    # when AllowedIps is missing, also without KeyName. Until you replace
+    # the placeholder, pcluster refuses the configuration.
+    AllowedIps: <your-address-range>
   LocalStorage:
     RootVolume:
       VolumeType: gp3

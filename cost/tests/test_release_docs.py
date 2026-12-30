@@ -668,10 +668,7 @@ PASSWORD_DELETE = "aws ssm delete-parameter --region <region> --name /<platform>
 
 def snippet_docs():
     """(name, text) of the files that show users how to install: the README,
-    docs/*.md, the Cognito and IAM guides, and the example configurations.
-    parallelcluster-setup/pcluster-template.config is not among them: it is
-    a ParallelCluster 2 configuration, a format that no supported
-    ParallelCluster release reads."""
+    docs/*.md, the Cognito and IAM guides, and the example configurations."""
     paths = [README] + sorted(glob.glob(os.path.join(q.REPO, "docs", "*.md")))
     paths += [os.path.join(q.REPO, "cognito", "README.md"), IAM_README]
     paths += sorted(glob.glob(os.path.join(q.REPO, "parallelcluster-setup", "*.yaml")))
@@ -3406,6 +3403,88 @@ class SupportTableTest(unittest.TestCase):
         text = section(read(README), "Operating systems and node roles")
         self.assertIn("[validation matrix](docs/validation-matrix.md)", text)
         self.assertIn("(../README.md#supported-platforms)", read(MATRIX))
+
+
+# The release after v3.6.1: what a cluster's head node admits on its SSH
+# port, and how to narrow it. ParallelCluster opens port 22 of the head
+# node to HeadNode/Ssh/AllowedIps, and to 0.0.0.0/0 when that is missing,
+# also without a key pair. The example configuration left it out up to
+# v3.6.1.
+SSH_RANGE_CHECK = """aws ec2 describe-security-groups --region <region> \\
+    --group-ids "$(aws cloudformation describe-stack-resource --region <region> --stack-name <cluster-name> \\
+        --logical-resource-id HeadNodeSecurityGroup --query StackResourceDetail.PhysicalResourceId --output text)" \\
+    --query 'SecurityGroups[].IpPermissions[?ToPort==`22`][].[IpRanges[].CidrIp, PrefixListIds[].PrefixListId][][]' \\
+    --output text"""
+UPDATE_CLUSTER = ("pcluster update-cluster --region <region> --cluster-name <cluster-name> "
+                  "--cluster-configuration pcluster.yaml")
+
+
+class SshRangeDocsTest(unittest.TestCase):
+    """The SSH port of a ParallelCluster head node: the example
+    configuration makes the user choose the range that it admits, the
+    README says what to put there, and the notes say how to see and narrow
+    what a cluster admits."""
+
+    def test_the_example_names_a_range_to_choose(self):
+        text = read(EXAMPLE_CONFIG)
+        head = text.split("\nHeadNode:\n", 1)[1].split("\nScheduling:\n", 1)[0]
+        ssh = re.search(r"^  Ssh:\n((?:    .*\n)+)", head, re.M)
+        self.assertIsNotNone(ssh, "the example's HeadNode has no Ssh section")
+        lines = [line.strip() for line in ssh.group(1).split("\n") if line.strip() and not line.strip().startswith("#")]
+        self.assertEqual(lines, ["KeyName: keypair", "AllowedIps: <your-address-range>"])
+        comment = " ".join(line.strip().lstrip("#").strip() for line in ssh.group(1).split("\n")
+                           if line.strip().startswith("#"))
+        self.assertIn("ParallelCluster opens port 22 of the head node to this range, and to every IPv4 address "
+                      "(0.0.0.0/0) when AllowedIps is missing, also without KeyName.", comment)
+        # No configuration of the repository admits every address.
+        for path in (EXAMPLE_CONFIG, os.path.join(q.REPO, "test-clusters", "pc-create.sh")):
+            with self.subTest(path=os.path.relpath(path, q.REPO)):
+                code = "\n".join(line for line in read(path).split("\n") if not line.lstrip().startswith("#"))
+                self.assertNotIn("0.0.0.0/0", code)
+                self.assertNotIn("::/0", code)
+
+    def test_create_the_cluster_says_what_to_put_there(self):
+        prose = " ".join(section(read(README), "Create the cluster").split())
+        self.assertIn("put the address range that may reach the head node's SSH port in `HeadNode/Ssh/AllowedIps`",
+                      prose)
+        self.assertIn("ParallelCluster opens port 22 of the head node to that range, and to every IPv4 address, "
+                      "`0.0.0.0/0`, when `AllowedIps` is missing, also without a key pair.", prose)
+        quickstart = " ".join(section(read(README), "Quickstart — ParallelCluster").split())
+        self.assertIn("replace the placeholders: the subnet, the key pair, the address range that may reach the head "
+                      "node's SSH port, the account ID, the cluster name, and the head node's additional security "
+                      "group.", quickstart)
+
+    def test_no_configuration_of_parallelcluster_2_is_left(self):
+        # parallelcluster-setup/pcluster-template.config, an INI file of
+        # ParallelCluster 2, which no supported ParallelCluster reads, ran
+        # a script that the tree no longer has and gave the head node five
+        # broad managed policies and SSH from every address. It went with
+        # the release after v3.6.1.
+        for root, _, files in os.walk(os.path.join(q.REPO, "parallelcluster-setup")):
+            for name in files:
+                with self.subTest(file=name):
+                    text = read(os.path.join(root, name))
+                    self.assertIsNone(re.search(r"^\[(cluster|vpc|global|aws) ?[^\]]*\]$", text, re.M))
+                    self.assertNotIn("post_install =", text)
+
+    def test_the_ssh_tunnel_agrees(self):
+        prose = " ".join(section(read(README), "Access Grafana").split())
+        self.assertIn("On ParallelCluster, the head node admits SSH from the range of `HeadNode/Ssh/AllowedIps` "
+                      "only: see [Create the cluster](#create-the-cluster).", prose)
+
+    def test_the_notes_say_how_to_see_and_narrow_it(self):
+        version, text = newest_section()
+        blocks = fenced_blocks(text)
+        self.assertEqual(blocks.count(SSH_RANGE_CHECK), 1)
+        self.assertEqual(blocks.count(UPDATE_CLUSTER), 1)
+        self.assertLess(blocks.index(SSH_RANGE_CHECK), blocks.index(UPDATE_CLUSTER))
+        prose = " ".join(text.split())
+        self.assertIn("Clusters that exist don't change", prose)
+        self.assertIn("It prints `0.0.0.0/0` for a cluster whose configuration has no `AllowedIps`", prose)
+        # The logical ID of ParallelCluster's security group for the head
+        # node, and the update policy of the setting: pcluster itself reads
+        # that resource of the stack at an update.
+        self.assertIn("`HeadNode/Ssh/AllowedIps` can change on a running cluster", prose)
 
 
 class SshTunnelDocsTest(unittest.TestCase):

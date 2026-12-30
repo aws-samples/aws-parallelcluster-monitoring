@@ -208,7 +208,9 @@ publish it.
   `PREFIX-pcs-login`. `teardown.sh` deletes all three.
 - **Access.** The scripts reach the nodes through SSM, so no key pair is
   needed, and the dry run's `KeyPairValidator` warning is expected. Set
-  `KEY_NAME` to add one.
+  `KEY_NAME` to add one. The head node's SSH port admits `SSH_ALLOWED_IPS`,
+  by default the IPv4 range of the subnet's VPC: ParallelCluster opens it to
+  every IPv4 address when the configuration names no range.
 - **Storage.** `FSX_ID` mounts an existing FSx for Lustre file system at
   `/shared` on the ParallelCluster cluster. The Storage dashboard reads the
   CloudWatch metrics of every FSx and EFS file system in the Region, mounted

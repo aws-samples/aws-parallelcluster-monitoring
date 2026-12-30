@@ -277,8 +277,9 @@ then names the node. See
 For a complete working example, see
 [parallelcluster-setup/pcluster.yaml](parallelcluster-setup/pcluster.yaml).
 Before you create the cluster, set its `Region` and replace the placeholders:
-the subnet, the key pair, the account ID, the cluster name, and the head
-node's additional security group. That group is for Option A of
+the subnet, the key pair, the address range that may reach the head node's
+SSH port, the account ID, the cluster name, and the head node's additional
+security group. That group is for Option A of
 [Access Grafana](#access-grafana): one of yours that admits TCP 443 from
 your own address ranges. Leave it out for SSM port forwarding and for an
 SSH tunnel, which need no rule of their own.
@@ -341,8 +342,15 @@ change and how to switch back.
 ### Create the cluster
 
 With the two policies in place, and native Slurm metrics set if you want
-them, create the cluster from your configuration file, here
-`pcluster.yaml`:
+them, put the address range that may reach the head node's SSH port in
+`HeadNode/Ssh/AllowedIps`, in CIDR notation: your own network's, or the
+VPC's, for a bastion host inside it or when you reach the node through SSM
+alone. ParallelCluster opens port 22 of the head node to that range, and to
+every IPv4 address, `0.0.0.0/0`, when `AllowedIps` is missing, also without
+a key pair. The setting takes an IPv4 range, or the ID of a prefix list. A
+security group of your own on the head node must not admit every address
+on the port either, `0.0.0.0/0` or `::/0`. Then create the cluster from
+your configuration file, here `pcluster.yaml`:
 
 ```bash
 pcluster create-cluster --region <region> --cluster-name <cluster-name> --cluster-configuration pcluster.yaml
@@ -865,7 +873,10 @@ Then browse: `https://localhost:8443/grafana/`
 
 Cluster users who reach the head or login node with SSH can open the
 dashboards through an SSH tunnel. They need no AWS credentials, and the
-node needs no rule for port 443:
+node needs no rule for port 443. On ParallelCluster, the head node admits
+SSH from the range of `HeadNode/Ssh/AllowedIps` only: see
+[Create the cluster](#create-the-cluster). On AWS PCS, the login node's
+security groups decide:
 
 ```bash
 ssh -N -L 8443:127.0.0.1:443 <user>@<head-or-login-node>

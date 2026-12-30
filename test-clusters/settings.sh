@@ -17,6 +17,11 @@
 #                  monitoring-test.
 #   KEY_NAME       EC2 key pair for SSH. Optional: the scripts connect through
 #                  SSM.
+#   SSH_ALLOWED_IPS The address range that may reach the head node's SSH port
+#                  of the ParallelCluster cluster, in CIDR notation.
+#                  Default: the IPv4 range of SUBNET_ID's VPC. ParallelCluster
+#                  opens that port to every IPv4 address when its
+#                  configuration names no range, also without a key pair.
 #   FSX_ID         Existing FSx for Lustre file system that the ParallelCluster
 #                  cluster mounts at /shared. Optional. Its security group
 #                  must accept Lustre traffic from the cluster's nodes.
@@ -40,6 +45,7 @@ REF="${REF:-main}"
 REPO="${REPO:-aws-samples/aws-parallelcluster-monitoring}"
 PREFIX="${PREFIX:-monitoring-test}"
 KEY_NAME="${KEY_NAME:-}"
+SSH_ALLOWED_IPS="${SSH_ALLOWED_IPS:-}"
 FSX_ID="${FSX_ID:-}"
 SLURM_VERSION="${SLURM_VERSION:-26.05}"
 AMI_ID="${AMI_ID:-}"
@@ -65,6 +71,11 @@ COMPUTE_POLICY_NAME="${PREFIX}-compute-nodes"
 HEAD_POLICY_NAME="${PREFIX}-pc-monitoring"
 LOGIN_POLICY_NAME="${PREFIX}-pcs-login"
 
+vpc_cidr() { # vpc_cidr SUBNET-ID: the IPv4 range of the subnet's VPC
+    aws ec2 describe-vpcs --vpc-ids "$(aws ec2 describe-subnets --subnet-ids "$1" \
+        --query 'Subnets[0].VpcId' --output text)" \
+        --query 'Vpcs[0].CidrBlock' --output text
+}
 require() { # require VARIABLE DESCRIPTION
     if [[ -z "${!1}" ]]; then
         echo "Set $1 to $2 (see settings.sh)" >&2

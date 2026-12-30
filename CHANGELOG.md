@@ -292,6 +292,54 @@ now fails.
     For a head node's role it prints `allowed` on both lines, and for a
     login node's role `allowed` and `implicitDeny`. With the earlier
     policy it prints `implicitDeny` on both lines.
+- **The example cluster configuration left the head node's SSH port open
+  to every address.** `parallelcluster-setup/pcluster.yaml` named a key
+  pair under `HeadNode/Ssh`, and no `AllowedIps`. ParallelCluster then
+  opens port 22 of the head node to every IPv4 address, `0.0.0.0/0`, also
+  for a configuration without a key pair. So a cluster created from the
+  example admitted SSH connections from the internet wherever the head node
+  had a public address, without anybody having chosen that.
+  - **Affected releases.** Every release since v0.9, which brought the
+    example in its ParallelCluster 3 form. The README's quickstart showed
+    no `Ssh` section, and said nothing of `AllowedIps`.
+  - **The fix.** The example names `AllowedIps: <your-address-range>` next
+    to the key pair, and pcluster refuses the configuration until the
+    placeholder is replaced with a range in CIDR notation. Its comment, and
+    the README's [Create the cluster](README.md#create-the-cluster), say what
+    to put there: your own network's range, or the VPC's, for a bastion
+    host inside it or for SSM port forwarding alone. The SSH tunnel of
+    [Access Grafana](README.md#access-grafana) says that the head node
+    admits SSH from that range only. The test clusters of `test-clusters/`
+    admit the range of `SSH_ALLOWED_IPS`, by default the IPv4 range of
+    their subnet's VPC.
+  - **Clusters that exist don't change:** the head node admits what its
+    configuration said at the creation. To see what the security group that
+    ParallelCluster made for the head node admits on port 22, from your
+    workstation:
+
+    ```bash
+    aws ec2 describe-security-groups --region <region> \
+        --group-ids "$(aws cloudformation describe-stack-resource --region <region> --stack-name <cluster-name> \
+            --logical-resource-id HeadNodeSecurityGroup --query StackResourceDetail.PhysicalResourceId --output text)" \
+        --query 'SecurityGroups[].IpPermissions[?ToPort==`22`][].[IpRanges[].CidrIp, PrefixListIds[].PrefixListId][][]' \
+        --output text
+    ```
+
+    It prints `0.0.0.0/0` for a cluster whose configuration has no
+    `AllowedIps`, and the range or the prefix list that it names otherwise.
+    A security group of your own that the head node has as well, such as
+    the additional security group of Option A, admits what its own rules
+    say: none of them should admit every address on port 22, `0.0.0.0/0`
+    or `::/0`. To narrow the range, set `HeadNode/Ssh/AllowedIps` in the
+    configuration that created the cluster, and update the cluster:
+
+    ```bash
+    pcluster update-cluster --region <region> --cluster-name <cluster-name> --cluster-configuration pcluster.yaml
+    ```
+
+    `HeadNode/Ssh/AllowedIps` can change on a running cluster: ParallelCluster
+    changes the rule of the head node's security group, without a stop of
+    the compute fleet. The first command then prints the new range.
 
 ### Changed
 
@@ -305,6 +353,15 @@ now fails.
   - **Who is affected.** Nobody who runs the stack: no page, script or
     installer step reads them. They were 4.6 MB of the source archive
     that a node downloads.
+- **`parallelcluster-setup/pcluster-template.config` is gone.** It was a
+  configuration of ParallelCluster 2, in that version's INI format, which
+  no supported ParallelCluster reads: ParallelCluster 3 takes the YAML of
+  [parallelcluster-setup/pcluster.yaml](parallelcluster-setup/pcluster.yaml).
+  It installed this project by a script that the tree no longer has, and it
+  gave the head node five broad AWS-managed policies and SSH from every
+  address. No doc named it.
+  - **Affected releases.** It was in every release from v0.3-beta to
+    v3.6.1. Nobody who runs the stack on ParallelCluster 3 used it.
 - **The source archive holds what a node uses.** `.gitattributes` marks
   `tests/`, `cost/tests/`, `prometheus/tests/`, `test-clusters/`, `.github/`
   and `docs/screenshots/` `export-ignore`, and GitHub leaves them out of the
@@ -519,6 +576,10 @@ now fails.
   keeps the policy it has until you update it, with the commands of that
   entry. Until then AWS goes on refusing the two calls, and nothing else
   changes.
+- **The example cluster configuration names no SSH range for you:**
+  `parallelcluster-setup/pcluster.yaml` has `AllowedIps: <your-address-range>`,
+  and pcluster refuses it until you put a range there (Fixed). A cluster
+  that exists keeps what its head node admits until you update it.
 - **Contributors:** a pull request that adds an address, an ID or a
   12-digit number fails the check "Dashboards and Markdown links" until
   `.github/ci/identifiers-allowed.txt` lists the value. Use the made-up

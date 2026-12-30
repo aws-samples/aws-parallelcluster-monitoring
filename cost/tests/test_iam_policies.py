@@ -251,6 +251,28 @@ class TestHarnessTest(unittest.TestCase):
         self.assertLess(create, delete)
         self.assertLess(delete, version)
 
+    def test_the_head_nodes_ssh_port_admits_a_chosen_range(self):
+        # ParallelCluster opens port 22 of the head node to AllowedIps, and
+        # to 0.0.0.0/0 without it, also without a key pair. The test
+        # cluster's head node admits SSH_ALLOWED_IPS, by default the IPv4
+        # range of its subnet's VPC: the scripts connect through SSM.
+        text = self.read("pc-create.sh")
+        config = heredoc(text)
+        head, _, _ = config.partition("\nScheduling:\n")
+        self.assertIn("\n    SubnetId: ${SUBNET_ID}\n  Ssh:\n    AllowedIps: ${SSH_ALLOWED_IPS}${KEY_NAME_LINE}\n",
+                      head)
+        assignment = text.index('\nSSH_ALLOWED_IPS="${SSH_ALLOWED_IPS:-$(vpc_cidr "${SUBNET_ID}")}"\n')
+        self.assertLess(assignment, text.index('cat > "${CONFIG}" <<EOF'))
+        settings = self.read("settings.sh")
+        self.assertIn('\nSSH_ALLOWED_IPS="${SSH_ALLOWED_IPS:-}"\n', settings)
+        self.assertIn("#   SSH_ALLOWED_IPS The address range that may reach the head node's SSH port", settings)
+        code = self.code("settings.sh")
+        vpc = code.index("vpc_cidr() { # vpc_cidr SUBNET-ID: the IPv4 range of the subnet's VPC")
+        self.assertEqual(code[vpc + 1:vpc + 4], [
+            'aws ec2 describe-vpcs --vpc-ids "$(aws ec2 describe-subnets --subnet-ids "$1" \\',
+            "--query 'Subnets[0].VpcId' --output text)\" \\",
+            "--query 'Vpcs[0].CidrBlock' --output text"])
+
     def test_the_head_node_gets_no_broad_managed_policy(self):
         text = self.read("pc-create.sh")
         config = heredoc(text)
