@@ -112,6 +112,11 @@
     group that the installer creates against the Uninstalling commands, the
     installer's lines that Troubleshooting quotes, and the SSH tunnel's
     port against Grafana's root URL.
+  - The README's way back to an earlier release goes where the installer
+    finds what a node is: on the node where ParallelCluster's file or the
+    instance tags say it, and through the node group on an AWS PCS login
+    node in standard configuration, whose saved identity the Uninstalling
+    commands remove.
   - Each row of the README's table of operating systems agrees with the
     installer, and each validated cell names the newest release that
     docs/validation-matrix.md records, whose quote is in that release's
@@ -2789,6 +2794,54 @@ class UpgradingDocsTest(unittest.TestCase):
         # The notes of the release print the same block.
         self.assertEqual(fenced_blocks(newest_section()[1]).count(LEFTOVERS), 1)
         self.assertEqual(fenced_blocks(read(README)).count(LEFTOVERS), 1)
+
+    def test_the_way_back_goes_where_the_installer_finds_the_node(self):
+        # installer/platform/platform.sh knows a ParallelCluster node by
+        # ParallelCluster's own file, and an AWS PCS node by one of three:
+        # the environment of the node lifecycle action, the identity that an
+        # earlier install saved on the instance, or the tags in the instance
+        # metadata. --role gives the role, and is none of them.
+        platform = read(os.path.join(q.REPO, "installer", "platform", "platform.sh"))
+        detect = shell_function(platform, "detect_platform")
+        cfnconfig = re.search(r"^    if \[\[ -r (/etc/parallelcluster/\S+) \]\]; then$", detect, re.M).group(1)
+        self.assertIn('\n    if [[ -n "${PCS_CLUSTER_ID:-}" || -n "${SAVED_PCS_CLUSTER_ID}" ]] || imds_has_pcs_tag; '
+                      'then\n', detect)
+        self.assertNotIn("MONITORING_ROLE", detect)
+        message = re.search(r'^    die "(Cannot detect platform: [^"$]+)"$', detect, re.M).group(1)
+        saved = re.search(r'^PCS_NODE_ENV_FILE="([^"]+)"$', platform, re.M).group(1)
+        self.assertIn('    [[ -r "${PCS_NODE_ENV_FILE}" ]] || return 0\n',
+                      shell_function(platform, "load_saved_pcs_identity"))
+        self.assertIn("/latest/meta-data/tags/instance ", shell_function(platform, "imds_has_pcs_tag"))
+        # Step 2 of Uninstalling removes the saved identity with its
+        # directory. It leaves ParallelCluster's file, and an instance's
+        # tags are not the node's to remove.
+        removed = removed_paths(UNINSTALL_HEAD)
+        self.assertIn(os.path.dirname(saved), removed)
+        self.assertEqual([path for path in removed if path.startswith("/etc/parallelcluster")], [])
+        way_back = self.text.split("\n**Going back to an earlier release.** ", 1)[1]
+        head = " ".join(list_item(way_back, "A ParallelCluster head node.").split())
+        self.assertIn("as step 2 of [Uninstalling](#uninstalling) says", head)
+        self.assertIn("`%s`" % cfnconfig, head)
+        template = " ".join(list_item(way_back, "An AWS PCS login node from a launch template.").split())
+        self.assertIn("by the tags in its instance metadata", template)
+        self.assertIn("(#launch-template-configuration-user-data)", template)
+        self.assertIn("`MetadataOptions.InstanceMetadataTags=enabled`",
+                      section(read(README), "Launch template configuration (user data)"))
+        # In standard configuration the identity comes with the lifecycle
+        # action alone, so a run by hand finds none of the three once the
+        # saved file is gone: the way back is the node group.
+        standard = " ".join(list_item(way_back, "An AWS PCS login node in standard configuration.").split())
+        self.assertIn("the installer needs no tags on the node group or its instances",
+                      " ".join(section(read(README), "Standard configuration (node lifecycle actions)").split()))
+        self.assertIn("Go back through the node group, not on the node.", standard)
+        self.assertIn("`%s`" % saved, standard)
+        self.assertIn("`%s`" % message, standard)
+        self.assertNotIn("(#uninstalling)", standard)
+        for link in ("(#standard-configuration-node-lifecycle-actions)", "(#what-a-replaced-login-node-loses)"):
+            with self.subTest(link=link):
+                self.assertIn(link, standard)
+        self.assertIn("The new login node installs the release that its node group's lifecycle action or user data "
+                      "names", " ".join(section(read(README), "What a replaced login node loses").split()))
 
 
 def unit_names(block):

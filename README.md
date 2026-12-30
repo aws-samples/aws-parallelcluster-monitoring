@@ -1074,10 +1074,35 @@ cd /opt/aws-parallelcluster-monitoring &&
 
 **Going back to an earlier release.** An earlier release's command, run
 over this one, is not supported: an earlier installer doesn't know the
-files and the settings of a later one. To go back, remove the stack from
-the node, as [Uninstalling](#uninstalling) says, then run the earlier
-release's upgrade command, which installs it from the start. The node then
-has none of the data and settings of before: pass the options again.
+files and the settings of a later one. The way back installs the earlier
+release from the start, so the node then has none of the data and settings
+of before. Which way depends on the node:
+
+- **A ParallelCluster head node.** Remove the stack from the node, as
+  step 2 of [Uninstalling](#uninstalling) says, then run the earlier
+  release's upgrade command, with the node's options again. The installer
+  knows a head node by ParallelCluster's own file,
+  `/etc/parallelcluster/cfnconfig`, which stays.
+- **An AWS PCS login node from a launch template.** The same way. The
+  installer knows such a node by the tags in its instance metadata, which
+  its [launch template](#launch-template-configuration-user-data) turns
+  on, and which stay.
+- **An AWS PCS login node in standard configuration.** Go back through the
+  node group, not on the node. Such a node has its identity from the
+  [node lifecycle action](#standard-configuration-node-lifecycle-actions)
+  alone: its instance metadata has no tags, and the installer saved the
+  identity for later runs in
+  `/etc/aws-parallelcluster-monitoring/pcs-node.env`. Uninstalling removes
+  that file, and an upgrade command that you then run on the node stops
+  with
+  `Cannot detect platform: no ParallelCluster, PCS, or RES markers found`.
+  So name the earlier release in the login node group's lifecycle action:
+  AWS PCS replaces the login node for that update, and the new login node
+  installs the release at its boot, as
+  [What a replaced login node loses](#what-a-replaced-login-node-loses)
+  says. A node group that still names the earlier release, because you
+  upgraded the login node in place, installs it on the next login node
+  that AWS PCS launches.
 
 ## Installer options
 
