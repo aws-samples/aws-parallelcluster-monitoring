@@ -223,14 +223,17 @@
 #   apt-lock             pc-compute on the Ubuntu images. A first boot with
 #                        the real OS bootstrap, while another process holds
 #                        the two locks that apt-get needs, taken with
-#                        fcntl as apt takes them: /var/lib/apt/lists/lock
-#                        for 5 s, and /var/lib/dpkg/lock-frontend for 12 s
-#                        at least, until the installer's first apt-get
-#                        install has met it for 3 s. The install waits for
-#                        both and ends with Done.: apt-get update is run
-#                        again after 10 s (state/real-sleep: the sleep stub
-#                        really waits), and apt-get install waits by
-#                        itself. Needs the network.
+#                        fcntl as apt takes them. It gives each one back
+#                        on what the install log shows, not after a time,
+#                        so that a slow machine meets both locks as a fast
+#                        one does: /var/lib/apt/lists/lock once the
+#                        installer has said that apt-get update met it,
+#                        and /var/lib/dpkg/lock-frontend 3 s after apt-get
+#                        install has said that it waits for it. The install
+#                        waits for both and ends with Done.: apt-get update
+#                        is run again after 10 s (state/real-sleep: the
+#                        sleep stub really waits), and apt-get install
+#                        waits by itself. Needs the network.
 #   pcs-address          pcs-login, pcsla-login. Pre-baked runtime. The
 #                        address of the Slurm controller, which Prometheus
 #                        on a login node scrapes (installer/platform/pcs.sh).
@@ -2674,14 +2677,22 @@ scenario_apt_lock() {
     local holder=/w/apt-lock-holder.py holder_pid holder_rc _ lists_line
     # The other process: unattended-upgrades or apt-daily on a node. It
     # takes the locks as apt does, and says in /w/apt-lock-holder.out when
-    # it gave each one back.
+    # it gave each one back, and why.
     cat > "${holder}" <<'HOLDER'
 import fcntl
 import os
 import sys
 import time
 
-state = sys.argv[1]
+state, log = sys.argv[1], sys.argv[2]
+LISTS = "/var/lib/apt/lists/lock"
+FRONTEND = "/var/lib/dpkg/lock-frontend"
+# What the install log has once the installer has met a lock: its own line
+# before it runs apt-get again, and the line of an apt-get install that
+# waits.
+LISTS_MET = ("apt-get update: another apt or dpkg process holds a lock (Could not get lock %s." % LISTS).encode()
+FRONTEND_WAITS = ("Waiting for cache lock: Could not get lock %s." % FRONTEND).encode()
+FRONTEND_FAILED = ("apt-get install: another apt or dpkg process holds a lock (Could not get lock %s." % FRONTEND).encode()
 
 
 def take(path):
@@ -2691,40 +2702,59 @@ def take(path):
     return fd
 
 
-def install_started():
+def install_log():
     try:
-        with open(os.path.join(state, "pkg-calls")) as f:
-            return any(line.startswith("apt-get ") and " install " in line for line in f)
+        with open(log, "rb") as f:
+            return f.read()
     except OSError:
-        return False
+        return b""
 
 
-lists = take("/var/lib/apt/lists/lock")
-frontend = take("/var/lib/dpkg/lock-frontend")
+def give_back(fd, path, why):
+    os.close(fd)
+    print("gave back %s after %d s: %s" % (path, time.time() - start, why), flush=True)
+
+
+lists = take(LISTS)
+frontend = take(FRONTEND)
 start = time.time()
 open(os.path.join(state, "apt-locks-held"), "w").close()
-time.sleep(5)
-os.close(lists)
-print("gave back /var/lib/apt/lists/lock after %d s" % (time.time() - start), flush=True)
-# The lock of dpkg: 12 s at least, and until the installer's first apt-get
-# install has met it for 3 s. The scenario ends the wait when the install
-# is over.
-met = None
-while not os.path.exists(os.path.join(state, "apt-locks-stop")) and time.time() - start < 600:
-    if met is None and install_started():
-        met = time.time()
-    if met is not None and time.time() - met >= 3 and time.time() - start >= 12:
-        break
+# Each lock is given back on what the install log shows, and not after a
+# time: however slow the machine is, the installer meets both. The lock of
+# the package lists goes once the installer has said that apt-get update
+# met it. The lock of dpkg goes 3 s after apt-get install has said that it
+# waits for it, so that it waits through some of its tries; an apt-get
+# install that fails on the lock instead gets it back at once, and the
+# scenario's checks fail. The scenario ends the wait when the install is
+# over, and 10 minutes end it too.
+waits = None
+while (lists is not None or frontend is not None) \
+        and not os.path.exists(os.path.join(state, "apt-locks-stop")) and time.time() - start < 600:
+    text = install_log()
+    if lists is not None and LISTS_MET in text:
+        give_back(lists, LISTS, "apt-get update had met it")
+        lists = None
+    if frontend is not None and waits is None and FRONTEND_WAITS in text:
+        waits = time.time()
+    if frontend is not None and waits is not None and time.time() - waits >= 3:
+        give_back(frontend, FRONTEND, "apt-get install had met it")
+        frontend = None
+    if frontend is not None and waits is None and FRONTEND_FAILED in text:
+        give_back(frontend, FRONTEND, "apt-get install failed on it and did not wait")
+        frontend = None
     time.sleep(0.2)
-os.close(frontend)
-print("gave back /var/lib/dpkg/lock-frontend after %d s: %s" % (
-    time.time() - start, "apt-get install had met it" if met is not None else "no apt-get install came"), flush=True)
+if lists is not None:
+    give_back(lists, LISTS, "no apt-get update met it")
+if frontend is not None:
+    give_back(frontend, FRONTEND, "no apt-get install waited for it")
 HOLDER
     touch "${S}/real-sleep"
-    python3 "${holder}" "${S}" > /w/apt-lock-holder.out 2>&1 &
+    python3 "${holder}" "${S}" "${LOG}" > /w/apt-lock-holder.out 2>&1 &
     holder_pid=$!
-    for _ in $(seq 1 100); do
+    # Until the holder says that it holds both locks, or has ended.
+    for _ in $(seq 1 600); do
         [[ -e "${S}/apt-locks-held" ]] && break
+        kill -0 "${holder_pid}" 2>/dev/null || break
         /usr/bin/sleep 0.1
     done
     [[ -e "${S}/apt-locks-held" ]] || setup_error "the lock holder did not take the locks: $(cat /w/apt-lock-holder.out 2>&1)"
@@ -2744,8 +2774,8 @@ HOLDER
     check "[apt-lock] apt-get install waited for the lock of dpkg: log has 'Waiting for cache lock: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process ${holder_pid} (python3)'" \
         has_text "Waiting for cache lock: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process ${holder_pid} (python3)" "${LOG}"
     check_eq "[apt-lock] the lock holder's exit status" "${holder_rc}" 0
-    check "[apt-lock] the lock holder gave back the lock of the package lists after 5 s" \
-        has_line 'gave back /var/lib/apt/lists/lock after 5 s' /w/apt-lock-holder.out
+    check "[apt-lock] the lock holder gave back the lock of the package lists once apt-get update had met it" \
+        grep -q -E '^gave back /var/lib/apt/lists/lock after [0-9]+ s: apt-get update had met it$' /w/apt-lock-holder.out
     check "[apt-lock] the lock holder gave back the lock of dpkg once apt-get install had met it" \
         grep -q -E '^gave back /var/lib/dpkg/lock-frontend after [0-9]+ s: apt-get install had met it$' /w/apt-lock-holder.out
     check_not "[apt-lock] every apt-get call has DPkg::Lock::Timeout=600" \
