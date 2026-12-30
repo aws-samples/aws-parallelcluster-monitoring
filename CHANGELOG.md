@@ -1,6 +1,6 @@
 # Changelog
 
-## vNEXT — YYYY-MM-DD
+## v3.6.1 — 2026-12-30
 
 A security release: Grafana 13.3.4, which fixes eight CVEs that Grafana
 published on 2026-12-22. Two of them affect a default install:
@@ -25,8 +25,8 @@ you upgrade an Ubuntu head node through AWS Systems Manager.
 
   ```bash
   tmp="$(mktemp)" &&
-      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-      sudo bash "${tmp}" vNEXT
+      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.1/post-install.sh -o "${tmp}" &&
+      sudo bash "${tmp}" v3.6.1
   ```
 
   From v3.6, it recreates the `grafana` container, once, and no other. On
@@ -38,7 +38,7 @@ you upgrade an Ubuntu head node through AWS Systems Manager.
   with Amazon Linux 2023, and 72.1 seconds on a head node with Ubuntu
   22.04. The landing page and Prometheus answer throughout. From an
   earlier release, the Upgrade notes of the releases in between apply
-  too. `latest` resolves to vNEXT once it is released.
+  too. `latest` resolves to v3.6.1 once it is released.
 - **Verify**, after the upgrade, on the head or login node:
 
   ```bash
@@ -339,7 +339,7 @@ you upgrade an Ubuntu head node through AWS Systems Manager.
   Metrics Drilldown as the one app, at 3.4.0, and HTTP on the Unix socket
   only.
 - **New clusters:** use the snippets of this release's README, which name
-  `vNEXT` in the Script URL and in Args, or `latest` to follow the newest
+  `v3.6.1` in the Script URL and in Args, or `latest` to follow the newest
   release.
 - **Clusters whose queues, node groups or user data name an earlier
   release** keep it on every node that launches: earlier tags don't
@@ -399,8 +399,8 @@ you upgrade an Ubuntu head node through AWS Systems Manager.
 
     ```bash
     tmp="$(mktemp)" &&
-        curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-        sudo systemd-run --quiet --wait --pipe --collect bash "${tmp}" vNEXT
+        curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.1/post-install.sh -o "${tmp}" &&
+        sudo systemd-run --quiet --wait --pipe --collect bash "${tmp}" v3.6.1
     ```
 
     It prints the installer's output and ends with
@@ -434,7 +434,7 @@ c6i.large:
 
 The five commands of this section ran as printed, by the cluster's
 default user, through AWS Systems Manager Run Command, with the branch
-under test in place of vNEXT, and so did the Verify and Check commands of
+under test in place of v3.6.1, and so did the Verify and Check commands of
 v3.4.2 to v3.6 that the list below names. The test fixtures were jobs
 that slept, so that the dashboards had data, a star and a preference of
 the admin, and a session of the admin whose cookie stayed on the node. No
