@@ -10,8 +10,8 @@ v3.6.1. A reload of nginx that doesn't take effect, because the new
 configuration needs an address that another process holds, now fails the
 install and says why, where the install ended with `Done.` and nginx kept
 its configuration of before. On Ubuntu, an installer run that AWS Systems
-Manager starts, from Session Manager or through Run Command, reloads
-Prometheus, where v3.4.2 to v3.6.1 ended with an error at that reload. The
+Manager starts reloads Prometheus, where the installers of v3.4.2 to
+v3.6.1 ended with an error at that reload, a known issue of v3.6.1. The
 IAM policies allow two reads that AWS refused at every call:
 `ec2:DescribeAvailabilityZones`, and `oam:ListSinks` on ParallelCluster
 head nodes. Grafana Live is off, so Grafana's pages no longer ask for a
@@ -51,8 +51,8 @@ effect now fails.
   once, and no other: its environment turns Grafana Live off (Fixed).
   Grafana doesn't answer while the new container starts, and `/grafana/`
   returns 502 meanwhile; the landing page and Prometheus answer throughout.
-  As on every run, nginx and Prometheus reload their configuration, in
-  whatever shell the command runs. On a node whose nginx container
+  As on every run, nginx and Prometheus reload their configuration, also
+  when Systems Manager starts the command. On a node whose nginx container
   restarts in a loop, as on a kernel without the IPv6 address family, the
   upgrade makes the nginx container again. From an earlier release, the
   Upgrade notes of the releases in between apply too. `latest` resolves to
@@ -144,16 +144,17 @@ effect now fails.
   - **Check:** the second command of the entry above prints that error
     line too, when a reload didn't take effect at the last run of
     `post-install.sh`.
-- **On an Ubuntu head or login node, an installer run that AWS Systems
-  Manager started ended with an error at the reload of Prometheus.** Every
+- **On an Ubuntu head node, an installer run that AWS Systems Manager
+  started ended with an error at the reload of Prometheus.** Every
   installer run on a head or login node ends with a reload of Prometheus,
   by SIGHUP, and the installer sent that signal from its own shell. On
-  Ubuntu the SSM agent is a snap, and every process that it starts, in a
-  Session Manager shell and through Run Command, carries the AppArmor label
-  `snap.amazon-ssm-agent.amazon-ssm-agent`, also under `sudo`. Docker's
-  AppArmor profile for containers, `docker-default`, takes no signal from a
-  process with that label. So the run ended with exit status 1 and without
-  `[monitoring-install] Done.`, after the two lines
+  Ubuntu the SSM agent is a snap, and the commands that it starts carry the
+  AppArmor label `snap.amazon-ssm-agent.amazon-ssm-agent`, also under
+  `sudo`: the label was read for Run Command and for a non-interactive
+  Session Manager command, and not for an interactive Session Manager
+  shell. Docker's AppArmor profile for containers, `docker-default`, takes
+  no signal from a process with that label. So the run ended with exit
+  status 1 and without `[monitoring-install] Done.`, after the two lines
   `/opt/aws-parallelcluster-monitoring/installer/common.sh: line <n>: kill: (<pid>) - Permission denied`
   and
   `[monitoring-install][ERROR] Could not send SIGHUP to Prometheus (pid <pid>)`.
@@ -165,20 +166,21 @@ effect now fails.
   [docs/slurm-metrics.md](docs/slurm-metrics.md) the Slurm exporter is
   removed by then, so the Slurm panels had no data until a run succeeded.
   - **Affected releases.** v3.4.2, which began to reload Prometheus by a
-    signal, to v3.6.1, whose notes have it under Known issues. It hits
-    ParallelCluster head nodes with Ubuntu 22.04 or 24.04, for every
-    installer run that Systems Manager starts: the Upgrade command of each
-    of these releases' notes, and every command of the README, of
-    [docs/](docs/) and of [cognito/README.md](cognito/README.md) that runs
+    signal, to v3.6.1, whose notes have it under Known issues. It was seen
+    through Run Command, on ParallelCluster head nodes with Ubuntu 22.04
+    and 24.04. It hits every installer run that Systems Manager starts
+    there: the Upgrade command of each of these releases' notes, and every
+    command of the README, of [docs/](docs/) and of
+    [cognito/README.md](cognito/README.md) that runs
     `installer/install.sh` again. The Cognito guide tells you to run its
-    command through Session Manager. The README's command for
+    command through Session Manager, whose commands carry the same label:
+    expect the error there too. The README's command for
     [reloading Prometheus by hand](README.md#reloading-prometheus-by-hand)
-    sent the same signal and ended with
-    `kill: (<pid>) - Permission denied`. An AWS PCS login node with Ubuntu
-    runs the same code: expect the same there. Not affected: the install at
-    a node's first boot, a run that a process without that label starts,
-    such as a transient systemd unit, and Amazon Linux, RHEL and Rocky
-    Linux, which have no AppArmor.
+    sent the same signal: expect `kill: (<pid>) - Permission denied` from
+    it there. An AWS PCS login node with Ubuntu runs the same code: expect
+    the same there. Not affected: the install at a node's first boot, a run
+    that a process without that label starts, such as a transient systemd
+    unit, and Amazon Linux, RHEL and Rocky Linux, which have no AppArmor.
   - **The fix.** The installer has the signal sent from inside the
     container: `docker exec prometheus kill -s HUP <pid>`, with the PID that
     Docker reports for the container, after the same test that this process
@@ -210,12 +212,12 @@ effect now fails.
     signals nothing when the container doesn't run. The notes of v3.4.3
     print the command of before, which works only where nothing confines
     the shell.
-  - **Upgrade.** Run this release's upgrade command, in any shell: it runs
-    this release's installer, also on a node whose last upgrade ended with
-    the error. That run reloads Prometheus, removes the container of a
-    Pushgateway that is off, and writes the node's version. An image that
-    the failed upgrade replaced stays on the disk: the Known issues of
-    v3.6.1 say how to find and remove it.
+  - **Upgrade.** Run this release's upgrade command, through Systems
+    Manager too: it runs this release's installer, also on a node whose
+    last upgrade ended with the error. That run reloads Prometheus, removes
+    the container of a Pushgateway that is off, and writes the node's
+    version. An image that the failed upgrade replaced stays on the disk:
+    the Known issues of v3.6.1 say how to find and remove it.
   - **The way round of v3.6.1's Known issues,** the upgrade command with
     the installer in a transient systemd unit, is no longer needed: the
     upgrade command of this release works from Session Manager and from
@@ -257,7 +259,7 @@ effect now fails.
   - **Affected releases.** The policies of `iam/` have named neither action
     since they came, with v2.1. The refused calls were measured on v3.4.5,
     v3.5 and v3.6, on ParallelCluster 3.16.3 and 3.16.4; v3.6.1 has the same
-    policies. By the source, v2.13 to v3.4.4 make the EC2 call too: their
+    policies. By the source, v2.12 to v3.4.4 make the EC2 call too: their
     Prometheus, v3.16.0, has the same EC2 discovery. The Prometheus of
     earlier releases, and the Grafana of releases before v3.4.5, were not
     read.
@@ -504,13 +506,16 @@ effect now fails.
   and Prometheus's series were checked; no cluster had an FSx or EFS file
   system, so the Storage dashboard rendered without data; no queue had Spot
   instances. Of what v3.6's notes list under "Not validated live", this
-  ran: a head node on Ubuntu and on RHEL 9, nodes with several GPUs and a
-  GPU other than the T4, within the limit above, EFA counters under
-  traffic, the AMI build, a boot from a custom AMI and the offline boot
-  mode. It found what this release fixes about the reload of Prometheus on
-  Ubuntu through Systems Manager, the two refused reads and Grafana Live
-  (Fixed): each is older than ParallelCluster 3.16.4, and the first two
-  are on record on 3.16.3 too.
+  ran: Ubuntu and the EFA collector with v3.6 as it was published; on
+  ParallelCluster, the upgrade of a head node that installed v3.5 from its
+  tag, without a proxy; a head node on Ubuntu and on RHEL 9; nodes with
+  several GPUs and a GPU other than the T4, within the limit above; EFA
+  counters under traffic; the AMI build, a boot from a custom AMI and the
+  offline boot mode; and of login node pools, one pool without the stack,
+  whose node the cost collector counts. It found what this release fixes
+  about the reload of Prometheus on Ubuntu through Systems Manager, the two
+  refused reads and Grafana Live (Fixed): each is older than ParallelCluster
+  3.16.4, and the first two are on record on 3.16.3 too.
 - **Corrected from v3.6's notes:** its entry on apt locks on Ubuntu said
   that ParallelCluster's Ubuntu AMI has Docker. ParallelCluster's Ubuntu
   22.04 and 24.04 AMIs hold no Docker, on 3.16.3 as on 3.16.4: the stack

@@ -1646,11 +1646,11 @@ prometheus_runtimeinfo() {
 # sender is then a process of the container, with the container's own
 # AppArmor profile or SELinux label, and the kernel lets the processes of a
 # container signal one another. A signal from this shell depends on the
-# shell's confinement: on Ubuntu, every process that Systems Manager starts
-# carries the AppArmor label of the SSM agent's snap, also under sudo, and
+# shell's confinement: on Ubuntu, the commands that Systems Manager starts
+# carry the AppArmor label of the SSM agent's snap, also under sudo, and
 # Docker's profile for containers refuses a signal from it. From v3.4.2 to
-# v3.6.1 the installer sent the signal itself, and a run from Session
-# Manager or Run Command on an Ubuntu head node ended here.
+# v3.6.1 the installer sent the signal itself, and a run that Run Command
+# started on an Ubuntu head node ended here.
 # Not docker kill: Docker records a container that `docker kill` signals,
 # with any signal, as stopped by hand, and then doesn't start it again when
 # it exits or at the next boot, despite restart: unless-stopped.

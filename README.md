@@ -1020,10 +1020,10 @@ cluster to this release:
        sudo bash "${tmp}" vNEXT
    ```
 
-   Run it in any shell on the node: over SSH, in a Session Manager shell
-   or through Run Command. It needs none of the node's options again: the
-   installer saved them (below). Behind a proxy, read the proxy line of the
-   Upgrade entry of v3.6 in [CHANGELOG.md](CHANGELOG.md), and
+   Run it over SSH, from Session Manager or through Run Command. It needs
+   none of the node's options again: the installer saved them (below).
+   Behind a proxy, read the proxy line of the Upgrade entry of v3.6 in
+   [CHANGELOG.md](CHANGELOG.md), and
    [Clusters behind a proxy](#clusters-behind-a-proxy).
 2. **Compute nodes.** Change the version in each queue's `Script` and
    `Args`, or in the AWS PCS node groups' lifecycle action or user data,
@@ -1119,10 +1119,9 @@ of before. Which way depends on the node:
   that AWS PCS launches.
 
 On an Ubuntu node, the installers of v3.4.2 to v3.6.1 end with an error
-at the reload of Prometheus when Systems Manager started them, in a Session
-Manager shell or through Run Command: the Known issues of v3.6.1 in
-[CHANGELOG.md](CHANGELOG.md) have the way round for an earlier release's
-command.
+at the reload of Prometheus when Systems Manager started them: the Known
+issues of v3.6.1 in [CHANGELOG.md](CHANGELOG.md) say where that was seen,
+and have the way round for an earlier release's command.
 
 ## Installer options
 
@@ -1743,12 +1742,12 @@ status 1. Don't use `docker kill -s HUP prometheus`: Docker then records the
 container as stopped by hand and doesn't start it again at the next boot.
 
 The signal is sent from inside the container, with `docker exec`, as the
-installer sends it. So the command works from every shell: over SSH, in a
-Session Manager shell and through Run Command. The command that this section
-printed up to v3.6.1 sent the signal from the shell itself. On an Ubuntu
-head or login node, in a shell that Systems Manager started, AppArmor
-refuses that signal, and the command ends with
-`kill: (<pid>) - Permission denied`.
+installer sends it, so it doesn't depend on what confines the shell that
+runs the command: over SSH, from Session Manager or through Run Command.
+The command that this section printed up to v3.6.1 sent the signal from the
+shell itself. On Ubuntu, AppArmor refused the installer's signal of that
+kind when Run Command had started the installer: expect
+`kill: (<pid>) - Permission denied` from that command there.
 
 To check the reload:
 
