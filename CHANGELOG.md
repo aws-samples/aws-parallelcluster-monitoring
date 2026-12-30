@@ -1000,10 +1000,10 @@ ParallelCluster image has it disabled. These checks passed:
   of the arm64 cluster and of the kernel without the address family, a CPU
   and a GPU compute node, the arm64 compute node, the AWS PCS compute node
   and two AWS PCS login nodes in standard configuration. Each install ended
-  with `Done.`, and each node held the archive's files, with those that the
-  installer renders, and none that left the archive, but the arm64 compute
-  node, whose AMI held v3.6.1's. The archive that GitHub served for the
-  branch under test held the 97 files of `git archive`, in 0.52 MB.
+  with `Done.`, and each node held the archive's files as the installer
+  leaves them, and none that left the archive, but the arm64 compute node,
+  whose AMI held v3.6.1's. The archive that GitHub served for the branch
+  under test held the 97 files of `git archive`, in 0.52 MB.
 - **The two reads.** On the ParallelCluster head node of v3.6.1 with its
   policy, CloudTrail's event history had 3 refused
   `ec2:DescribeAvailabilityZones` calls in every minute for 16 minutes,
