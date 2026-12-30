@@ -3960,10 +3960,12 @@ class ArchiveTest(unittest.TestCase):
 # The required checks of the repository's rules, as RELEASING.md lists them.
 REQUIRED_HEAD = "`main` requires these eight:"
 # The name and the date of a release until it is published, as RELEASING.md
-# gives them. The final commit of a release puts the version and the date in
-# place of both in every file that has them, but RELEASING.md. They are put
-# together here, so that this file is not one of those files, and a
-# RELEASING.md that lost them fails.
+# gives them. The final commit of a release puts the version in place of the
+# name in every file that has it, but RELEASING.md, and the date in place of
+# its placeholder in one line, the heading of the release's section in
+# CHANGELOG.md. They are put together here, so that these lines are not
+# among those that the commit changes, and a RELEASING.md that lost them
+# fails.
 NAME_IN_THE_MAKING = "v" + "NEXT"
 DATE_IN_THE_MAKING = "-".join(("YYYY", "MM", "DD"))
 
@@ -4024,14 +4026,34 @@ class ReleasingDocsTest(unittest.TestCase):
         self.assertIn("`## %s — %s`" % (NAME_IN_THE_MAKING, DATE_IN_THE_MAKING), prose)
         self.assertIn("**Every install snippet names `%s`,**" % NAME_IN_THE_MAKING, prose)
         self.assertIn("`SnippetPinTest`", prose)
-        self.assertIn("**The final commit** puts the version in place of `%s`, and the date in place of `%s`, in "
-                      "every file that `git grep -n %s` lists but this one, and changes nothing else."
-                      % (NAME_IN_THE_MAKING, DATE_IN_THE_MAKING, NAME_IN_THE_MAKING), prose)
+        self.assertIn("**The final commit** makes two replacements, and changes nothing else:", prose)
+        self.assertIn("**The version in place of `%s`,** wherever the word stands, in every file that `git grep -l "
+                      "%s` lists but this one." % (NAME_IN_THE_MAKING, NAME_IN_THE_MAKING), prose)
+        self.assertIn("**The date in place of `%s`, in one line:** the heading of the release's section in "
+                      "CHANGELOG.md. No other file takes the date." % DATE_IN_THE_MAKING, prose)
         self.assertIn("RELEASING.md keeps both placeholders", prose)
         self.assertIn("`ReleasingDocsTest`", prose)
         self.assertRegex("v3.4", A_RELEASE)
         self.assertIn("A release has two numbers, such as `v3.6`, or three for a fix release, such as `v3.6.1`.",
                       prose)
+
+    def test_the_date_of_the_release_in_the_making_stands_in_one_line(self):
+        # The final commit puts the date into one line, the heading of the
+        # release's section in CHANGELOG.md. So no doc and no example may
+        # hold the date's placeholder: the commit would leave it there.
+        # Until a release is in the making again, no file but RELEASING.md
+        # has it.
+        heading = "## %s — %s" % (NAME_IN_THE_MAKING, DATE_IN_THE_MAKING)
+        lines = [line for line in read(CHANGELOG).split("\n") if DATE_IN_THE_MAKING in line]
+        self.assertIn(lines, ([], [heading]))
+        self.assertEqual([line for line in read(CHANGELOG).split("\n") if line.startswith("## ")][0] == heading,
+                         lines == [heading])
+        examples = sorted(glob.glob(os.path.join(q.REPO, "parallelcluster-setup", "*")))
+        for name, text in docs_in_scope() + [(os.path.relpath(path, q.REPO), read(path)) for path in examples]:
+            if name in ("RELEASING.md", "CHANGELOG.md above v3.4.2"):
+                continue
+            with self.subTest(doc=name):
+                self.assertNotIn(DATE_IN_THE_MAKING, text)
 
     def test_the_release_adds_its_section_to_the_validation_matrix(self):
         prose = " ".join(read(os.path.join(q.REPO, "RELEASING.md")).split())

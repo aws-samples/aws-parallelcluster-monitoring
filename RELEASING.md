@@ -68,16 +68,23 @@ such as `v3.6.1`. The tags of releases have the same names.
 
 ## Publishing
 
-1. **The final commit** puts the version in place of `vNEXT`, and the date
-   in place of `YYYY-MM-DD`, in every file that `git grep -n vNEXT` lists
-   but this one, and changes nothing else. Those files are CHANGELOG.md,
-   with the heading of the release's section and its notes, the files with
-   the install snippets, the docs that name the release, and a test that
-   quotes such a doc. RELEASING.md keeps both placeholders, which it names
-   as such: after the commit, `git grep -n vNEXT` lists this file and no
-   other. `ReleasingDocsTest` of
-   [cost/tests/test_release_docs.py](cost/tests/test_release_docs.py) fails
-   on a RELEASING.md that lost them.
+1. **The final commit** makes two replacements, and changes nothing else:
+   - **The version in place of `vNEXT`,** wherever the word stands, in
+     every file that `git grep -l vNEXT` lists but this one. Those files
+     are CHANGELOG.md, with the heading of the release's section and its
+     notes, the files with the install snippets, the docs that name the
+     release, and
+     [cost/tests/test_release_docs.py](cost/tests/test_release_docs.py),
+     which quotes such a doc.
+   - **The date in place of `YYYY-MM-DD`, in one line:** the heading of the
+     release's section in CHANGELOG.md. No other file takes the date. The
+     test file names that placeholder too, in a test of an earlier
+     release's heading, which stays as it is.
+
+   RELEASING.md keeps both placeholders, which it names as such: after the
+   commit, `git grep -l vNEXT` lists this file and no other.
+   `ReleasingDocsTest` of that test file fails on a RELEASING.md that lost
+   them.
 2. **Push it to a temporary branch with a draft pull request** against
    `main`: the checks of [.github/workflows/ci.yml](.github/workflows/ci.yml)
    run on pull requests and on `main` only. Wait until every check of that
