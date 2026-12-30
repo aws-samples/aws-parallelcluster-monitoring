@@ -4,8 +4,9 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 #
-# Main OS-aware installer. Sourced/run by post-install.sh on the
-# ParallelCluster HeadNode and ComputeFleet nodes.
+# Main OS-aware installer. post-install.sh runs it on ParallelCluster head
+# and compute nodes, AWS PCS login and compute nodes, and Amazon RES
+# desktops.
 #
 
 set -euo pipefail
@@ -147,12 +148,12 @@ case "${PLATFORM_NODE_TYPE}" in
         # below). Remove the cron entry and script of older releases.
         remove_legacy_cost_collector
 
-        # Token replacement in dashboards/config. (Phase 3 will replace all
-        # of this with Grafana template variables.)
-        # Dashboards now use Grafana template variables (Phase 3a) — no
-        # sed token replacement needed. Variables auto-resolve from
-        # Prometheus labels (head_instance_id) or user input (fsx_id,
-        # s3_bucket). Only prometheus.yml still needs region substitution.
+        # The placeholders of the tree. The dashboards take what they show
+        # from Prometheus's labels, through Grafana variables: the installer
+        # writes nothing into them, but into the Cluster Logs dashboard
+        # (configure_logs_dashboard, below). The Region goes into
+        # prometheus.yml, cloudwatch-exporter/config.yml and
+        # grafana/datasources/datasource.yml.
         # The size cap on Prometheus data (prometheus_retention_size). Read it
         # before prometheus.yml changes, so an invalid value stops the install
         # with the file as the last good run left it.
