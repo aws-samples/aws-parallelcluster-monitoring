@@ -2235,8 +2235,9 @@ class GrafanaSecurityNotesTest(unittest.TestCase):
     docs/public-access.md, the affected releases and the sources, or that
     no public source describes it. The commands are the notes' blocks, and
     what the notes say of the upgrade and of the manual fix follows from
-    the configuration. What they say of the pin is checked while that
-    release is the newest one."""
+    the configuration. The notes may also have a Known issues subsection,
+    with commands of its own. What they say of the pin is checked while
+    that release is the newest one."""
 
     def setUp(self):
         self.version, self.text = grafana_security_release()
@@ -2273,18 +2274,28 @@ class GrafanaSecurityNotesTest(unittest.TestCase):
         self.assertIn("\n\n%s\n\n" % self.heading, read(CHANGELOG))
         self.assertTrue(self.text.endswith("\n"))
 
+    def subsections(self):
+        return [title for _, level, title in headings(self.text) if level == 3]
+
     def test_the_subsections(self):
-        found = [title for _, level, title in headings(self.text) if level == 3]
-        self.assertIn(found, (["Security", "Changed", "Tests and CI", "Upgrade notes"],
-                              ["Security", "Changed", "Tests and CI", "Upgrade notes", "Validation"]))
+        # After the four: Known issues, for an issue of earlier releases that
+        # the upgrade meets, and Validation, which comes with the live
+        # validation. Each may be there, in this order.
+        found = self.subsections()
+        self.assertEqual(found[:4], ["Security", "Changed", "Tests and CI", "Upgrade notes"])
+        self.assertIn(found[4:], ([], ["Known issues"], ["Validation"], ["Known issues", "Validation"]))
         if "Validation" in found:
             self.assertIn("\n\nNot validated live:", section(self.text, "Validation"))
 
     def test_the_commands_are_the_documented_blocks(self):
         upgrade = UPGRADE % {"version": self.version}
-        self.assertEqual(fenced_blocks(self.text), [upgrade, VERIFY_GRAFANA, SQL_OFF, SQL_CHECK])
-        self.assertEqual(fenced_blocks(section(self.text, "Security")), [upgrade, VERIFY_GRAFANA, SQL_OFF, SQL_CHECK])
+        commands = [upgrade, VERIFY_GRAFANA, SQL_OFF, SQL_CHECK]
+        self.assertEqual(fenced_blocks(section(self.text, "Security")), commands)
         self.assertEqual(fenced_blocks(self.entry("CVE-2026-142621")), [SQL_OFF, SQL_CHECK])
+        # A known issue may print commands of its own. No other subsection
+        # prints one.
+        known = fenced_blocks(section(self.text, "Known issues")) if "Known issues" in self.subsections() else []
+        self.assertEqual(fenced_blocks(self.text), commands + known)
 
     def test_each_cve_has_an_entry_with_its_sources(self):
         security = section(self.text, "Security")
