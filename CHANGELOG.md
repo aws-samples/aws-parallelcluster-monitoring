@@ -79,8 +79,8 @@ now fails.
   - "Supported platforms" has a table of the operating systems and node
     roles of each platform: validated, in which release, accepted without
     a validation, or refused. The new
-    [docs/validation-matrix.md](docs/validation-matrix.md) quotes the record
-    of each validation;
+    [docs/validation-matrix.md](docs/validation-matrix.md) quotes, for each
+    validated cell, the record of the release that the cell names;
   - the ParallelCluster quickstart creates the cluster and checks the
     install, and the AWS PCS launch templates show the whole MIME document
     of their user data;

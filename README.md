@@ -2217,8 +2217,8 @@ Each cell of this table has one of three values:
 
 - **Validated** in a release: the newest release whose live validation ran
   that operating system in that node role. The
-  [validation matrix](docs/validation-matrix.md) quotes the record of each
-  release.
+  [validation matrix](docs/validation-matrix.md) quotes that release's
+  record of the run.
 - **Accepted, not validated:** the installer accepts it, and no release
   recorded a live run of it.
 - **Refused:** the installer stops before it installs Docker or the stack,
@@ -2592,7 +2592,7 @@ Images are pinned in `compose/*.yml` and never use `latest`: every image names a
 - [Slurm metrics on ParallelCluster and AWS PCS: native metrics, the Slurm exporter and the Slurm snapshot](docs/slurm-metrics.md)
 - [Cognito SSO setup](cognito/README.md)
 - [Running the tests](tests/README.md)
-- [What each release was validated on](docs/validation-matrix.md)
+- [Validation matrix: the live record behind the table of operating systems](docs/validation-matrix.md)
 - [How a release is made](RELEASING.md)
 - [Reporting a security issue](SECURITY.md)
 

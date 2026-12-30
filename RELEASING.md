@@ -48,6 +48,19 @@ platform that it is written for. The Validation subsection says what ran,
 and what didn't. The sections of published releases, and their release
 notes on GitHub, are not edited: a later release says what it corrects.
 
+A release also adds its section to
+[docs/validation-matrix.md](docs/validation-matrix.md): one row per
+operating system and node role that its validation ran, with the words of
+its Validation subsection that record the run. Until that subsection is
+written, the record of a row reads
+`(to be quoted from this release's Validation)`. The cells of those rows in
+the README's table of operating systems, under
+[Supported platforms](README.md#supported-platforms), name the release.
+`SupportTableTest` holds the table, the matrix and the notes to each other.
+It fails on a release whose notes have a Validation subsection and that has
+no section in the matrix, and on a record that is still to be quoted once
+that subsection is there.
+
 ## Version numbers
 
 A release has two numbers, such as `v3.6`, or three for a fix release,

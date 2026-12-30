@@ -3228,6 +3228,44 @@ class SupportTableTest(unittest.TestCase):
                     self.assertIn((platform, system), systems)
                     self.assertIn(node, node_roles(platform))
 
+    def test_the_sections_hold_what_the_matrix_says_they_hold(self):
+        # From v3.6 on, a section has every row that the release validated.
+        # The section of an earlier release has only the rows for which that
+        # release is the newest: the matrix says so, and doesn't read as if
+        # such a release had validated nothing else.
+        intro = normalized(read(MATRIX).split("\n## ", 1)[0])
+        self.assertIn("**v3.6 and later releases:** one row per operating system and node role that the release's "
+                      "notes record as validated live.", intro)
+        self.assertIn("**v3.5 and earlier releases:** only the rows that the README's table names, those for which "
+                      "the release is the newest one. These releases validated more than their rows here", intro)
+        _, order = changelog_sections()
+        matrix = matrix_sections()
+        newest = {}
+        for release, _, records in matrix:
+            for key in records:
+                newest.setdefault(key, release)
+        earlier = order[order.index("v3.6") + 1:]
+        self.assertTrue(any(release in earlier for release, _, _ in matrix))
+        for release, _, records in matrix:
+            if release in earlier:
+                for key in sorted(records):
+                    with self.subTest(release=release, row=key):
+                        self.assertEqual(newest[key], release)
+
+    def test_each_release_from_v3_6_on_has_its_section(self):
+        # A release adds its section when its Validation is written
+        # (RELEASING.md). Without the section, the README's cells would go on
+        # naming an earlier release for the rows that this one validated.
+        sections, order = changelog_sections()
+        in_the_matrix = {release for release, _, _ in matrix_sections()}
+        for release in order[:order.index("v3.6") + 1]:
+            if "\n### Validation\n" in sections[release]:
+                with self.subTest(release=release):
+                    self.assertIn(release, in_the_matrix,
+                                  "docs/validation-matrix.md has no section for %s: add the rows that its "
+                                  "Validation records, and name it in the README's cells for which it is the "
+                                  "newest" % release)
+
     def test_each_record_is_in_the_notes_that_it_names(self):
         sections, order = changelog_sections()
         newest = order[0]
@@ -3487,6 +3525,12 @@ class ReleasingDocsTest(unittest.TestCase):
         self.assertRegex("v3.4", A_RELEASE)
         self.assertIn("A release has two numbers, such as `v3.6`, or three for a fix release, such as `v3.6.1`.",
                       prose)
+
+    def test_the_release_adds_its_section_to_the_validation_matrix(self):
+        prose = " ".join(read(os.path.join(q.REPO, "RELEASING.md")).split())
+        self.assertIn("[docs/validation-matrix.md](docs/validation-matrix.md)", prose)
+        self.assertIn("`%s`" % NOT_YET_RECORDED, prose)
+        self.assertIn("`SupportTableTest`", prose)
 
 
 if __name__ == "__main__":

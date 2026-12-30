@@ -1,17 +1,27 @@
 # Validation matrix
 
 The record behind the table of operating systems in the README's
-[Supported platforms](../README.md#supported-platforms): which operating
-systems, in which node roles, each release of the stack was validated on,
-live. For each row of that table, the README names the newest release
-here that ran it.
+[Supported platforms](../README.md#supported-platforms). A cell of that
+table that reads "Validated" names a release: the newest one whose live
+validation ran that operating system in that node role. This file has that
+release's row, with the words of its notes that record the run.
 
-Each release adds its section when its validation is written: one row per
-operating system and node role that its validation ran, with the words of
-its notes that record the run. A release's section of
-[CHANGELOG.md](../CHANGELOG.md) says what else its validation checked, on
-which versions of ParallelCluster and Slurm, and what it didn't validate
-live. A row names the operating system as the README's table does.
+What the section of a release holds:
+
+- **v3.6 and later releases:** one row per operating system and node role
+  that the release's notes record as validated live. Each release adds its
+  section when its validation is written.
+- **v3.5 and earlier releases:** only the rows that the README's table
+  names, those for which the release is the newest one. These releases
+  validated more than their rows here: v3.5, for example, also ran
+  ParallelCluster and AWS PCS clusters with Amazon Linux 2023, which later
+  releases ran too. A release that is the newest for no row has no section,
+  such as v3.4.3 and v3.3.
+
+The notes of each release in [CHANGELOG.md](../CHANGELOG.md) say all that
+its validation ran, on which versions of ParallelCluster and Slurm, and
+what it didn't validate live. A row names the operating system as the
+README's table does.
 
 ## vNEXT
 
@@ -26,6 +36,17 @@ under Validation:
 | ParallelCluster | Amazon Linux 2023, x86_64, a kernel without the IPv6 address family | head or login node | (to be quoted from this release's Validation) |
 | AWS PCS | Amazon Linux 2023, x86_64 (the PCS sample AMI) | head or login node | (to be quoted from this release's Validation) |
 | AWS PCS | Amazon Linux 2023, x86_64 (the PCS sample AMI) | compute node | (to be quoted from this release's Validation) |
+
+## v3.6.1
+
+Recorded in the notes of [v3.6.1](../CHANGELOG.md#v361--2026-12-30), under
+Validation:
+
+| Platform | Operating system | Node | Record |
+|---|---|---|---|
+| ParallelCluster | Amazon Linux 2023, x86_64 | head or login node | "ParallelCluster 3.16.3, Amazon Linux 2023, native Slurm metrics, CloudWatch logs on, `Imds.Secured: true`, a static c6i.large compute node: created with v3.6 and upgraded in place" |
+| ParallelCluster | Amazon Linux 2023, x86_64 | compute node | "The cluster created with this release installed it on both nodes." |
+| AWS PCS | Amazon Linux 2023, x86_64 (the PCS sample AMI) | head or login node | "AWS PCS, Slurm 26.05, the AWS PCS sample AMI for Amazon Linux 2023, a login node and a static c6i.large compute node, both from launch templates with v3.6's user data: created with v3.6. The login node got the manual fix of Security, and then the upgrade" |
 
 ## v3.6
 
