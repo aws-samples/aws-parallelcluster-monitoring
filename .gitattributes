@@ -1,0 +1,19 @@
+# The source archive of a release, which every node downloads at every boot
+# (post-install.sh), leaves these paths out: the tests, the CI files, the
+# tools that create test clusters, and the README's screenshots. A node
+# needs none of them. git archive and GitHub's archives honor these lines,
+# and so does the installer harness when it packs the tree that it tests
+# (tests/installer/lib.sh). Each path has two lines: one for the path, one
+# for what is under it.
+/.github export-ignore
+/.github/** export-ignore
+/cost/tests export-ignore
+/cost/tests/** export-ignore
+/docs/screenshots export-ignore
+/docs/screenshots/** export-ignore
+/prometheus/tests export-ignore
+/prometheus/tests/** export-ignore
+/test-clusters export-ignore
+/test-clusters/** export-ignore
+/tests export-ignore
+/tests/** export-ignore

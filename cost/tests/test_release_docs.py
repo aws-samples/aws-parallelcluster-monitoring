@@ -105,14 +105,32 @@
     prints when it can't signal Prometheus, and its command is the upgrade
     command with the installer in a transient systemd unit. Their
     Validation subsection gives the times that Security gives.
+  - The README's sections of the release after v3.6 follow from the code:
+    the ports and tools of Requirements, the MIME document of the AWS PCS
+    user data, the settings that Upgrading says an upgrade keeps and the
+    files that it says an upgrade leaves, every unit, program, file and
+    group that the installer creates against the Uninstalling commands, the
+    installer's lines that Troubleshooting quotes, and the SSH tunnel's
+    port against Grafana's root URL.
+  - Each row of the README's table of operating systems agrees with the
+    installer, and each validated cell names the newest release that
+    docs/validation-matrix.md records, whose quote is in that release's
+    notes.
+  - The source archive that .gitattributes describes keeps every file that
+    the node-side code reads and every path that the docs name on a node,
+    and RELEASING.md names the checks that main requires by the jobs of
+    ci.yml.
 """
+import email.parser
 import glob
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from urllib.parse import urlsplit
@@ -229,6 +247,95 @@ VERIFY_INSTALLER = """sudo docker inspect -f '{{.HostConfig.Memory}}' prometheus
 curl -s http://127.0.0.1:9090/metrics | grep '^go_gc_gomemlimit_bytes'
 curl -s http://127.0.0.1:9090/api/v1/status/config | grep -o 'refresh_interval: [0-9a-z]*' | sort | uniq -c
 grep -v '^#' /var/lib/prometheus/node-exporter/monitoring_version.prom"""
+# The commands of the README's sections of the release after v3.6:
+# Requirements, Create the cluster, Upgrading, Troubleshooting, Uninstalling
+# and the SSH tunnel of Access Grafana.
+CLONE = "git clone https://github.com/aws-samples/aws-parallelcluster-monitoring.git"
+CREATE_CLUSTER = ("pcluster create-cluster --region <region> --cluster-name <cluster-name> "
+                  "--cluster-configuration pcluster.yaml")
+CLUSTER_STATUS = ("pcluster describe-cluster --region <region> --cluster-name <cluster-name> --query clusterStatus\n"
+                  "pcluster describe-cluster --region <region> --cluster-name <cluster-name> "
+                  "--query headNode.instanceId")
+INSTALL_DONE = r"sudo grep -c '^\[monitoring-install\] Done\.$' /var/log/parallelcluster-monitoring-install.log"
+INSTALL_MESSAGES = (r"sudo grep '^\[monitoring-install\]' /var/log/parallelcluster-monitoring-install.log"
+                    " | tail -n 20")
+# The check of the release's notes on nginx's address families and on a
+# reload that didn't take effect: the Troubleshooting section prints the
+# same bytes.
+NGINX_FAMILIES = (r"sudo grep -E '^\[monitoring-install\].*(nginx listens on ports 80 and 443|IPv6 address family|"
+                  r"nginx did not apply)' /var/log/parallelcluster-monitoring-install.log")
+# The Check of the notes' entry on nginx's listeners: the sockets on ports
+# 80 and 443, then the same grep.
+NGINX_LISTENERS = "ss -Hltn '( sport = :80 or sport = :443 )'\n" + NGINX_FAMILIES
+TUNNEL = "ssh -N -L 8443:127.0.0.1:443 <user>@<head-or-login-node>"
+# The launch template's user data: a MIME multipart document whose shell
+# part is the user data script.
+USER_DATA = """#!/bin/bash
+tmp="$(mktemp)" &&
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/%(version)s/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" %(version)s"""
+# What .gitattributes leaves out of the source archive, and the seven
+# images of 2020 that the release deletes from docs/. An upgrade leaves the
+# copies of both that an earlier release put on the node, and LEFTOVERS
+# deletes them.
+EXPORT_IGNORED = (".github", "cost/tests", "docs/screenshots", "prometheus/tests", "test-clusters", "tests")
+IMAGES_2020 = ("docs/Costs.png", "docs/HeadNode.png", "docs/List.png", "docs/Login1.png", "docs/Login2.png",
+               "docs/Logs.png", "docs/ParallelCluster.png")
+LEFTOVERS = ("cd /opt/aws-parallelcluster-monitoring &&\n"
+             "    sudo rm -rf .github cost/tests docs/screenshots prometheus/tests test-clusters tests \\\n"
+             "        docs/Costs.png docs/HeadNode.png docs/List.png docs/Login1.png docs/Login2.png docs/Logs.png "
+             "docs/ParallelCluster.png")
+UNINSTALL_HEAD = r'''sudo docker compose -f /opt/aws-parallelcluster-monitoring/compose/head.yml -p monitoring-head --profile pushgateway down --volumes --rmi all
+for unit in grafana-password-refresh.timer grafana-password-refresh.service grafana-cognito-refresh.service \
+        prometheus-creds-refresh.timer prometheus-creds-refresh.service cluster-cost.timer cluster-cost.service \
+        slurm-snapshot.timer slurm-snapshot.service efa-metrics.timer efa-metrics.service slurm_exporter.service \
+        aws-parallelcluster-monitoring-imds.service; do
+    if [ -e "/etc/systemd/system/${unit}" ]; then
+        sudo systemctl disable --now "${unit}"
+        sudo rm -f "/etc/systemd/system/${unit}"
+    fi
+done
+sudo systemctl daemon-reload
+if [ -e /etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf ]; then
+    sudo rm -f /etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf
+    sudo systemctl daemon-reload
+    sudo systemctl restart docker
+fi
+sudo rm -rf /opt/aws-parallelcluster-monitoring /etc/aws-parallelcluster-monitoring /var/lib/aws-parallelcluster-monitoring \
+    /var/lib/prometheus/node-exporter /run/aws-parallelcluster-monitoring /run/grafana-secrets /run/prometheus-ec2-creds \
+    /etc/tmpfiles.d/aws-parallelcluster-monitoring.conf /var/log/parallelcluster-monitoring-install.log \
+    /usr/local/bin/refresh-grafana-password.sh /usr/local/bin/refresh-grafana-cognito.sh \
+    /usr/local/bin/refresh-ec2-credentials.sh /usr/local/bin/monitoring-imds-root-only.sh /usr/local/bin/efa-metrics.sh \
+    /usr/local/bin/cluster-cost-collector /usr/local/bin/slurm-snapshot /usr/bin/prometheus-slurm-exporter
+sudo rmdir --ignore-fail-on-non-empty /var/lib/prometheus
+if getent group monitoring-creds >/dev/null; then sudo groupdel monitoring-creds; fi
+if getent passwd monitoring-grafana >/dev/null; then sudo userdel monitoring-grafana; fi
+if getent group monitoring-grafana >/dev/null; then sudo groupdel monitoring-grafana; fi'''
+UNINSTALL_COMPUTE = r'''if sudo docker inspect nvidia-dcgm >/dev/null 2>&1; then compose=compute.gpu.yml; else compose=compute.yml; fi
+sudo docker compose -f "/opt/aws-parallelcluster-monitoring/compose/${compose}" -p monitoring-compute down --rmi all
+for unit in efa-metrics.timer efa-metrics.service; do
+    if [ -e "/etc/systemd/system/${unit}" ]; then
+        sudo systemctl disable --now "${unit}"
+        sudo rm -f "/etc/systemd/system/${unit}"
+    fi
+done
+sudo systemctl daemon-reload
+if [ -e /etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf ]; then
+    sudo rm -f /etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf
+    sudo systemctl daemon-reload
+    sudo systemctl restart docker
+fi
+sudo rm -rf /opt/aws-parallelcluster-monitoring /etc/aws-parallelcluster-monitoring /var/lib/prometheus/node-exporter \
+    /var/log/parallelcluster-monitoring-install.log /usr/local/bin/efa-metrics.sh
+sudo rmdir --ignore-fail-on-non-empty /var/lib/prometheus'''
+PCS_DETACH = """aws iam detach-role-policy --role-name <login-node-role> \\
+    --policy-arn arn:aws:iam::<account-id>:policy/pcs-monitoring-<cluster-name>"""
+POLICY_DELETE = r'''policy=arn:aws:iam::<account-id>:policy/<policy-name>
+for version in $(aws iam list-policy-versions --policy-arn "${policy}" --query 'Versions[?!IsDefaultVersion].VersionId' --output text); do
+    aws iam delete-policy-version --policy-arn "${policy}" --version-id "${version}"
+done
+aws iam delete-policy --policy-arn "${policy}"'''
+
 # A block of the docs that holds one of these words is one of these blocks.
 NAMED_BLOCKS = (
     ("PROMETHEUS_MEMORY_LIMIT=", (MEMORY_SET,)),
@@ -237,12 +344,13 @@ NAMED_BLOCKS = (
     ("sudo HTTPS_PROXY=", (PROXY_SET,)),
     (" HTTPS_PROXY=http://<proxy>:<port> bash ", (PROXY_SET, PROXY_SET_RES)),
     ("169.254.169.254/latest/api/token", (IMDS_CHECK,)),
-    ("aws-parallelcluster-monitoring-imds.service", (IMDS_OFF,)),
+    ("aws-parallelcluster-monitoring-imds.service", (IMDS_OFF, UNINSTALL_HEAD)),
     ("DCGM_FI_PROF_", (GPU_CHECK,)),
     ("aws_parallelcluster_monitoring_info", (VERSIONS,)),
     ("monitoring_version.prom", (VERIFY_INSTALLER,)),
     ("https://[::1]/", (IPV6_CHECK,)),
     ("<head-node-ipv6-address>", (IPV6_GATE_CHECK,)),
+    ("nginx listens on ports 80 and 443", (NGINX_FAMILIES, NGINX_LISTENERS)),
 )
 
 
@@ -612,9 +720,10 @@ class SnippetPinTest(unittest.TestCase):
                 found.setdefault(name, []).append((ref, path))
         component = "parallelcluster-setup/build-custom-ami-component.sh"
         self.assertEqual(found, {
-            # The sixteen snippets, and the one address of the `latest` choice.
+            # The seventeen snippets, and the one address of the `latest`
+            # choice.
             "README.md": [(self.version, "post-install.sh")] * 2 + [("main", "post-install.sh")]
-                         + [(self.version, "post-install.sh")] * 14,
+                         + [(self.version, "post-install.sh")] * 15,
             # The AMI build component, and a placeholder for the release
             # that an AMI holds.
             "docs/custom-ami.md": [(self.version, component)] * 3 + [("<tag>", "post-install.sh")],
@@ -648,13 +757,13 @@ class SnippetPinTest(unittest.TestCase):
         self.assertEqual(found, {
             # Args: the quickstart's head node and queue and the four option
             # examples. Lifecycle arguments: the two JSON files, "Testing
-            # from a fork" and the four option examples. User data: the
-            # launch template, "Testing from a fork", the five option
-            # examples and the RES launch script. The lifecycle table: both
-            # columns.
+            # from a fork" and the four option examples. What follows
+            # bash "${tmp}": the launch template's user data, "Testing from a
+            # fork", the command of Upgrading, the five option examples and
+            # the RES launch script. The lifecycle table: both columns.
             "README.md": [self.version] * 6
                          + [self.version] * 2 + [placeholder] + [self.version] * 4
-                         + [self.version] + [placeholder] + [self.version] * 6
+                         + [self.version] + [placeholder] + [self.version] * 7
                          + [self.version] * 2,
             "parallelcluster-setup/pcluster.yaml": [self.version] * 2,
         })
@@ -2506,6 +2615,860 @@ class GrafanaSecurityNotesTest(unittest.TestCase):
         self.assertNotIn("grafana", component.lower())
         self.assertIn("compose/compute.yml", component)
         self.assertIn("- **Custom AMIs hold no Grafana image:**", notes)
+
+
+def installer_sources():
+    """The text of the scripts that run on a node: post-install.sh, the
+    installer with its platform and operating system modules, the scripts
+    of custom-metrics/ and the systemd files."""
+    paths = [POST_INSTALL] + sorted(glob.glob(os.path.join(q.REPO, "installer", "*.sh")))
+    for pattern in (os.path.join("installer", "platform", "*.sh"), os.path.join("installer", "os", "*.sh"),
+                    os.path.join("custom-metrics", "*.sh"), os.path.join("systemd", "*")):
+        paths += sorted(glob.glob(os.path.join(q.REPO, pattern)))
+    return "\n".join(read(path) for path in paths)
+
+
+def one_line(block):
+    """A block of shell commands with its continued lines joined."""
+    return re.sub(r"\\\n\s*", "", block)
+
+
+class RequirementsDocsTest(unittest.TestCase):
+    """README.md, "Requirements": what a workstation and the nodes need,
+    against the commands of the README and the configuration of the stack.
+    Up to v3.6 the README had no such section."""
+
+    def setUp(self):
+        self.text = section(read(README), "Requirements")
+        self.prose = " ".join(self.text.split())
+
+    def test_the_tools_are_those_that_the_readmes_commands_call(self):
+        blocks = fenced_blocks(read(README))
+        self.assertEqual(fenced_blocks(self.text), [CLONE])
+        self.assertEqual(blocks.count(CLONE), 1)
+        calls = {
+            "the AWS CLI v2": any(block.startswith("aws ") or "\naws " in block for block in blocks),
+            "`jq`": any("jq -" in block for block in blocks),
+            "Session Manager plugin": any("aws ssm start-session " in block for block in blocks),
+            "`pcluster`": any(block.startswith("pcluster ") for block in blocks),
+            "A clone of this repository": any(block.startswith("./iam/render-policy.sh ") for block in blocks),
+        }
+        for tool, called in sorted(calls.items()):
+            with self.subTest(tool=tool):
+                self.assertTrue(called)
+                self.assertIn(tool, self.prose.replace("The AWS CLI v2", "the AWS CLI v2"))
+        # The three scripts that the README runs from a clone.
+        for script in ("iam/render-policy.sh", "cognito/setup-grafana-client.sh", "parallelcluster-setup/build-ami.sh"):
+            with self.subTest(script=script):
+                self.assertTrue(os.path.isfile(os.path.join(q.REPO, script)))
+                self.assertIn("`%s`" % script, self.prose)
+
+    def test_the_ports_are_those_that_prometheus_scrapes(self):
+        # The ports of EC2 service discovery, on compute nodes and Amazon
+        # RES desktops, and the Slurm controller of AWS PCS.
+        ports = set()
+        for name in ("prometheus.yml", "prometheus-pcs.yml", "prometheus-res.yml"):
+            ports.update(re.findall(r"^      - port: (\d+)$", read(os.path.join(q.PROMETHEUS, name)), re.M))
+        self.assertEqual(ports, {"9100", "9400"})
+        for port in sorted(ports):
+            with self.subTest(port=port):
+                self.assertIn("TCP %s" % port, self.prose)
+        self.assertIn("- targets: ['__SLURMCTLD_IP__:6817']", read(os.path.join(q.PROMETHEUS, "prometheus-pcs.yml")))
+        self.assertIn("On AWS PCS, from the login node to the Slurm controller: TCP 6817.", self.prose)
+        self.assertIn("`ComputeNodeNotMonitored`", self.prose)
+        self.assertIn("TCP 443 from your own address ranges", self.prose)
+
+    def test_the_nodes_needs_are_the_installers(self):
+        # IMDSv2 tokens, python3 3.7 on head and login nodes, and the link to
+        # the hosts of the network requirements.
+        self.assertIn("X-aws-ec2-metadata-token-ttl-seconds", read(os.path.join(q.REPO, "installer", "platform",
+                                                                             "platform.sh")))
+        self.assertIn("IMDSv2 tokens only", self.prose)
+        self.assertIn("sys.version_info >= (3, 7)", shell_function(read(COMMON_SH), "require_python3"))
+        self.assertIn("`python3` 3.7 or later", self.prose)
+        for link in ("(#network-requirements)", "(#supported-platforms)", "(#access-grafana)"):
+            with self.subTest(link=link):
+                self.assertIn(link, self.text)
+        self.assertIn("`ipv6.disable=1`", self.prose)
+
+
+class CreateClusterDocsTest(unittest.TestCase):
+    """README.md: the ParallelCluster quickstart creates the cluster and
+    checks the install, and the AWS PCS launch templates show the MIME
+    document of their user data."""
+
+    def test_the_create_and_check_commands(self):
+        text = section(read(README), "Create the cluster")
+        self.assertEqual(fenced_blocks(text), [CREATE_CLUSTER, CLUSTER_STATUS, INSTALL_DONE])
+        # pcluster describe-cluster answers with a pre-signed URL: every doc
+        # asks it for fields.
+        for name, block in blocks_with("pcluster describe-cluster"):
+            for line in block.split("\n"):
+                if "pcluster describe-cluster" in line:
+                    with self.subTest(doc=name, line=line):
+                        self.assertIn(" --query ", line)
+        self.assertIn('`"CREATE_COMPLETE"`', text)
+
+    def test_the_install_check_counts_the_installers_last_line(self):
+        # log writes the line; the trace of the same call starts with +.
+        self.assertIn('\nlog "Done."\n', read(INSTALL_SH))
+        self.assertIn("log()  { printf '[monitoring-install] %s\\n' \"$*\"; }", read(COMMON_SH))
+        pattern, path = re.search(r"^sudo grep -c '([^']+)' (\S+)$", INSTALL_DONE).groups()
+        self.assertIn('LOG_FILE="%s"' % path, read(POST_INSTALL))
+        self.assertRegex("[monitoring-install] Done.", pattern)
+        for trace in ("+ log Done.", "++ printf '[monitoring-install] %s\\n' Done."):
+            with self.subTest(trace=trace):
+                self.assertNotRegex(trace, pattern)
+        # post-install.sh starts the log anew at each run, so the count is 1.
+        self.assertIn('install -m 0600 /dev/null "${LOG_FILE}"', read(POST_INSTALL))
+
+    def test_the_launch_templates_user_data_is_a_mime_document(self):
+        version = example_version()
+        text = section(read(README), "Launch template configuration (user data)")
+        documents = [block for block in fenced_blocks(text) if block.startswith("MIME-Version: 1.0\n")]
+        self.assertEqual(len(documents), 1)
+        message = email.parser.Parser().parsestr(documents[0])
+        self.assertTrue(message.is_multipart())
+        self.assertEqual(message.get_content_type(), "multipart/mixed")
+        parts = message.get_payload()
+        self.assertEqual([part.get_content_type() for part in parts], ["text/x-shellscript"])
+        self.assertEqual(parts[0].get_payload().strip("\n"), USER_DATA % {"version": version})
+        self.assertNotIn("\n```bash\n#!/bin/bash\ntmp=", text)
+
+
+class UpgradingDocsTest(unittest.TestCase):
+    """README.md, "Upgrading": the command of the release, what an upgrade
+    keeps, and the files that earlier releases left in the tree."""
+
+    def setUp(self):
+        self.text = section(read(README), "Upgrading")
+        self.prose = " ".join(self.text.split())
+
+    def test_the_command_is_the_releases_upgrade(self):
+        version = example_version()
+        self.assertEqual(version, newest_section()[0])
+        blocks = fenced_blocks(self.text)
+        self.assertEqual(blocks, [UPGRADE % {"version": version}, INSTALLED_RELEASE, LEFTOVERS])
+        # The notes of the release print the same upgrade command first.
+        self.assertEqual(fenced_blocks(newest_section()[1])[0], UPGRADE % {"version": version})
+        # The check of the installed release, as v3.4.5's notes print it.
+        self.assertEqual(fenced_blocks(read(README)).count(INSTALLED_RELEASE), 1)
+        self.assertIn("`## %s` and the date of the release" % version, self.prose)
+
+    def test_the_settings_that_an_upgrade_keeps_are_the_installers(self):
+        common = read(COMMON_SH)
+        saved = set(re.findall(r'"\$\{MONITORING_ETC_DIR\}/([a-z-]+\.env)"', common))
+        platform = read(os.path.join(q.REPO, "installer", "platform", "platform.sh"))
+        saved.add(os.path.basename(re.search(r'^PCS_NODE_ENV_FILE="([^"]+)"$', platform, re.M).group(1)))
+        self.assertEqual(saved, {"res.env", "prometheus.env", "prometheus-memory.env", "proxy.env", "pushgateway.env",
+                                 "dcgm-exporter.env", "pcs-node.env"})
+        for name in sorted(saved):
+            with self.subTest(file=name):
+                self.assertRegex(self.text, r"\n  - `%s`[:,] " % re.escape(name))
+        # The volumes of compose/head.yml keep the data.
+        volumes = read(HEAD_YML).split("\nvolumes:\n", 1)[1]
+        for volume in ("prometheus-data", "grafana-data"):
+            with self.subTest(volume=volume):
+                self.assertIn("\n  %s:" % volume, "\n" + volumes)
+                self.assertIn("`%s`" % volume, self.prose)
+        self.assertIn("(#uninstalling)", self.text)
+
+    def test_the_leftovers_are_what_the_archive_no_longer_has(self):
+        words = one_line(LEFTOVERS).split()
+        self.assertEqual(words[:5], ["cd", "/opt/aws-parallelcluster-monitoring", "&&", "sudo", "rm"])
+        self.assertEqual(words[5], "-rf")
+        self.assertEqual(words[6:], list(EXPORT_IGNORED) + list(IMAGES_2020))
+        self.assertEqual(tuple(sorted(archive_rules())), tuple(sorted(EXPORT_IGNORED)))
+        # The notes of the release print the same block.
+        self.assertEqual(fenced_blocks(newest_section()[1]).count(LEFTOVERS), 1)
+        self.assertEqual(fenced_blocks(read(README)).count(LEFTOVERS), 1)
+
+
+def unit_names(block):
+    """The units of the for loop of an uninstall block."""
+    return one_line(block).split("for unit in ", 1)[1].split("; do", 1)[0].split()
+
+
+def removed_paths(block):
+    """The paths that the rm -rf of an uninstall block removes."""
+    line = [line for line in one_line(block).split("\n") if line.startswith("sudo rm -rf ")]
+    if len(line) != 1:
+        raise AssertionError("%d rm -rf lines" % len(line))
+    return line[0].split()[3:]
+
+
+class UninstallDocsTest(unittest.TestCase):
+    """README.md, "Uninstalling": the commands remove what the installer
+    creates on the head or login node and on compute nodes. Up to v3.6 no
+    document covered it."""
+
+    def setUp(self):
+        self.text = section(read(README), "Uninstalling")
+        self.code = installer_sources()
+
+    def test_the_section_prints_its_blocks_once(self):
+        self.assertEqual(fenced_blocks(self.text),
+                         [UNINSTALL_HEAD, UNINSTALL_COMPUTE, PASSWORD_DELETE, PCS_DETACH, POLICY_DELETE])
+        readme = fenced_blocks(read(README))
+        for block in (UNINSTALL_HEAD, UNINSTALL_COMPUTE, PCS_DETACH, POLICY_DELETE):
+            with self.subTest(block=block.split("\n")[0]):
+                self.assertEqual(readme.count(block), 1)
+
+    def test_every_unit_that_the_installer_installs_is_removed(self):
+        code = read(INSTALL_SH) + read(COMMON_SH)
+        units = set(re.findall(r'"\$\{MONITORING_HOME\}/systemd/([\w.-]+\.(?:service|timer))" /etc/systemd/system/',
+                               code))
+        units.update(re.findall(r"/etc/systemd/system/(slurm_exporter\.service)", code))
+        self.assertEqual(len(units), 13)
+        self.assertEqual(sorted(unit_names(UNINSTALL_HEAD)), sorted(units))
+        # Each timer stops before its service.
+        names = unit_names(UNINSTALL_HEAD)
+        for name in names:
+            if name.endswith(".timer"):
+                with self.subTest(timer=name):
+                    self.assertEqual(names.index(name) + 1, names.index(name[:-len(".timer")] + ".service"))
+        # A compute node gets the EFA collector's units only.
+        efa = shell_function(read(COMMON_SH), "install_efa_collector")
+        self.assertEqual(unit_names(UNINSTALL_COMPUTE),
+                         re.findall(r'/systemd/(efa-metrics\.(?:timer|service))"', efa)[::-1])
+
+    def test_every_program_that_the_installer_installs_is_removed(self):
+        code = read(INSTALL_SH) + read(COMMON_SH)
+        found = set()
+        for source, directory, name in re.findall(
+                r'install(?:_changed)? +(?:-m +)?\d{4} +(?:-o root -g root +)?"([^"]+)" +(/usr/(?:local/)?bin/)'
+                r'([\w.-]*)', code):
+            found.add(directory + (name or os.path.basename(source)))
+        self.assertEqual(len(found), 8)
+        removed = [path for path in removed_paths(UNINSTALL_HEAD) if path.startswith("/usr/")]
+        self.assertEqual(sorted(removed), sorted(found))
+        self.assertEqual([path for path in removed_paths(UNINSTALL_COMPUTE) if path.startswith("/usr/")],
+                         ["/usr/local/bin/efa-metrics.sh"])
+
+    def test_every_file_and_directory_outside_the_tree_is_removed(self):
+        # (path, the code's words that create it)
+        created = (
+            ("/opt/aws-parallelcluster-monitoring", 'MONITORING_HOME="/opt/${MONITORING_DIR_NAME}"'),
+            ("/etc/aws-parallelcluster-monitoring", "MONITORING_ETC_DIR=/etc/aws-parallelcluster-monitoring"),
+            ("/var/lib/aws-parallelcluster-monitoring", "install -d -m 0750 /var/lib/aws-parallelcluster-monitoring/"),
+            ("/var/lib/prometheus/node-exporter", "install -d -m 0755 -o root -g root /var/lib/prometheus/node-exporter"),
+            ("/run/aws-parallelcluster-monitoring", "d /run/aws-parallelcluster-monitoring 0755 root root -"),
+            ("/run/grafana-secrets", 'SECRET_DIR="/run/grafana-secrets"'),
+            ("/run/prometheus-ec2-creds", 'CREDS_DIR="${REFRESH_CREDS_TEST_DIR:-/run/prometheus-ec2-creds}"'),
+            ("/etc/tmpfiles.d/aws-parallelcluster-monitoring.conf",
+             "local conf=/etc/tmpfiles.d/aws-parallelcluster-monitoring.conf"),
+            ("/var/log/parallelcluster-monitoring-install.log",
+             'LOG_FILE="/var/log/parallelcluster-monitoring-install.log"'),
+        )
+        removed = removed_paths(UNINSTALL_HEAD)
+        for path, words in created:
+            with self.subTest(path=path):
+                self.assertIn(words, self.code)
+                self.assertIn(path, removed)
+        self.assertIn('MONITORING_DIR_NAME="aws-parallelcluster-monitoring"', read(POST_INSTALL))
+        # The Docker drop-in of a node behind a proxy, on both kinds of node.
+        fallback = shell_function(read(COMMON_SH), "docker_proxy_fallback")
+        self.assertIn("local dir=/etc/systemd/system/docker.service.d", fallback)
+        self.assertIn('local dropin="${dir}/aws-parallelcluster-monitoring-proxy.conf"', fallback)
+        for block in (UNINSTALL_HEAD, UNINSTALL_COMPUTE):
+            self.assertIn("sudo rm -f /etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf\n"
+                          "    sudo systemctl daemon-reload\n    sudo systemctl restart docker\n", block)
+        compute = removed_paths(UNINSTALL_COMPUTE)
+        for path in ("/opt/aws-parallelcluster-monitoring", "/etc/aws-parallelcluster-monitoring",
+                     "/var/lib/prometheus/node-exporter", "/var/log/parallelcluster-monitoring-install.log"):
+            with self.subTest(compute=path):
+                self.assertIn(path, compute)
+
+    def test_the_containers_the_groups_and_what_stays(self):
+        self.assertIn('-p monitoring-head up -d', read(INSTALL_SH))
+        self.assertIn('-p monitoring-compute up -d', read(COMMON_SH))
+        self.assertIn("    profiles: ['pushgateway']\n", read(HEAD_YML))
+        self.assertTrue(UNINSTALL_HEAD.startswith(
+            "sudo docker compose -f /opt/aws-parallelcluster-monitoring/compose/head.yml -p monitoring-head "
+            "--profile pushgateway down --volumes --rmi all\n"))
+        self.assertIn(" -p monitoring-compute down --rmi all\n", UNINSTALL_COMPUTE)
+        self.assertIn("container_name: nvidia-dcgm", read(os.path.join(COMPOSE_DIR, "compute.gpu.yml")))
+        # The groups and the account that the installer creates.
+        group = re.search(r'^readonly CREDS_GROUP="([^"]+)"$', read(COMMON_SH), re.M).group(1)
+        self.assertIn("sudo groupdel %s;" % group, UNINSTALL_HEAD)
+        self.assertIn("local id=472 name=monitoring-grafana", shell_function(read(COMMON_SH),
+                                                                            "add_grafana_socket_owner"))
+        self.assertIn("sudo userdel monitoring-grafana;", UNINSTALL_HEAD)
+        prose = " ".join(paragraph(self.text, "**What stays on purpose,**").split())
+        for kept in ("Docker and the Docker Compose plugin", "the NVIDIA Container Toolkit", "`jq` and `python3`",
+                     "the `docker` group", "`apache2`", "`cockpit.socket`"):
+            with self.subTest(kept=kept):
+                self.assertIn(kept, prose)
+        self.assertIn("systemctl disable --now apache2", read(COMMON_SH))
+        self.assertIn("systemctl disable --now cockpit.socket", read(COMMON_SH))
+
+    def test_the_account_block_names_the_readmes_policies(self):
+        prose = " ".join(self.text.split())
+        for name in ("pcluster-monitoring-<cluster-name>", "pcs-monitoring-<cluster-name>",
+                     "pcluster-monitoring-compute-nodes"):
+            with self.subTest(policy=name):
+                self.assertIn("`%s`" % name, prose)
+        self.assertIn("--policy-arn arn:aws:iam::<account-id>:policy/pcs-monitoring-<cluster-name>", LOGIN_POLICY)
+        self.assertIn("(cognito/README.md#disabling-cognito)", self.text)
+        # Access Grafana says where the command is.
+        self.assertIn("Delete it when you delete the cluster: [Uninstalling](#uninstalling) has the command.",
+                      " ".join(section(read(README), "Access Grafana").split()))
+
+
+# The installer's messages that Troubleshooting quotes and that part of this
+# release adds, as the release's plan words them. Until the installer has
+# them, the test holds the README to these words; then to the installer's.
+NGINX_MESSAGES = (
+    "[monitoring-install] nginx listens on ports 80 and 443 over IPv4 and IPv6",
+    "[monitoring-install] This node's kernel has no IPv6 address family (booted with ipv6.disable=1, for "
+    "example): nginx listens on ports 80 and 443 over IPv4 only",
+    "[monitoring-install][WARN] Could not tell whether this node's kernel has the IPv6 address family (python3 "
+    "exited with <status>): nginx keeps its IPv6 listeners, and doesn't start on a kernel without that family",
+    "[monitoring-install] The nginx container is restarting, as it does when nginx can't start: it is made again, "
+    "so that it starts now with this run's configuration",
+    "[monitoring-install][ERROR] nginx did not apply this run's configuration: it still runs the configuration and "
+    "the certificate that it had before (no new worker process within 10 s of the reload). Its log since the reload "
+    "is above. When another process holds port 80 or 443, stop it and run the installer again",
+)
+PREFIXES = (("[monitoring-install][WARN] ", "warn"), ("[monitoring-install][ERROR] ", "die"),
+            ("[monitoring-install] ", "log"))
+
+
+def installer_messages():
+    """{function: [the messages of its calls]} for log, warn and die in the
+    installer's scripts, each ${...}, $(...) and $name as <>."""
+    paths = sorted(glob.glob(os.path.join(q.REPO, "installer", "*.sh")))
+    paths += sorted(glob.glob(os.path.join(q.REPO, "installer", "platform", "*.sh")))
+    paths += sorted(glob.glob(os.path.join(q.REPO, "installer", "os", "*.sh")))
+    found = {"log": [], "warn": [], "die": []}
+    for path in paths:
+        text = read(path)
+        for m in re.finditer(r'(?:^|[\s;&|({])(log|warn|die) "', text):
+            i, depth, chars = m.end(), 0, []
+            while i < len(text):
+                c = text[i]
+                if c == "\\" and depth == 0:
+                    chars.append(text[i + 1])
+                    i += 2
+                    continue
+                if text.startswith("$(", i):
+                    depth += 1
+                elif c == ")" and depth:
+                    depth -= 1
+                elif c == '"' and depth == 0:
+                    break
+                chars.append(c)
+                i += 1
+            message = "".join(chars)
+            message = re.sub(r"\$\{[^}]*\}|\$\((?:[^()]|\([^()]*\))*\)|\$[A-Za-z_][A-Za-z0-9_]*", "<>", message)
+            found[m.group(1)].append(message)
+    return found
+
+
+def as_template(quoted):
+    """(function, message) of a message that the docs quote, with each <...>
+    as <>, and a trailing … as the end of a prefix."""
+    for prefix, function in PREFIXES:
+        if quoted.startswith(prefix):
+            quoted = quoted[len(prefix):]
+            break
+    else:
+        function = "die"
+    return function, re.sub(r"<[^>]+>", "<>", quoted)
+
+
+def is_quoted_from(quoted, messages):
+    """Whether a line that the docs quote is a message of the installer.
+    Where the message has a variable, the docs have <...>, or the variable's
+    value, one word: the container in "See 'docker logs nginx'"."""
+    function, words = as_template(quoted)
+    if words.endswith("…"):
+        words = words[:-1].rstrip()
+        return any(message.startswith(words) for message in messages[function])
+    if words in messages[function]:
+        return True
+    for message in messages[function]:
+        if "<>" in message:
+            pattern = r"(?:<>|[\w.-]+)".join(re.escape(part) for part in message.split("<>"))
+            if re.fullmatch(pattern, words):
+                return True
+    return False
+
+
+class TroubleshootingDocsTest(unittest.TestCase):
+    """README.md, "Troubleshooting": every line of the installer that it
+    quotes is one that the installer writes, with what to do."""
+
+    def setUp(self):
+        self.text = section(read(README), "Troubleshooting")
+        self.messages = installer_messages()
+
+    def quoted(self):
+        """The installer's lines that the section quotes: the first cell of
+        each row of its table, and the lines of its list."""
+        found = []
+        for line in self.text.split("\n"):
+            m = re.match(r"\| `([^`]+)` \|", line)
+            if m:
+                found.append(m.group(1))
+        found += re.findall(r"`(\[monitoring-install\][^`]*)`", self.text)
+        return [line for line in found if line not in ("[monitoring-install] Done.", "[monitoring-install][WARN]",
+                                                         "[monitoring-install][ERROR]")]
+
+    def test_the_scan_reads_the_installers_messages(self):
+        self.assertIn("nginx is not serving https://127.0.0.1/ after 60 s; another process may hold port 80 or 443",
+                      self.messages["die"])
+        self.assertIn("The monitoring stack's containers were not started or updated: <> could not be pulled from <> "
+                      "(see 'Network requirements' in README.md)", self.messages["die"])
+        self.assertIn("Unsupported OS: <> <>. Supported: amzn2, amzn2023, ubuntu 22.04/24.04/26.04, "
+                      "rhel/rocky/alma/centos-stream 9.x/10.x", self.messages["die"])
+
+    def test_every_quoted_line_is_the_installers(self):
+        quoted = self.quoted()
+        self.assertGreaterEqual(len(quoted), 11)
+        # Before this release's installer change is in the tree, its lines
+        # are those of NGINX_MESSAGES.
+        merged = "kernel_has_ipv6_family" in read(COMMON_SH)
+        for line in quoted:
+            with self.subTest(line=line[:70]):
+                if not merged and line in NGINX_MESSAGES:
+                    continue
+                if not merged and ("[monitoring-install][ERROR] " + line) in NGINX_MESSAGES:
+                    continue
+                self.assertTrue(is_quoted_from(line, self.messages), line)
+        for line in NGINX_MESSAGES:
+            with self.subTest(nginx=line[:70]):
+                self.assertTrue(line in quoted or line.split("] ", 1)[1] in quoted)
+                if merged:
+                    self.assertTrue(is_quoted_from(line, self.messages))
+
+    def test_the_reload_line_names_the_container_that_the_installer_reloads(self):
+        # reload_nginx names its container in the line of a reload command
+        # that failed. The installer reloads the container nginx, which the
+        # section's line and its command name.
+        function = shell_function(read(COMMON_SH), "reload_nginx")
+        line = re.search(r'die "(nginx did not reload: [^"]*)"', function).group(1)
+        if "${c}" in line:
+            self.assertIn('local c="${1:-nginx}"', function)
+            line = line.replace("${c}", "nginx")
+        self.assertRegex(read(INSTALL_SH), r"(?m)^ +reload_nginx$")
+        self.assertIn("| `%s` |" % line, self.text)
+        self.assertIn("`sudo docker logs nginx`", self.text)
+
+    def test_the_section_prints_the_checks_of_the_notes(self):
+        self.assertEqual(fenced_blocks(self.text), [INSTALL_MESSAGES, NGINX_FAMILIES])
+        pattern = re.search(r"grep -E '([^']+)'", NGINX_FAMILIES).group(1)
+        for line in NGINX_MESSAGES:
+            with self.subTest(line=line[:70]):
+                if "nginx listens" in line or "IPv6 address family" in line or "nginx did not apply" in line:
+                    self.assertRegex(line, pattern)
+        self.assertNotRegex("+ log 'nginx listens on ports 80 and 443 over IPv4 and IPv6'", pattern)
+        for link in ("(docs/cost-estimates.md#troubleshooting)", "(docs/slurm-metrics.md#troubleshooting)",
+                     "(cognito/README.md#troubleshooting)", "(#failed-installs-on-compute-nodes)",
+                     "(#prometheus-memory-use)", "(#clusters-behind-a-proxy)", "(#create-the-cluster)"):
+            with self.subTest(link=link):
+                self.assertIn(link, self.text)
+        self.assertIn("`--rollback-on-failure false`", self.text)
+
+
+# pick_os_script's patterns, and the name of each in the README's table.
+OS_NAMES = {
+    "amzn:2": "Amazon Linux 2", "amzn:2023": "Amazon Linux 2023",
+    "ubuntu:22.04": "Ubuntu 22.04", "ubuntu:24.04": "Ubuntu 24.04", "ubuntu:26.04": "Ubuntu 26.04",
+    "rhel:9*": "RHEL 9", "rocky:9*": "Rocky Linux 9", "almalinux:9*": "AlmaLinux 9", "centos:9*": "CentOS Stream 9",
+    "rhel:10*": "RHEL 10", "rocky:10*": "Rocky Linux 10", "almalinux:10*": "AlmaLinux 10",
+    "centos:10*": "CentOS Stream 10",
+}
+# ID and VERSION_ID of /etc/os-release for each name of the table.
+OS_RELEASE = {
+    "Amazon Linux 2": ("amzn", "2"), "Amazon Linux 2023": ("amzn", "2023"),
+    "Ubuntu 22.04": ("ubuntu", "22.04"), "Ubuntu 24.04": ("ubuntu", "24.04"), "Ubuntu 26.04": ("ubuntu", "26.04"),
+    "RHEL 8": ("rhel", "8.10"), "RHEL 9": ("rhel", "9.7"), "RHEL 10": ("rhel", "10.1"),
+    "Rocky Linux 8": ("rocky", "8.10"), "Rocky Linux 9": ("rocky", "9.7"), "Rocky Linux 10": ("rocky", "10.1"),
+    "AlmaLinux 8": ("almalinux", "8.10"), "AlmaLinux 9": ("almalinux", "9.7"), "AlmaLinux 10": ("almalinux", "10.1"),
+    "CentOS Stream 9": ("centos", "9"), "CentOS Stream 10": ("centos", "10"),
+}
+OS_NAME = re.compile(r"Amazon Linux 2023|Amazon Linux 2|Ubuntu \d\d\.\d\d|RHEL \d+|Rocky Linux \d+|AlmaLinux \d+|"
+                     r"CentOS Stream \d+")
+OS_TABLE_HEAD = "| Platform | Operating system | Head or login node | Compute node | GPU compute node | Notes |"
+STATUS = re.compile(r"^(?:Validated: (v\S+)|Accepted, not validated|Refused|—)$")
+MATRIX = os.path.join(q.REPO, "docs", "validation-matrix.md")
+NOT_YET_RECORDED = "(to be quoted from this release's Validation)"
+
+
+def os_table():
+    """The rows of the README's table of operating systems, as lists of
+    their six cells."""
+    lines = section(read(README), "Operating systems and node roles").split("\n")
+    start = lines.index(OS_TABLE_HEAD)
+    rows = []
+    for line in lines[start + 2:]:
+        if not line.startswith("|"):
+            break
+        rows.append([cell.strip() for cell in line.strip().strip("|").split("|")])
+    return rows
+
+
+def node_roles(platform):
+    """The node of each status column, for a platform."""
+    if platform == "Amazon RES":
+        return ("head or login node", "desktop", "GPU desktop")
+    return ("head or login node", "compute node", "GPU compute node")
+
+
+def matrix_sections():
+    """[(release, the release whose notes record it, {(platform, operating
+    system, node): record})] of docs/validation-matrix.md, in its order."""
+    text = read(MATRIX)
+    found = []
+    for part in re.split(r"^## ", text, flags=re.M)[1:]:
+        release = part.split("\n", 1)[0].strip()
+        prose = " ".join(part.split())
+        m = re.search(r"Recorded in the notes of \[(v[^\]]+)\]\(\.\./CHANGELOG\.md#[^)]+\)", prose)
+        recorded_in = m.group(1) if m else None
+        if recorded_in is None and "Recorded in the notes of this release in [CHANGELOG.md](../CHANGELOG.md)" in prose:
+            recorded_in = release
+        rows = {}
+        for line in part.split("\n"):
+            if line.startswith("| ") and not line.startswith("| Platform |") and not line.startswith("|---"):
+                cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+                if len(cells) != 4:
+                    raise AssertionError("a row of %s has %d cells: %s" % (release, len(cells), line))
+                if tuple(cells[:3]) in rows:
+                    raise AssertionError("%s has the row %s twice" % (release, cells[:3]))
+                rows[tuple(cells[:3])] = cells[3]
+        found.append((release, recorded_in, rows))
+    return found
+
+
+def changelog_sections():
+    """{release: the text of its section} of CHANGELOG.md, and the
+    releases in the order of the file."""
+    lines = read(CHANGELOG).split("\n")
+    starts = [i for i, line in enumerate(lines) if re.match(r"## v\S+ ", line)] + [len(lines)]
+    sections, order = {}, []
+    for start, end in zip(starts, starts[1:]):
+        release = re.match(r"## (v\S+) ", lines[start]).group(1)
+        sections[release] = "\n".join(lines[start:end])
+        order.append(release)
+    return sections, order
+
+
+def normalized(text):
+    return " ".join(text.split())
+
+
+def pick_os_script(os_id, version):
+    """What installer/common.sh's pick_os_script prints for a node."""
+    function = "pick_os_script() {\n%s\n}\n" % shell_function(read(COMMON_SH), "pick_os_script")
+    result = subprocess.run(["bash", "-c", function + "pick_os_script /os"], stdout=subprocess.PIPE,
+                            universal_newlines=True,
+                            env={"OS_ID": os_id, "OS_VERSION_ID": version, "PATH": "/usr/bin:/bin"})
+    if result.returncode:
+        raise AssertionError("pick_os_script failed for %s %s" % (os_id, version))
+    return result.stdout.strip()
+
+
+class SupportTableTest(unittest.TestCase):
+    """README.md, "Supported platforms": the table of operating systems
+    and node roles says, for each, whether a release was validated live on
+    it, whether the installer accepts it, or whether it refuses it.
+    docs/validation-matrix.md quotes the record of each validation from the
+    release's notes. Up to v3.6 the README named what works, without what is
+    refused or accepted without a validation."""
+
+    def test_the_table_and_the_installer_agree_on_each_operating_system(self):
+        rows = os_table()
+        self.assertGreaterEqual(len(rows), 15)
+        accepted = set()
+        for platform, system, *statuses, notes in rows:
+            with self.subTest(row=(platform, system)):
+                self.assertIn(platform, ("ParallelCluster", "AWS PCS", "Amazon RES"))
+                for column, status in enumerate(statuses):
+                    self.assertRegex(status, STATUS)
+                    self.assertEqual(status == "—", platform == "Amazon RES" and column == 0)
+                names = OS_NAME.findall(system)
+                self.assertNotEqual(names, [])
+                refused = {status for status in statuses if status != "—"} == {"Refused"}
+                self.assertTrue(refused or "Refused" not in statuses)
+                for name in names:
+                    script = pick_os_script(*OS_RELEASE[name])
+                    self.assertEqual(script == "", refused, name)
+                    if not refused:
+                        accepted.add(name)
+        # Every operating system that the installer accepts has a row.
+        patterns = re.findall(r"^ +([a-z0-9.:*|]+)\) +echo \"\$\{dir\}/", shell_function(read(COMMON_SH),
+                                                                                        "pick_os_script"), re.M)
+        cases = [case for pattern in patterns for case in pattern.split("|")]
+        self.assertEqual(sorted(cases), sorted(OS_NAMES))
+        self.assertEqual(accepted, set(OS_NAMES.values()))
+
+    def test_each_validated_cell_names_the_newest_release_of_the_matrix(self):
+        rows = os_table()
+        cells = {}
+        for platform, system, *statuses, notes in rows:
+            for node, status in zip(node_roles(platform), statuses):
+                m = STATUS.match(status)
+                if m and m.group(1):
+                    cells[(platform, system, node)] = m.group(1)
+        sections, order = changelog_sections()
+        newest = {}
+        matrix = matrix_sections()
+        self.assertEqual([release for release, _, _ in matrix],
+                         [release for release in order if release in {r for r, _, _ in matrix}])
+        for release, _, records in matrix:
+            for key in records:
+                newest.setdefault(key, release)
+        self.assertEqual(cells, newest)
+        systems = {(platform, system) for platform, system, *_ in rows}
+        for release, _, records in matrix:
+            for platform, system, node in records:
+                with self.subTest(release=release, row=(platform, system, node)):
+                    self.assertIn((platform, system), systems)
+                    self.assertIn(node, node_roles(platform))
+
+    def test_each_record_is_in_the_notes_that_it_names(self):
+        sections, order = changelog_sections()
+        newest = order[0]
+        for release, recorded_in, records in matrix_sections():
+            self.assertIn(release, sections)
+            self.assertIn(recorded_in, sections)
+            notes = normalized(sections[recorded_in])
+            for key, record in sorted(records.items()):
+                with self.subTest(release=release, row=key):
+                    if release == newest and "\n### Validation\n" not in sections[newest]:
+                        # The release in the making: its Validation isn't
+                        # written yet.
+                        self.assertEqual(recorded_in, newest)
+                        self.assertEqual(record, NOT_YET_RECORDED)
+                        continue
+                    m = re.fullmatch(r'"(.+)"', record)
+                    self.assertIsNotNone(m, record)
+                    self.assertIn(normalized(m.group(1)), notes)
+                    if release == newest:
+                        validation = normalized(sections[newest].split("\n### Validation\n", 1)[1])
+                        self.assertIn(normalized(m.group(1)), validation)
+
+    def test_the_readme_links_the_matrix(self):
+        text = section(read(README), "Operating systems and node roles")
+        self.assertIn("[validation matrix](docs/validation-matrix.md)", text)
+        self.assertIn("(../README.md#supported-platforms)", read(MATRIX))
+
+
+class SshTunnelDocsTest(unittest.TestCase):
+    """README.md, "Access Grafana", Option C: an SSH tunnel for cluster
+    users without AWS credentials. Grafana still asks for a sign-in."""
+
+    def test_the_tunnel_and_its_port(self):
+        text = section(read(README), "Access Grafana")
+        self.assertEqual(fenced_blocks(read(README)).count(TUNNEL), 1)
+        self.assertIn(TUNNEL, fenced_blocks(text))
+        # The local port is that of Grafana's default root URL, which its
+        # redirects and Cognito's callback name.
+        root = re.search(r'^DEFAULT_ROOT_URL="(https://localhost:(\d+)/grafana/)"$', read(COGNITO_REFRESH), re.M)
+        self.assertIsNotNone(root)
+        self.assertEqual(re.match(r"ssh -N -L (\d+):127\.0\.0\.1:(\d+) ", TUNNEL).groups(), (root.group(2), "443"))
+        self.assertIn("\n  listen 443 ssl;\n", read(NGINX_CONF))
+        prose = " ".join(text.split())
+        self.assertIn("Then browse: `%s`" % root.group(1), prose)
+        self.assertIn("**The local port must be %s.**" % root.group(2), prose)
+        self.assertIn("**Grafana asks for a sign-in,** as on every other path.", prose)
+        self.assertIn("Don't add `-g` or a bind address to `-L`", prose)
+
+    def test_no_doc_opens_a_tunnel_to_other_machines(self):
+        # -g, GatewayPorts, or a bind address before the local port.
+        for name, text in docs_in_scope():
+            for block in fenced_blocks(text):
+                for line in block.split("\n"):
+                    if re.match(r"\s*ssh ", line):
+                        with self.subTest(doc=name, line=line):
+                            self.assertNotRegex(line, r"\s-g\b|GatewayPorts|-L\s*[^\s:]+:\d+:[^\s:]+:\d+")
+
+
+def archive_rules():
+    """The paths that .gitattributes leaves out of the source archive.
+    Each has two lines, one for the path and one for what is under it, and
+    the file has no other rule."""
+    paths = {}
+    for line in read(os.path.join(q.REPO, ".gitattributes")).split("\n"):
+        if not line or line.startswith("#"):
+            continue
+        m = re.fullmatch(r"/([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)(/\*\*)? export-ignore", line)
+        if m is None:
+            raise AssertionError(".gitattributes: a line of another form: %r" % line)
+        paths.setdefault(m.group(1), set()).add(bool(m.group(2)))
+    for path, forms in paths.items():
+        if forms != {True, False}:
+            raise AssertionError(".gitattributes: %s needs both lines" % path)
+    return sorted(paths)
+
+
+def archive_files(files):
+    """The files that the source archive keeps, of a list of the tree's
+    files."""
+    ignored = archive_rules()
+    return sorted(path for path in files if not any(path == p or path.startswith(p + "/") for p in ignored))
+
+
+def tree_files():
+    """The files of the tree on disk, without git's own."""
+    found = []
+    for root, dirs, files in os.walk(q.REPO):
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
+        for name in files:
+            if name != ".git":
+                found.append(os.path.relpath(os.path.join(root, name), q.REPO).replace(os.sep, "/"))
+    return found
+
+
+# What the installer creates in the tree, and the copy that it deletes.
+CREATED_IN_THE_TREE = (".ami-bake", ".installed-ref", "nginx/ssl", "nginx/conf.d/pushgateway.location",
+                       "grafana/dashboards/logs.json", "custom-metrics/cost-metrics.sh")
+
+
+class ArchiveTest(unittest.TestCase):
+    """The source archive of a release, which every node downloads, leaves
+    out the tests, the CI files and the screenshots (.gitattributes). It
+    keeps every file that a node reads and every path that the docs name on
+    a node. Up to v3.6 the archive had the whole tree, 6.9 MB."""
+
+    def setUp(self):
+        self.files = archive_files(tree_files())
+        self.paths = set(self.files)
+        for path in self.files:
+            parts = path.split("/")
+            self.paths.update("/".join(parts[:n]) for n in range(1, len(parts)))
+
+    def is_in_the_archive(self, path):
+        """A file or directory of the archive, the start of a file's path (a
+        path that the code completes with a variable), or a path that the
+        installer creates."""
+        return (path in self.paths or any(other.startswith(path) for other in self.files)
+                or any(path == made or path.startswith(made + "/") for made in CREATED_IN_THE_TREE))
+
+    def test_the_archive_leaves_out_the_tests_and_keeps_the_changelog(self):
+        self.assertEqual(archive_rules(), sorted(EXPORT_IGNORED))
+        for path in EXPORT_IGNORED:
+            with self.subTest(path=path):
+                self.assertNotIn(path, self.paths)
+        for path in ("CHANGELOG.md", "post-install.sh", "installer/install.sh", "README.md", ".gitattributes"):
+            with self.subTest(kept=path):
+                self.assertIn(path, self.files)
+
+    def test_every_path_that_the_node_side_code_reads_is_in_it(self):
+        paths = [POST_INSTALL, AMI_COMPONENT] + sorted(glob.glob(os.path.join(q.REPO, "installer", "*.sh")))
+        for pattern in (os.path.join("installer", "platform", "*.sh"), os.path.join("installer", "os", "*.sh"),
+                        os.path.join("custom-metrics", "*.sh")):
+            paths += sorted(glob.glob(os.path.join(q.REPO, pattern)))
+        found = set()
+        for path in paths:
+            found.update(re.findall(r"\$\{MONITORING_HOME\}/([A-Za-z0-9_./*-]+)", read(path)))
+        for path in sorted(glob.glob(os.path.join(COMPOSE_DIR, "*.yml"))):
+            found.update(re.findall(r"__MONITORING_HOME__/([A-Za-z0-9_./*-]+)", read(path)))
+        self.assertGreater(len(found), 40)
+        for path in sorted(found):
+            path = path.split("*")[0].rstrip("/")
+            with self.subTest(path=path):
+                self.assertTrue(self.is_in_the_archive(path), path)
+
+    def test_every_path_that_the_docs_name_on_a_node_is_in_it(self):
+        docs = [README, CHANGELOG, IAM_README, os.path.join(q.REPO, "cognito", "README.md"),
+                os.path.join(q.REPO, "tests", "README.md")] + sorted(glob.glob(os.path.join(q.REPO, "docs", "*.md")))
+        found = {}
+        for doc in docs:
+            for path in re.findall(r"/opt/aws-parallelcluster-monitoring/([A-Za-z0-9_./-]*[A-Za-z0-9_-])", read(doc)):
+                found.setdefault(path, os.path.relpath(doc, q.REPO))
+        self.assertGreaterEqual(len(found), 10)
+        for path, doc in sorted(found.items()):
+            with self.subTest(path=path, doc=doc):
+                self.assertTrue(self.is_in_the_archive(path), path)
+
+    def test_the_images_of_2020_are_named_once_they_are_gone(self):
+        # The release deletes the seven images, which nothing showed. Where
+        # they are gone, none is in the archive; until then, all are there.
+        present = [path for path in IMAGES_2020 if os.path.exists(os.path.join(q.REPO, path))]
+        self.assertIn(len(present), (0, len(IMAGES_2020)))
+        for path in IMAGES_2020:
+            with self.subTest(image=path):
+                self.assertEqual(path in self.files, path in present)
+
+    def test_the_list_is_gits_archive(self):
+        if shutil.which("git") is None or not os.path.exists(os.path.join(q.REPO, ".git")):
+            self.skipTest("needs git and a checkout")
+        def git(*args):
+            return subprocess.run(["git", "-C", q.REPO] + list(args), stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, check=True).stdout
+        try:
+            head = git("ls-tree", "-r", "--name-only", "HEAD").decode("utf-8").split("\n")
+            attributes = git("show", "HEAD:.gitattributes").decode("utf-8")
+            archive = git("archive", "--format=tar", "HEAD")
+        except subprocess.CalledProcessError as e:
+            self.skipTest("git can't read HEAD's archive: %s" % e.stderr.decode("utf-8", "replace").strip())
+        if attributes != read(os.path.join(q.REPO, ".gitattributes")):
+            self.skipTest(".gitattributes differs from HEAD's")
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            files = sorted(member.name for member in tar.getmembers() if member.isfile())
+        self.assertEqual(files, archive_files([path for path in head if path]))
+
+
+# The required checks of the repository's rules, as RELEASING.md lists them.
+REQUIRED_HEAD = "`main` requires these eight:"
+
+
+class ReleasingDocsTest(unittest.TestCase):
+    """RELEASING.md: the release flow, with the checks that main requires
+    named as GitHub reports the jobs of ci.yml."""
+
+    def job_names(self):
+        text = read(os.path.join(q.REPO, ".github", "workflows", "ci.yml"))
+        names = []
+        for job, name in re.findall(r"^  ([a-z0-9-]+):\n    name: (.+)$", text, re.M):
+            if "${{ matrix.python }}" in name:
+                block = text.split("\n  %s:\n" % job, 1)[1].split("\n  steps:", 1)[0]
+                versions = re.findall(r"^          - python: '([\d.]+)'$", block, re.M)
+                names += [name.replace("${{ matrix.python }}", version) for version in versions]
+            else:
+                names.append(name)
+        return names
+
+    def test_the_required_checks_are_jobs_of_ci(self):
+        text = read(os.path.join(q.REPO, "RELEASING.md"))
+        lines = text.split("\n")
+        start = [i for i, line in enumerate(lines) if line.strip().endswith(REQUIRED_HEAD)]
+        self.assertEqual(len(start), 1)
+        listed = []
+        for line in lines[start[0] + 1:]:
+            m = re.match(r"^   - `([^`]+)`$", line)
+            if not m:
+                break
+            listed.append(m.group(1))
+        self.assertEqual(len(listed), 8)
+        jobs = self.job_names()
+        for name in listed:
+            with self.subTest(required=name):
+                self.assertIn(name, jobs)
+        # The other jobs of ci.yml, and the other workflows, are named as
+        # checks that main doesn't require.
+        prose = " ".join(text.split())
+        for name in jobs:
+            if name not in listed:
+                with self.subTest(other=name):
+                    self.assertIn("`%s`" % name, prose)
+        self.assertIn("name: Installer (full matrix)\n", read(os.path.join(q.REPO, ".github", "workflows",
+                                                                           "installer-full.yml")))
+        self.assertIn("    name: Pinned versions against upstream\n", read(os.path.join(q.REPO, ".github",
+                                                                                     "workflows", "pins.yml")))
+        for name in ("Installer (full matrix)", "Pinned versions against upstream"):
+            self.assertIn("`%s`" % name, prose)
+
+    def test_the_release_in_the_making_and_its_snippets(self):
+        prose = " ".join(read(os.path.join(q.REPO, "RELEASING.md")).split())
+        self.assertIn("`## vNEXT — YYYY-MM-DD`", prose)
+        self.assertIn("`SnippetPinTest`", prose)
+        self.assertIn("`git grep -n vNEXT`", prose)
+        self.assertRegex("v3.4", A_RELEASE)
+        self.assertIn("A release has two numbers, such as `v3.6`, or three for a fix release, such as `v3.6.1`.",
+                      prose)
 
 
 if __name__ == "__main__":

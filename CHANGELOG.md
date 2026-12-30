@@ -2,9 +2,29 @@
 
 ## vNEXT — YYYY-MM-DD
 
-A fix release, and the sections that the README was missing.
+A fix release, and the sections that the README lacked. nginx starts on a
+head or login node whose kernel has no IPv6 address family, as one booted
+with `ipv6.disable=1`: there it listens on ports 80 and 443 over IPv4 only,
+where no earlier release started it. On every other node it listens as in
+v3.6. A reload of nginx that doesn't take effect, because the new
+configuration needs an address that another process holds, now fails the
+install and says why, where the install ended with `Done.` and nginx kept
+its configuration of before. The README gets the sections Requirements,
+Upgrading, Troubleshooting and Uninstalling, a table of the operating
+systems of each platform, which says what is validated, what the installer
+accepts without a validation and what it refuses, and an SSH tunnel for
+cluster users without AWS credentials. The source archive that every node
+downloads at every boot leaves out the tests, the CI files and the
+screenshots: about 0.5 MB, where v3.6's was 6.9 MB.
+`parallelcluster-setup/build-ami.sh --arch arm64` builds on an arm64
+instance. The tests and the docs no longer hold names, IDs or an address of
+earlier test clusters, and CI checks that every address and ID in the
+repository is a made-up one.
 
-Upgrade every ParallelCluster head node and AWS PCS login node.
+Upgrade every ParallelCluster head node and AWS PCS login node. Compute
+nodes need nothing: the fixes concern the head and login nodes. Read the
+Upgrade notes first: an install whose reload of nginx doesn't take effect
+now fails.
 
 ### Fixed
 
@@ -17,19 +37,119 @@ Upgrade every ParallelCluster head node and AWS PCS login node.
       sudo bash "${tmp}" vNEXT
   ```
 
-  `latest` resolves to vNEXT once it is released.
+  From the release before this one, it recreates no container: this
+  release changes no container's definition. As on every run, nginx and
+  Prometheus reload their configuration. On a node whose nginx container
+  restarts in a loop, as on a kernel without the IPv6 address family, the
+  upgrade makes the nginx container again. From an earlier release, the
+  Upgrade notes of the releases in between apply too. `latest` resolves to
+  vNEXT once it is released.
 
 ### Changed
 
+- **The source archive holds what a node uses.** `.gitattributes` marks
+  `tests/`, `cost/tests/`, `prometheus/tests/`, `test-clusters/`, `.github/`
+  and `docs/screenshots/` `export-ignore`, and GitHub leaves them out of the
+  archive of a release, which `post-install.sh` downloads at every boot of
+  every node. The archive keeps the files that the installer and the stack
+  read, and the docs, `CHANGELOG.md` among them. Every release before this
+  one sent the whole tree. Upgrade notes say what an upgrade does with the
+  copies that an earlier release left on a node.
+- **`build-ami.sh --arch arm64` builds on an arm64 instance.** The script
+  put the templates' instance types, `c5.xlarge` and `g4dn.xlarge`, in the
+  configuration of every build, and ParallelCluster refuses an x86_64
+  build instance for an arm64 base AMI. On `--arch arm64` the script now
+  takes `c7g.xlarge` for a CPU AMI and `g5g.xlarge` for a GPU AMI, and
+  `--instance-type` names another type. It prints the type next to the
+  base AMI. Affected releases: v2.11, which brought the script, and every
+  later release before this one. Check: the script's line
+  `Base AMI: <ami-id> (arm64), build instance type: c7g.xlarge`, for
+  `--type cpu --arch arm64`.
+
 ### Documentation
 
+- README:
+  - new sections: "Requirements", for your workstation and for the nodes;
+    "Upgrading", with what an upgrade keeps, replaces and leaves, the
+    check of the installed release and the way back to an earlier
+    release; "Troubleshooting", with where the install writes, a
+    ParallelCluster creation that fails and the lines that end an install;
+    and "Uninstalling", for the cluster's configuration, the nodes and the
+    account;
+  - "Supported platforms" has a table of the operating systems and node
+    roles of each platform: validated, in which release, accepted without
+    a validation, or refused. The new
+    [docs/validation-matrix.md](docs/validation-matrix.md) quotes the record
+    of each validation;
+  - the ParallelCluster quickstart creates the cluster and checks the
+    install, and the AWS PCS launch templates show the whole MIME document
+    of their user data;
+  - "Access Grafana", "Optional: Cognito SSO" and "Testing from a fork" are
+    sections of their own. Access Grafana has a third way in: an SSH
+    tunnel, for cluster users with SSH and without AWS credentials. The
+    IPv6 check there, and the Security section, say what a node whose
+    kernel has no IPv6 address family answers;
+  - "Prometheus disk use" counts about 22 series per vCPU, where it said
+    20, as measured on a node with 192 vCPUs, and the sizes that follow;
+  - the quickstart and `parallelcluster-setup/pcluster.yaml` say what the
+    head node's additional security group is for.
+- `docs/slurm-metrics.md`: the switch back to the Slurm exporter shows the
+  node counts at 0 for about 35 seconds, and no double count. The text said
+  that they read double for up to 5 minutes.
+- `docs/custom-ami.md` has the arm64 example of `build-ami.sh`, and says that
+  an arm64 AMI is for a cluster whose head node is arm64 too.
+- `RELEASING.md` (new) says how a release is built and published.
+  `CONTRIBUTING.md` names the `main` branch. Two comments that described an
+  earlier design are corrected: in `prometheus/prometheus-pcs.yml` and in
+  `docs/imds-secured-design.md`.
+
 ### Tests and CI
+
+- `cost/tests/test_release_docs.py` holds the new sections to the code:
+  the ports and tools of Requirements, the MIME document of the user data,
+  the settings that Upgrading says an upgrade keeps, every unit, program,
+  file and group that the installer creates against the Uninstalling
+  commands, the installer's messages that Troubleshooting quotes, each row
+  of the table of operating systems against the installer and the
+  validation matrix, the SSH tunnel's port against Grafana's root URL, and
+  `RELEASING.md`'s checks against the CI jobs. `ArchiveTest` holds the
+  archive's file list, read from `.gitattributes`, to every file that the
+  node-side code reads and every path that the docs name on a node.
 
 ### Upgrade notes
 
 - **New clusters:** use the snippets of this release's README, which name
   `vNEXT` in both the Script URL and Args, or `latest` to follow the
   newest release.
+- **Running clusters:** run the upgrade under Fixed on the ParallelCluster
+  head node or the AWS PCS login node. Compute nodes keep working on the
+  release that their queue or node group names.
+- **Each node downloads less.** The archive of this release holds the files
+  that a node uses and the docs: about 0.5 MB, where v3.6's held 6.9 MB. It
+  no longer has `tests/`, `cost/tests/`, `prometheus/tests/`,
+  `test-clusters/`, `.github/`, `docs/screenshots/` and the seven images of
+  2020 in `docs/`. A node that installs this release first has none of them
+  in `/opt/aws-parallelcluster-monitoring`.
+- **An upgrade leaves the earlier release's copies of them.**
+  `post-install.sh` unpacks the new archive over the installed tree and
+  deletes nothing, so a node that is upgraded keeps the copies that the
+  release before put there. Nothing of the stack reads them: no command of
+  the README or of any release's notes names them, and Prometheus, whose
+  container mounts `prometheus/` with the old `prometheus/tests/` in it,
+  reads only its configuration and its `rules/` directory. They can stay.
+  To delete them, on the head, login or compute node, as its default user:
+
+  ```bash
+  cd /opt/aws-parallelcluster-monitoring &&
+      sudo rm -rf .github cost/tests docs/screenshots prometheus/tests test-clusters tests \
+          docs/Costs.png docs/HeadNode.png docs/List.png docs/Login1.png docs/Login2.png docs/Logs.png docs/ParallelCluster.png
+  ```
+
+  The README's [Upgrading](README.md#upgrading) section prints the same
+  command.
+- **`build-ami.sh` sets the build instance's type** in the configuration
+  that it generates, from `--arch` or `--instance-type`. For an x86_64 AMI
+  that is the template's type, as before.
 
 ## v3.6.1 — 2026-12-30
 

@@ -110,6 +110,62 @@ stage. See [how the estimates are made](docs/cost-estimates.md).
 
 ![Cluster Costs](docs/screenshots/cluster-costs.png)
 
+## Requirements
+
+**On your workstation,** for the commands of this README:
+
+- A clone of this repository, for `iam/render-policy.sh`,
+  `cognito/setup-grafana-client.sh` and `parallelcluster-setup/build-ami.sh`:
+
+  ```bash
+  git clone https://github.com/aws-samples/aws-parallelcluster-monitoring.git
+  ```
+
+  The commands that call these scripts run at the top of the clone. The
+  source archive of a release has the scripts too, but not the tests, the
+  CI files, `test-clusters/` and the screenshots of this README: take a
+  clone for those.
+- The AWS CLI v2, with the rights that the commands of this README need,
+  such as creating IAM policies, and for
+  [Cognito SSO](#optional-cognito-sso) creating an app client and an SSM
+  parameter.
+- `jq`, for the AWS PCS settings command of the quickstart and for the
+  Cognito setup.
+- The Session Manager plugin of the AWS CLI, for SSM port forwarding
+  (Option B of [Access Grafana](#access-grafana)).
+- On ParallelCluster, the ParallelCluster CLI, `pcluster`, of the version
+  that the cluster runs. [Supported platforms](#supported-platforms) lists
+  the versions.
+
+**On the nodes:**
+
+- Outbound HTTPS, directly, through a NAT gateway or through a proxy. The
+  hosts are in [Network requirements](#network-requirements).
+- From the head or login node to every compute node and every Amazon RES
+  desktop: TCP 9100, where Prometheus scrapes node_exporter, and on GPU
+  nodes TCP 9400, where it scrapes dcgm-exporter. The security groups that
+  ParallelCluster creates admit the traffic between the nodes of a
+  cluster. On AWS PCS, and for Amazon RES desktops, the security groups of
+  these nodes must admit it from the head or login node: a compute node
+  that Prometheus can't scrape is missing from Compute Node List, and the
+  alert `ComputeNodeNotMonitored` names it after 15 minutes.
+- On AWS PCS, from the login node to the Slurm controller: TCP 6817.
+- Into the head or login node, for the dashboards: nothing for SSM port
+  forwarding (Option B of [Access Grafana](#access-grafana)), TCP 443 from
+  your own address ranges to open them at the node's address (Option A),
+  or SSH for a tunnel (Option C).
+- The instance metadata service, which the installer asks with IMDSv2
+  tokens only.
+- On head and login nodes, `python3` 3.7 or later, which the installer
+  installs from the operating system's repositories when it is missing.
+  AWS PCS custom AMIs also need the AWS CLI v2:
+  [what such an AMI must include](#rhel-10-rocky-linux-10-and-ubuntu-2604-on-aws-pcs).
+- An operating system of [Supported platforms](#supported-platforms). A
+  ParallelCluster head node whose kernel has no IPv6 address family, as one
+  booted with `ipv6.disable=1`, works over IPv4 only. An AWS PCS cluster
+  with IPv6 networking needs the IPv6 address family on its login node,
+  because the Slurm controller has an IPv6 address only.
+
 ## Quickstart — ParallelCluster
 
 In your `pcluster.yaml`, add the `CustomActions` under **both** `HeadNode`
@@ -219,7 +275,11 @@ then names the node. See
 For a complete working example, see
 [parallelcluster-setup/pcluster.yaml](parallelcluster-setup/pcluster.yaml).
 Before you create the cluster, set its `Region` and replace the placeholders:
-the subnet, security group, key pair, account ID and cluster name.
+the subnet, the key pair, the account ID, the cluster name, and the head
+node's additional security group. That group is for Option A of
+[Access Grafana](#access-grafana): one of yours that admits TCP 443 from
+your own address ranges. Leave it out for SSM port forwarding and for an
+SSH tunnel, which need no rule of their own.
 
 Generate the least-privilege policy for the head node:
 
@@ -275,6 +335,38 @@ Slurm exporter otherwise. On a running cluster, run `pcluster update-cluster`,
 then re-run the installer. [docs/slurm-metrics.md](docs/slurm-metrics.md)
 covers the requirements, how the installer chooses, the metric names that
 change and how to switch back.
+
+### Create the cluster
+
+With the two policies in place, and native Slurm metrics set if you want
+them, create the cluster from your configuration file, here
+`pcluster.yaml`:
+
+```bash
+pcluster create-cluster --region <region> --cluster-name <cluster-name> --cluster-configuration pcluster.yaml
+```
+
+The head node installs the monitoring stack before ParallelCluster reports
+the cluster as created. To follow the creation, from your workstation:
+
+```bash
+pcluster describe-cluster --region <region> --cluster-name <cluster-name> --query clusterStatus
+pcluster describe-cluster --region <region> --cluster-name <cluster-name> --query headNode.instanceId
+```
+
+The first command prints `"CREATE_IN_PROGRESS"` while ParallelCluster
+creates the cluster, and `"CREATE_COMPLETE"` once it is created. The second
+prints the head node's instance ID, which SSM port forwarding needs. Then,
+on the head node, as the cluster's default user:
+
+```bash
+sudo grep -c '^\[monitoring-install\] Done\.$' /var/log/parallelcluster-monitoring-install.log
+```
+
+It prints `1` when the install succeeded. When the head node's install
+fails, the creation fails, and ParallelCluster deletes the head node with
+its log: [Troubleshooting](#troubleshooting) says how to keep it. Then open
+the dashboards: [Access Grafana](#access-grafana).
 
 ## Quickstart — AWS PCS
 
@@ -483,13 +575,22 @@ that scraped no Slurm metrics.
 **Login node** launch template (runs the monitoring stack):
 - Tag: `monitoring-role=login`, `pcs-cluster-id=<cluster-id>` (`Name` is free)
 - `MetadataOptions.InstanceMetadataTags=enabled`
-- User data (MIME multipart):
+- User data, as the MIME multipart document that AWS PCS requires of a
+  launch template:
 
-```bash
+```
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="==BOUNDARY=="
+
+--==BOUNDARY==
+Content-Type: text/x-shellscript; charset="us-ascii"
+
 #!/bin/bash
 tmp="$(mktemp)" &&
     curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
     bash "${tmp}" vNEXT
+
+--==BOUNDARY==--
 ```
 
 **Compute node** launch template (runs node_exporter + dcgm-exporter):
@@ -497,6 +598,10 @@ tmp="$(mktemp)" &&
   tag is treated as compute; `Name` is free)
 - `MetadataOptions.InstanceMetadataTags=enabled`
 - Same user data as above
+
+The other user data examples of this README show the shell script alone.
+In a launch template, such a script takes the place of the one in this
+document.
 
 > **Newer GPUs (e.g. B300):** the default dcgm-exporter image (4.10.0, with
 > DCGM 4.8.0) covers B300 / p6-b300, so no setting is needed. To run a
@@ -683,7 +788,13 @@ That removes the rule, and no boot adds it again.
 **Important**: the IAM role name must start with `AWSPCS` or use path
 `/aws-pcs/` (PCS requirement for compute-node-group instance profiles).
 
-### Access Grafana
+Then open the dashboards: [Access Grafana](#access-grafana).
+
+## Access Grafana
+
+nginx on the head or login node serves the landing page and Grafana on
+port 443, with a self-signed certificate. Three ways lead there, and
+Grafana asks for a sign-in on each.
 
 **Option A — Public subnet (head/login node has a public IP):**
 
@@ -723,8 +834,9 @@ curl -sk --noproxy '*' -o /dev/null -w '%{http_code}\n' 'https://[::1]/grafana/a
 
 It prints `200` and `401`: the landing page, and Grafana's API, which
 answers only after a sign-in. Both print `000` on a release before v3.6,
-where nothing listened on port 443 over IPv6, and on a node where IPv6 is
-switched off.
+where nothing listened on port 443 over IPv6, on a node where IPv6 is
+switched off, and on a node whose kernel has no IPv6 address family
+(booted with `ipv6.disable=1`), where nginx listens on IPv4 only.
 
 The self-signed certificate will trigger a browser warning — click
 through it (the connection is still encrypted).
@@ -747,6 +859,38 @@ aws ssm start-session --target <instance-id> --region <region> \
 
 Then browse: `https://localhost:8443/grafana/`
 
+**Option C — SSH tunnel (users with SSH and without AWS credentials):**
+
+Cluster users who reach the head or login node with SSH can open the
+dashboards through an SSH tunnel. They need no AWS credentials, and the
+node needs no rule for port 443:
+
+```bash
+ssh -N -L 8443:127.0.0.1:443 <user>@<head-or-login-node>
+```
+
+Then browse: `https://localhost:8443/grafana/`
+
+- **The local port must be 8443.** Grafana's root URL is
+  `https://localhost:8443/grafana/` by default: Grafana's redirects and the
+  sign-in of [Cognito SSO](#optional-cognito-sso) go back to that address,
+  and on another port they fail.
+- **The tunnel is the user's own.** `-N` opens no shell, and Ctrl-C ends
+  the tunnel. The forward listens on the loopback addresses of the user's
+  machine only, which is OpenSSH's default. Don't add `-g` or a bind
+  address to `-L`: other machines could then use the tunnel.
+- **Grafana asks for a sign-in,** as on every other path. Give such users
+  an account of their own in Grafana, or set up
+  [Cognito SSO](#optional-cognito-sso), and keep the admin password to the
+  admins. Accounts made in Grafana live in its database on the node: a
+  replaced AWS PCS login node loses them, see
+  [What a replaced login node loses](#what-a-replaced-login-node-loses).
+- **Prometheus answers without a sign-in.** Through the tunnel, nginx sees
+  a client on the node itself, so `/prometheus/` answers, and
+  `/pushgateway/` when the [Pushgateway](#the-pushgateway) is on. That
+  gives a user with SSH to the node nothing new: Prometheus and the
+  Pushgateway answer every local account of the node on 127.0.0.1.
+
 **Retrieve the admin password.** On ParallelCluster, the parameter's name
 holds the cluster's name:
 
@@ -766,18 +910,13 @@ aws ssm get-parameter --region <region> \
 
 The parameter outlives the cluster, and a new cluster of the same name, on
 ParallelCluster, would keep the old password. Delete it when you delete the
-cluster, with `parallelcluster/<cluster-name>` or `pcs/<cluster-id>` for
-`<platform>/<cluster>`:
-
-```bash
-aws ssm delete-parameter --region <region> --name /<platform>/<cluster>/grafana/admin-password
-```
+cluster: [Uninstalling](#uninstalling) has the command.
 
 For access from the internet with a trusted certificate (ALB + ACM), see
 [docs/public-access.md](docs/public-access.md). It puts a gate in front of
 Grafana first: a load balancer that admits only your address ranges.
 
-### Optional: Cognito SSO
+## Optional: Cognito SSO
 
 Replace the local `admin` login with corporate SSO via an Amazon
 Cognito User Pool. Users sign in through Cognito's hosted UI; the
@@ -831,7 +970,7 @@ Grafana admin password (`GF_SECURITY_ADMIN_PASSWORD`) in their
 environment. Both run as Grafana's user in the Grafana container, which
 can read the secret files anyway.
 
-### Testing from a fork
+## Testing from a fork
 
 ```yaml
 # ParallelCluster
@@ -848,6 +987,95 @@ tmp="$(mktemp)" &&
 "scriptSource": {"scriptLocation": "https://raw.githubusercontent.com/<you>/aws-parallelcluster-monitoring/<tag-or-branch>/post-install.sh"},
 "arguments": ["--role", "login", "<tag-or-branch>", "<you>/aws-parallelcluster-monitoring"]
 ```
+
+## Upgrading
+
+A cluster keeps the release that it installed until you move it to
+another one: see "The version in these snippets" in the
+[ParallelCluster quickstart](#quickstart--parallelcluster). To move a
+cluster to this release:
+
+1. **The head node or the login node.** Run this release's upgrade
+   command on the node, as its default user. It is the command of this
+   release's section of [CHANGELOG.md](CHANGELOG.md):
+
+   ```bash
+   tmp="$(mktemp)" &&
+       curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
+       sudo bash "${tmp}" vNEXT
+   ```
+
+   It needs none of the node's options again: the installer saved them
+   (below). Behind a proxy, read the proxy line of the Upgrade entry of
+   v3.6 in [CHANGELOG.md](CHANGELOG.md), and
+   [Clusters behind a proxy](#clusters-behind-a-proxy).
+2. **Compute nodes.** Change the version in each queue's `Script` and
+   `Args`, or in the AWS PCS node groups' lifecycle action or user data,
+   as "The version in these snippets" says. Nodes that run keep their
+   release until they are replaced.
+
+From a release older than the one before this, read the Upgrade notes of
+every release in between too: each says what its own upgrade changes.
+
+To check the release that a head, login or compute node installed:
+
+```bash
+grep -m 1 '^## v' /opt/aws-parallelcluster-monitoring/CHANGELOG.md
+```
+
+It prints the heading of the installed release's section of
+CHANGELOG.md: `## vNEXT` and the date of the release, on a node that
+installed this release.
+
+**What an upgrade keeps:**
+
+- Prometheus's data, in the Docker volume `prometheus-data`, and
+  Grafana's database, in `grafana-data`: its users, their preferences and
+  the dashboards saved in Grafana.
+- The Grafana admin password, which stays in Parameter Store, and the
+  Cognito settings there.
+- nginx's TLS key and certificate, while the node's names and addresses
+  are the same.
+- The settings that earlier runs saved in
+  `/etc/aws-parallelcluster-monitoring/`:
+  - `prometheus.env`: the size cap of `--prometheus-retention-size`;
+  - `prometheus-memory.env`: the memory limit of
+    `--prometheus-memory-limit`;
+  - `pushgateway.env`: whether the Pushgateway runs (`--pushgateway`);
+  - `res.env`: the Amazon RES environment that RES discovery watches;
+  - `proxy.env`: the proxy;
+  - `dcgm-exporter.env`, on GPU compute nodes: the image of
+    `--dcgm-exporter-image` and the switch of `--no-gpu-profiling`;
+  - `pcs-node.env`, on AWS PCS: the node's role and its cluster and node
+    group.
+- The metadata rule of `--imds-root-only` on an AWS PCS login node, with
+  its unit.
+
+**What an upgrade replaces:** every file of the tree in
+`/opt/aws-parallelcluster-monitoring` that the new release has, so the
+changes that you made there by hand go, and the containers whose
+definition the new release changes, which its notes name.
+
+**What an upgrade leaves:** the files of the tree that the new release no
+longer has. From this release on, the source archive leaves out the tests,
+the CI files, `test-clusters/` and the screenshots of this README, and
+seven images of 2020 that no page showed are gone from `docs/`. An upgrade
+from an earlier release keeps that release's copies of them. Nothing of the
+stack reads them. To delete them, on the head, login or compute node, as
+its default user:
+
+```bash
+cd /opt/aws-parallelcluster-monitoring &&
+    sudo rm -rf .github cost/tests docs/screenshots prometheus/tests test-clusters tests \
+        docs/Costs.png docs/HeadNode.png docs/List.png docs/Login1.png docs/Login2.png docs/Logs.png docs/ParallelCluster.png
+```
+
+**Going back to an earlier release.** An earlier release's command, run
+over this one, is not supported: an earlier installer doesn't know the
+files and the settings of a later one. To go back, remove the stack from
+the node, as [Uninstalling](#uninstalling) says, then run the earlier
+release's upgrade command, which installs it from the start. The node then
+has none of the data and settings of before: pass the options again.
 
 ## Installer options
 
@@ -1228,15 +1456,17 @@ When you size the cap:
   5 seconds. On ParallelCluster 3.16.3 with Amazon Linux 2023, a c5.large
   compute node has 732 series, about 146 samples per second, and a
   g4dn.xlarge GPU node 864 series, about 173 samples per second.
-  node_exporter adds about 20 series per vCPU, so a node with 96 vCPUs has
-  about 2,600 series, about 520 samples per second. The head node and
-  Prometheus itself add about 400 samples per second. On a running cluster,
+  node_exporter adds about 22 series per vCPU: in our tests a c6i.large,
+  with 2 vCPUs, had 741 series, and a c7i.48xlarge, with 192 vCPUs, 4,921.
+  So a node with 96 vCPUs has about 2,800 series, about 560 samples per
+  second. The head node and Prometheus itself add about 400 samples per
+  second. On a running cluster,
   `rate(prometheus_tsdb_head_samples_appended_total[1h])` gives the samples
   per second, and `count by (instance_id) ({job="ec2_instances"})` the
   series of each node.
 - With these numbers, the default cap holds 24 hours for up to about 410
   c5.large compute nodes with a 12 GiB cap, and about 260 with an 8 GiB cap,
-  or for about 115 and 70 compute nodes with 96 vCPUs. For a larger cluster,
+  or for about 105 and 65 compute nodes with 96 vCPUs. For a larger cluster,
   give the head or login node a bigger root volume, so that the default cap,
   a quarter of the disk, grows with it (on ParallelCluster,
   `HeadNode/LocalStorage/RootVolume/Size`). Or set a larger cap, if the
@@ -1968,8 +2198,8 @@ Health** shows the desktops' GPU faults when its Fleet selector is on RES.
 | Platform | Slurm Source | Notes |
 |----------|-------------|-------|
 | ParallelCluster 3.14–3.16 | Native OpenMetrics (slurmctld:6820) when slurmctld serves them ([3.15 and later, `MetricsType` set](#native-slurm-metrics-parallelcluster-315-and-later)); rivosinc/prometheus-slurm-exporter otherwise | AL2023, Ubuntu 22.04/24.04, RHEL 9; Amazon Linux 2 only on 3.14–3.15 (ParallelCluster 3.16 dropped it). Validated live on 3.16.3 (AL2023, Ubuntu 24.04) |
-| AWS PCS (Slurm 25.11+) | Native OpenMetrics (slurmctld:6817) | AL2023 (PCS sample AMIs) and Ubuntu 22.04/24.04 PCS AMIs, such as the PCS-ready DLAMI (Ubuntu 24.04). Validated live on Slurm 25.11, and on 26.05 after an in-place upgrade. RHEL 10, Rocky Linux 10 and Ubuntu 26.04 on custom AMIs ([requirements](#rhel-10-rocky-linux-10-and-ubuntu-2604-on-aws-pcs)), validated live on Slurm 26.05 (x86_64). Both node group configurations: [standard configuration](#standard-configuration-node-lifecycle-actions) (node lifecycle actions) and [launch templates](#launch-template-configuration-user-data) (user data). Standard configuration validated live on Slurm 26.05 with login, CPU and GPU node groups on the PCS-ready DLAMI and a CPU node group on the AL2023 sample AMI. Clusters with IPv6 networking: Prometheus scrapes Slurm's metrics at the controller's IPv6 address, and nginx answers on port 443 over IPv6 as over IPv4 |
-| Amazon RES (VDI desktops) | n/a — not Slurm-managed | Add-on: desktops monitored as compute nodes via an existing ParallelCluster/PCS monitoring host; discovered by the `res:EnvironmentName` tag. Desktops on Amazon Linux 2023 and 2, RHEL 9, Rocky Linux 9, and Ubuntu 22.04 and 24.04 ([details](#2-run-the-exporters-on-the-res-desktops)). RES 2026.09 is its final release, which AWS supports until 2027-09-30: see [where Amazon RES stands](#monitoring-amazon-res-desktops) |
+| AWS PCS (Slurm 25.11+) | Native OpenMetrics (slurmctld:6817) | Validated live on Slurm 25.11, and on 26.05 after an in-place upgrade. Both node group configurations: [standard configuration](#standard-configuration-node-lifecycle-actions) (node lifecycle actions) and [launch templates](#launch-template-configuration-user-data) (user data). Standard configuration validated live on Slurm 26.05 with login, CPU and GPU node groups on the PCS-ready DLAMI and a CPU node group on the AL2023 sample AMI. Clusters with IPv6 networking: Prometheus scrapes Slurm's metrics at the controller's IPv6 address, and nginx answers on port 443 over IPv6 as over IPv4 |
+| Amazon RES (VDI desktops) | n/a — not Slurm-managed | Add-on: desktops monitored as compute nodes via an existing ParallelCluster/PCS monitoring host; discovered by the `res:EnvironmentName` tag ([details](#2-run-the-exporters-on-the-res-desktops)). RES 2026.09 is its final release, which AWS supports until 2027-09-30: see [where Amazon RES stands](#monitoring-amazon-res-desktops) |
 
 ParallelCluster 3.10–3.13 are past their AWS end-of-support date; see the
 [ParallelCluster support policy](https://docs.aws.amazon.com/parallelcluster/latest/ug/support-policy.html).
@@ -1980,6 +2210,51 @@ platforms, ParallelCluster's `Networking/Proxy` included: see
 [Network requirements](#network-requirements) for the hosts that the nodes
 need. A proxy that needs a user name or a password, and one that re-signs
 TLS, are not.
+
+### Operating systems and node roles
+
+Each cell of this table has one of three values:
+
+- **Validated** in a release: the newest release whose live validation ran
+  that operating system in that node role. The
+  [validation matrix](docs/validation-matrix.md) quotes the record of each
+  release.
+- **Accepted, not validated:** the installer accepts it, and no release
+  recorded a live run of it.
+- **Refused:** the installer stops before it installs Docker or the stack,
+  with `Unsupported OS: <id> <version>`.
+
+| Platform | Operating system | Head or login node | Compute node | GPU compute node | Notes |
+|---|---|---|---|---|---|
+| ParallelCluster | Amazon Linux 2023, x86_64 | Validated: vNEXT | Validated: vNEXT | Validated: vNEXT | GPU nodes with a Tesla T4 |
+| ParallelCluster | Amazon Linux 2023, x86_64, a kernel without the IPv6 address family | Validated: vNEXT | Accepted, not validated | Accepted, not validated | A kernel booted with `ipv6.disable=1`: nginx listens on IPv4 only. Compute nodes run no nginx |
+| ParallelCluster | Amazon Linux 2023, arm64 | Accepted, not validated | Accepted, not validated | Accepted, not validated | Graviton instances. [`build-ami.sh --arch arm64`](docs/custom-ami.md) builds a custom AMI for them |
+| ParallelCluster | Amazon Linux 2 | Validated: v3.4.4 | Accepted, not validated | Accepted, not validated | ParallelCluster 3.14 and 3.15 only. Amazon Linux 2 reached its end of support on 2026-06-30 |
+| ParallelCluster | Ubuntu 24.04 | Validated: v3.2 | Validated: v3.2 | Accepted, not validated | |
+| ParallelCluster | Ubuntu 22.04 | Accepted, not validated | Accepted, not validated | Accepted, not validated | |
+| ParallelCluster | RHEL 9 | Validated: v3.4.5 | Accepted, not validated | Accepted, not validated | |
+| ParallelCluster | Rocky Linux 9 | Accepted, not validated | Accepted, not validated | Accepted, not validated | |
+| ParallelCluster | RHEL 8, Rocky Linux 8 | Refused | Refused | Refused | |
+| AWS PCS | Amazon Linux 2023, x86_64 (the PCS sample AMI) | Validated: vNEXT | Validated: vNEXT | Accepted, not validated | |
+| AWS PCS | Ubuntu 24.04 | Validated: v3.1 | Validated: v3.1 | Validated: v3.5 | The PCS-ready DLAMI in v3.1. GPU nodes with a Tesla T4 |
+| AWS PCS | Ubuntu 22.04 | Accepted, not validated | Accepted, not validated | Accepted, not validated | |
+| AWS PCS | RHEL 10, Rocky Linux 10, Ubuntu 26.04 (custom AMIs) | Validated: v3.0 | Validated: v3.0 | Validated: v2.13 | x86_64, with a Tesla T4 on GPU nodes. [What the AMI must include](#rhel-10-rocky-linux-10-and-ubuntu-2604-on-aws-pcs) |
+| AWS PCS | RHEL 9, Rocky Linux 9, AlmaLinux 9, AlmaLinux 10, CentOS Stream 9, CentOS Stream 10 (custom AMIs) | Accepted, not validated | Accepted, not validated | Accepted, not validated | |
+| AWS PCS | RHEL 8, Rocky Linux 8, AlmaLinux 8 | Refused | Refused | Refused | |
+| Amazon RES | Amazon Linux 2023, Rocky Linux 9 | — | Validated: v3.6 | Accepted, not validated | Desktops, in the Compute node column. The validation ran the README's desktop command on EC2 instances that stood in for desktops: no release was validated in an Amazon RES environment |
+| Amazon RES | Amazon Linux 2, RHEL 9, Ubuntu 22.04, Ubuntu 24.04 | — | Accepted, not validated | Accepted, not validated | Desktops |
+| Amazon RES | RHEL 8 | — | Refused | Refused | Desktops. Windows desktops can't run the installer |
+
+Every other operating system is refused, such as Ubuntu 20.04 and Amazon
+Linux 1. arm64 is accepted, and not validated, on AWS PCS and on Amazon RES
+desktops. Two more cases:
+
+- **The login nodes of a ParallelCluster login node pool:** refused. The
+  installer knows the head node and the compute nodes of ParallelCluster,
+  and stops on any other node.
+- **An AWS PCS cluster with IPv6 networking, on a login node whose kernel
+  has no IPv6 address family:** not supported. The Slurm controller of
+  such a cluster has an IPv6 address only, so Prometheus can't reach it.
 
 ### RHEL 10, Rocky Linux 10 and Ubuntu 26.04 on AWS PCS
 
@@ -2022,6 +2297,226 @@ Not validated: arm64, Slurm 25.11 on these operating systems, GPUs other
 than the T4, in-place upgrades from v2.13, AlmaLinux 10 and CentOS
 Stream 10.
 
+## Troubleshooting
+
+**Where the install writes.** `post-install.sh` writes the installer's
+messages and its full command trace to
+`/var/log/parallelcluster-monitoring-install.log` on the node, which only
+root can read. Each run of `post-install.sh` starts the file anew. A run of
+`installer/install.sh` alone, as the commands of this README that change a
+setting do, prints its messages and doesn't write the file. To read the
+installer's last messages without the trace, as the node's default user:
+
+```bash
+sudo grep '^\[monitoring-install\]' /var/log/parallelcluster-monitoring-install.log | tail -n 20
+```
+
+After an install that succeeded, the last line is
+`[monitoring-install] Done.`. A line that starts with
+`[monitoring-install][WARN]` is a warning, and the line that ends a failed
+install starts with `[monitoring-install][ERROR]`. The output of
+`post-install.sh` itself, which downloads the tree before the installer
+runs, is where the platform puts the output of the node's script: on AWS
+PCS, the log of the node lifecycle action or the output of the user data,
+as [Failed installs on compute nodes](#failed-installs-on-compute-nodes)
+says.
+
+**A ParallelCluster cluster whose creation fails.** When the head node's
+install fails, the creation fails, and ParallelCluster deletes the head
+node with its log. To read the log, create the cluster again with
+`--rollback-on-failure false` added to the command of
+[Create the cluster](#create-the-cluster): ParallelCluster then keeps the
+head node after the failure. Delete the cluster once you have read the log.
+A compute node whose install fails is replaced:
+[Failed installs on compute nodes](#failed-installs-on-compute-nodes) says
+where its error shows, and how to let such a node join the cluster.
+
+**The lines that end an install on a head or login node,** after
+`[monitoring-install][ERROR]`:
+
+| The install ends with | What happened | What to do |
+|---|---|---|
+| `nginx is not serving https://127.0.0.1/ after 60 s; another process may hold port 80 or 443` | nginx didn't start, or doesn't answer. The lines above it list the listeners on ports 80 and 443, and nginx's last log lines | Stop the process that holds the port, or take it out of the image, and run the installer again. The installer stops `apache2` itself where it holds one of these ports |
+| `nginx did not apply this run's configuration: it still runs the configuration and the certificate that it had before (no new worker process within 10 s of the reload). Its log since the reload is above. When another process holds port 80 or 443, stop it and run the installer again` | nginx took the reload, and kept the configuration of before: for example, another process holds an address that the new configuration listens on. nginx's log since the reload, with its `[emerg]` lines, and the listeners on ports 80 and 443 are above the line | Stop that process and run the installer again. Until then nginx serves what it served before the run |
+| `nginx did not reload: it still runs the configuration and the certificate it started with. See 'docker logs nginx'` | nginx refused the reload | Read nginx's log, `sudo docker logs nginx` |
+| `These containers of the monitoring stack don't stay up: <containers>. …` | A container restarts or has exited | [Failed installs on compute nodes](#failed-installs-on-compute-nodes) has this line, with what to do |
+| A line that names the memory limit of Prometheus's container | The kernel may have stopped Prometheus at its memory limit | [Prometheus memory use](#prometheus-memory-use) |
+| `The monitoring stack's containers were not started or updated: <image> could not be pulled from <registry> (see 'Network requirements' in README.md)` | An image pull failed, after its attempts | The attempts and their messages are in [Failed installs on compute nodes](#failed-installs-on-compute-nodes), the hosts in [Network requirements](#network-requirements), and the proxy in [Clusters behind a proxy](#clusters-behind-a-proxy) |
+| `Unsupported OS: <id> <version>. Supported: …` | The operating system is not one that the installer accepts | [Supported platforms](#supported-platforms) |
+| `python3 3.7 or later is required on head/login nodes for the cost collector` | The installer couldn't install a `python3` of 3.7 or later from the operating system's repositories | Add one to the image, as `/usr/bin/python3` |
+
+**Lines about nginx's listeners that are no error.** Each install of a
+head or login node logs which address families nginx listens on:
+
+- `[monitoring-install] nginx listens on ports 80 and 443 over IPv4 and IPv6`
+  on a node whose kernel has the IPv6 address family, also where IPv6 is
+  switched off by a setting;
+- `[monitoring-install] This node's kernel has no IPv6 address family (booted with ipv6.disable=1, for example): nginx listens on ports 80 and 443 over IPv4 only`
+  on a kernel without it, where releases before this one didn't start
+  nginx. The node answers over IPv4 as any other;
+- `[monitoring-install][WARN] Could not tell whether this node's kernel has the IPv6 address family (python3 exited with <status>): nginx keeps its IPv6 listeners, and doesn't start on a kernel without that family`
+  when the installer's test of the address family fails in another way.
+
+On a node whose nginx container restarts in a loop, as on such a kernel
+before this release, the install also logs
+`[monitoring-install] The nginx container is restarting, as it does when nginx can't start: it is made again, so that it starts now with this run's configuration`.
+To see the line on the address families, and the error of a reload that
+didn't take effect, on the head or login node:
+
+```bash
+sudo grep -E '^\[monitoring-install\].*(nginx listens on ports 80 and 443|IPv6 address family|nginx did not apply)' /var/log/parallelcluster-monitoring-install.log
+```
+
+**More troubleshooting:** the Cluster Costs estimates in
+[docs/cost-estimates.md](docs/cost-estimates.md#troubleshooting), the Slurm
+panels in [docs/slurm-metrics.md](docs/slurm-metrics.md#troubleshooting),
+Cognito SSO in [cognito/README.md](cognito/README.md#troubleshooting),
+compute nodes in
+[Failed installs on compute nodes](#failed-installs-on-compute-nodes),
+Prometheus's memory in [Prometheus memory use](#prometheus-memory-use), and
+proxies in [Clusters behind a proxy](#clusters-behind-a-proxy).
+
+## Uninstalling
+
+No script of this project removes the stack: the steps below do, with
+commands that the nodes and the AWS CLI already have. Deleting the cluster
+removes its nodes and what the stack put on them: then step 4 is all that
+is left.
+
+1. **Take the stack out of the cluster's configuration,** so that no new
+   node installs it. On ParallelCluster, remove the monitoring
+   `CustomActions` of each queue and run `pcluster update-cluster`, as for
+   a change of version: see "The version in these snippets" in the
+   [ParallelCluster quickstart](#quickstart--parallelcluster). The head
+   node's `OnNodeConfigured` runs only when the cluster is created. On AWS
+   PCS, remove the script from each node group's lifecycle action or user
+   data. An update of the login node group replaces the login node, which
+   then comes up without the stack.
+2. **On the head node or the login node,** as its default user. The first
+   command removes the stack's containers, with Prometheus's and Grafana's
+   data, and their images. The loop stops and removes the stack's systemd
+   units, and the lines after it remove its files, its programs and its
+   group:
+
+   ```bash
+   sudo docker compose -f /opt/aws-parallelcluster-monitoring/compose/head.yml -p monitoring-head --profile pushgateway down --volumes --rmi all
+   for unit in grafana-password-refresh.timer grafana-password-refresh.service grafana-cognito-refresh.service \
+           prometheus-creds-refresh.timer prometheus-creds-refresh.service cluster-cost.timer cluster-cost.service \
+           slurm-snapshot.timer slurm-snapshot.service efa-metrics.timer efa-metrics.service slurm_exporter.service \
+           aws-parallelcluster-monitoring-imds.service; do
+       if [ -e "/etc/systemd/system/${unit}" ]; then
+           sudo systemctl disable --now "${unit}"
+           sudo rm -f "/etc/systemd/system/${unit}"
+       fi
+   done
+   sudo systemctl daemon-reload
+   if [ -e /etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf ]; then
+       sudo rm -f /etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf
+       sudo systemctl daemon-reload
+       sudo systemctl restart docker
+   fi
+   sudo rm -rf /opt/aws-parallelcluster-monitoring /etc/aws-parallelcluster-monitoring /var/lib/aws-parallelcluster-monitoring \
+       /var/lib/prometheus/node-exporter /run/aws-parallelcluster-monitoring /run/grafana-secrets /run/prometheus-ec2-creds \
+       /etc/tmpfiles.d/aws-parallelcluster-monitoring.conf /var/log/parallelcluster-monitoring-install.log \
+       /usr/local/bin/refresh-grafana-password.sh /usr/local/bin/refresh-grafana-cognito.sh \
+       /usr/local/bin/refresh-ec2-credentials.sh /usr/local/bin/monitoring-imds-root-only.sh /usr/local/bin/efa-metrics.sh \
+       /usr/local/bin/cluster-cost-collector /usr/local/bin/slurm-snapshot /usr/bin/prometheus-slurm-exporter
+   sudo rmdir --ignore-fail-on-non-empty /var/lib/prometheus
+   if getent group monitoring-creds >/dev/null; then sudo groupdel monitoring-creds; fi
+   if getent passwd monitoring-grafana >/dev/null; then sudo userdel monitoring-grafana; fi
+   if getent group monitoring-grafana >/dev/null; then sudo groupdel monitoring-grafana; fi
+   ```
+
+   The stop of `aws-parallelcluster-monitoring-imds.service`, on an AWS
+   PCS login node with `--imds-root-only`, removes the firewall rule of
+   the metadata service. Docker restarts only on a node where the
+   installer gave the Docker daemon a proxy, and then restarts the node's
+   other containers too. The account `monitoring-grafana` exists only
+   where the installer made it, on Amazon Linux 2.
+3. **On a compute node or an Amazon RES desktop that keeps running,** as
+   its default user:
+
+   ```bash
+   if sudo docker inspect nvidia-dcgm >/dev/null 2>&1; then compose=compute.gpu.yml; else compose=compute.yml; fi
+   sudo docker compose -f "/opt/aws-parallelcluster-monitoring/compose/${compose}" -p monitoring-compute down --rmi all
+   for unit in efa-metrics.timer efa-metrics.service; do
+       if [ -e "/etc/systemd/system/${unit}" ]; then
+           sudo systemctl disable --now "${unit}"
+           sudo rm -f "/etc/systemd/system/${unit}"
+       fi
+   done
+   sudo systemctl daemon-reload
+   if [ -e /etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf ]; then
+       sudo rm -f /etc/systemd/system/docker.service.d/aws-parallelcluster-monitoring-proxy.conf
+       sudo systemctl daemon-reload
+       sudo systemctl restart docker
+   fi
+   sudo rm -rf /opt/aws-parallelcluster-monitoring /etc/aws-parallelcluster-monitoring /var/lib/prometheus/node-exporter \
+       /var/log/parallelcluster-monitoring-install.log /usr/local/bin/efa-metrics.sh
+   sudo rmdir --ignore-fail-on-non-empty /var/lib/prometheus
+   ```
+
+   The first line picks the GPU node's file where dcgm-exporter runs. A
+   compute node that the cluster launches comes up without the stack once
+   step 1 is done.
+4. **In the account,** from your workstation, once the cluster is deleted:
+   - The Grafana admin password, which outlives the cluster. With
+     `parallelcluster/<cluster-name>` or `pcs/<cluster-id>` for
+     `<platform>/<cluster>`:
+
+     ```bash
+     aws ssm delete-parameter --region <region> --name /<platform>/<cluster>/grafana/admin-password
+     ```
+
+   - With [Cognito SSO](#optional-cognito-sso), its parameter, as
+     [Disabling Cognito](cognito/README.md#disabling-cognito) says, and the
+     app client that `cognito/setup-grafana-client.sh` created in your user
+     pool.
+   - The IAM policies. On AWS PCS, detach the login node's policy from the
+     login node's role first:
+
+     ```bash
+     aws iam detach-role-policy --role-name <login-node-role> \
+         --policy-arn arn:aws:iam::<account-id>:policy/pcs-monitoring-<cluster-name>
+     ```
+
+     Then delete each policy, with `pcluster-monitoring-<cluster-name>` on
+     ParallelCluster and `pcs-monitoring-<cluster-name>` on AWS PCS for
+     `<policy-name>`, and with `pcluster-monitoring-compute-nodes` once no
+     queue or node group of any cluster uses it. A policy that got a new
+     version, as the notes of v3.4.5 say, keeps its earlier versions, and
+     IAM deletes a policy only without them: the loop deletes them first.
+
+     ```bash
+     policy=arn:aws:iam::<account-id>:policy/<policy-name>
+     for version in $(aws iam list-policy-versions --policy-arn "${policy}" --query 'Versions[?!IsDefaultVersion].VersionId' --output text); do
+         aws iam delete-policy-version --policy-arn "${policy}" --version-id "${version}"
+     done
+     aws iam delete-policy --policy-arn "${policy}"
+     ```
+
+   - The load balancer of [docs/public-access.md](docs/public-access.md),
+     as its Cleanup section says.
+   - The custom AMIs of `parallelcluster-setup/build-ami.sh`, with
+     `pcluster delete-image`, and the S3 bucket of the
+     [offline boot mode](docs/custom-ami.md#offline-boot-mode).
+   - ParallelCluster's own log group of the cluster,
+     `/aws/parallelcluster/<cluster-name>-<creation time>`, when the
+     cluster keeps it: its `Monitoring/Logs/CloudWatch/DeletionPolicy`
+     decides. In our tests, a node that was still shutting down sometimes
+     created the log group again after the cluster's deletion: look for it
+     once the deletion is done.
+
+**What stays on purpose,** because the node or other software may use
+it: Docker and the Docker Compose plugin, the NVIDIA Container Toolkit on
+GPU nodes with its runtime in Docker's configuration, `jq` and `python3`,
+the default user's membership of the `docker` group, and `apache2` or
+`cockpit.socket`, which the installer stopped and disabled where they held
+its ports. Remove them with the operating system's package manager, or
+enable such a service again, when you no longer need them. The image of
+`--dcgm-exporter-image` stays too, where a GPU node got one: Compose
+removes the pinned image only.
+
 ## Architecture
 
 ```
@@ -2062,7 +2557,7 @@ Images are pinned in `compose/*.yml` and never use `latest`: every image names a
 
 ## Security
 
-- **Grafana password**: random 32-char hex, stored in SSM Parameter Store (SecureString). The first install creates it; the installer hands it to the AWS CLI in a file that only root can read, never on a command line. With the policies of [iam/README.md](iam/README.md), the node's role can't overwrite or delete it. The parameter outlives the cluster — see [Access Grafana](#access-grafana) for the command that deletes it
+- **Grafana password**: random 32-char hex, stored in SSM Parameter Store (SecureString). The first install creates it; the installer hands it to the AWS CLI in a file that only root can read, never on a command line. With the policies of [iam/README.md](iam/README.md), the node's role can't overwrite or delete it. The parameter outlives the cluster — see [Uninstalling](#uninstalling) for the command that deletes it
 - **Who can read the Grafana admin password and the Cognito settings**: both stay in Parameter Store, as SecureStrings under the account's default key, which asks for no KMS permission. They can be read:
   - **On a ParallelCluster head node**, through the node's role, by root, ParallelCluster's administrative user and the cluster's default user, to whom `Imds.Secured` limits the role; by the three containers that hold the role's credentials (Prometheus, cloudwatch-exporter and Grafana); and by the Grafana container through its files in `/run/grafana-secrets`, which belong to root and to a group that only that container has.
   - **On compute nodes**, by no process when the queue or node group has the compute nodes' policy or no policy, and by every Slurm job when it has `AmazonSSMManagedInstanceCore` or the head node's policy (see **Queue roles** below).
@@ -2076,7 +2571,7 @@ Images are pinned in `compose/*.yml` and never use `latest`: every image names a
 - **Outbound connections from Grafana**: Grafana sends no usage reports to grafana.com and checks for no newer version of itself or of its plugins. Of the five apps that Grafana 13 downloads by itself, it downloads one: Metrics Drilldown, at the fixed version 3.4.0, from grafana.com, when it first starts on a new data volume. In our tests, Grafana looked up grafana.com and storage.googleapis.com for that download, and neither name afterwards. It doesn't load the other four
 - **Prometheus's API**: answers no cross-origin request. Prometheus sends no CORS header, so a web page of another origin can't read `/prometheus/` through the browser of someone who has the port forward open
 - **IMDS**: works with `Imds.Secured=true` via credential sidecar: a root timer writes the instance role's credentials to tmpfs, readable only by root and the monitoring containers, which read them through `credential_process`. Each container reads them again when its credentials expire, so a new key needs no restart — see [docs/imds-secured-design.md](docs/imds-secured-design.md)
-- **Network**: on the head/login node, Prometheus, the Pushgateway (when it is on), the Slurm exporter (when used) and cloudwatch-exporter listen on 127.0.0.1, Grafana serves HTTP only on a Unix socket, and only nginx (80/443) and node_exporter (9100) listen on the network, on the node's IPv4 and IPv6 addresses. The socket is in `/run/aws-parallelcluster-monitoring/grafana/`, where only root and Grafana's user (uid 472) can write, so no other local account can create or replace it. nginx serves the landing page and `/grafana/`, proxied to that socket, to every client, and `/prometheus/` only to local clients (the node itself, at 127.0.0.1 or ::1, and SSM port forwarding), as it does `/pushgateway/` when the Pushgateway is on; it proxies no other path. It answers an IPv6 client as it answers an IPv4 client. Which clients reach the node's ports is the choice of its security groups, where IPv4 and IPv6 sources have separate rules: keep port 443 to the address ranges that your users come from, and never admit `0.0.0.0/0` or `::/0` on it — see [Access Grafana](#access-grafana). Compute nodes run node_exporter (9100) and, on GPU nodes, dcgm-exporter (9400), which Prometheus scrapes over the network
+- **Network**: on the head/login node, Prometheus, the Pushgateway (when it is on), the Slurm exporter (when used) and cloudwatch-exporter listen on 127.0.0.1, Grafana serves HTTP only on a Unix socket, and only nginx (80/443) and node_exporter (9100) listen on the network, on the node's IPv4 and IPv6 addresses, or on IPv4 only on a node whose kernel has no IPv6 address family. The socket is in `/run/aws-parallelcluster-monitoring/grafana/`, where only root and Grafana's user (uid 472) can write, so no other local account can create or replace it. nginx serves the landing page and `/grafana/`, proxied to that socket, to every client, and `/prometheus/` only to local clients (the node itself, at 127.0.0.1 or ::1, and SSM port forwarding), as it does `/pushgateway/` when the Pushgateway is on; it proxies no other path. It answers an IPv6 client as it answers an IPv4 client. Which clients reach the node's ports is the choice of its security groups, where IPv4 and IPv6 sources have separate rules: keep port 443 to the address ranges that your users come from, and never admit `0.0.0.0/0` or `::/0` on it — see [Access Grafana](#access-grafana). Compute nodes run node_exporter (9100) and, on GPU nodes, dcgm-exporter (9400), which Prometheus scrapes over the network
 - **Local accounts on head and login nodes**: Prometheus (127.0.0.1:9090), the Pushgateway (127.0.0.1:9091, when it is on), cloudwatch-exporter (127.0.0.1:9106) and the Slurm exporter (127.0.0.1:9092, on ParallelCluster without native metrics) trust every process on the node. Each port is free while its service restarts, at an image upgrade, a Docker restart or a crash, and a local process could listen there and answer in its place. The same holds for node_exporter's port 9100 — see [docs/cost-estimates.md](docs/cost-estimates.md#who-can-see-the-figures-and-who-can-change-them). Prometheus scrapes these services at 127.0.0.1, the address where they listen, and not by the name `localhost`, which leads to `[::1]` first where `/etc/hosts` maps it there too. The Pushgateway is off by default: then nothing of the stack listens on port 9091, Prometheus has no scrape job for it and nginx no route to it, so a local process that listens there reaches neither. When it is on (`--pushgateway=on`), it takes pushes from every local account and every SSM port-forwarding client, under any labels. Prometheus drops pushed series named `slurm_*`, `cluster_cost_*`, `cluster:*`, `aws_efs_*`, `aws_fsx_*`, `node_textfile_*`, `aws_parallelcluster_monitoring_*` or `up`, so a push can't add to the Slurm, cost and storage panels, the recording rules or the alerts. It keeps the others, per-node names (`node_*`, `DCGM_*`) included, so a push can still add series to the panels that read node and GPU metrics
 - **Scrape targets on compute nodes and RES desktops**: these nodes run software that the stack doesn't control, and any process there, a Slurm job included, can listen on a scraped port while its exporter doesn't: port 9400 on a node without a GPU, port 9400 of a GPU node in the seconds after a reboot, before dcgm-exporter listens, and port 9100 where node_exporter isn't running. So Prometheus keeps from these targets only what an exporter serves about its own node. From port 9400 it keeps `DCGM_*` series and nothing else. From port 9100 it keeps everything except the names that only the monitoring node may supply: `slurm_*`, `cluster_cost_*`, `cluster:*`, `aws_efs_*` and `aws_fsx_*`. The ParallelCluster head node's own node_exporter keeps every name. Such a process can therefore still serve `DCGM_*` series from port 9400, or the node's own series from port 9100, under that node's labels, and they reach the panels that read node and GPU metrics, on Cluster Summary too. It can't add to the Slurm, cost and storage panels or to the recording rules, and of these targets the three alerts read only a compute node's port 9100, so it can raise them only for its own node. If you export your own series from compute nodes or RES desktops, for example through node_exporter's textfile collector, name them outside those five families: Prometheus now drops them otherwise. Prometheus refuses a scrape of a compute node or a RES desktop that holds more than 50,000 samples, or whose body is over 10 MB: it stores nothing of that scrape, the target shows as down, and for a compute node's port 9100 `ComputeNodeNotMonitored` fires after 15 minutes. A node with 192 vCPUs sends about 4,900 samples. The limit keeps one scrape from carrying millions of series. It doesn't bound what Prometheus holds over time: a target can still send up to 50,000 new series at every scrape, every 5 seconds. The head or login node's own targets have no such limit. On ParallelCluster, AWS principals that can tag instances decide what is scraped as a compute node or as the head node; the role that ParallelCluster 3.16 gives compute nodes can't tag
 - **Queue roles**: every Slurm job can use its compute node's role, because the instance metadata service answers every process there. Keep the head node's policy and `AmazonSSMManagedInstanceCore` off ParallelCluster queues and AWS PCS compute node groups: the managed policy lets any job read the Grafana admin password and the Cognito settings. For SSM access, use the policy of [iam/monitoring-compute-node-policy.json](iam/monitoring-compute-node-policy.json), which allows Session Manager and Run Command and denies those parameters; a queue or node group that needs the managed policy for other Systems Manager features gets both policies, and the deny still holds — see [iam/README.md](iam/README.md#compute-nodes)
@@ -2096,6 +2591,8 @@ Images are pinned in `compose/*.yml` and never use `latest`: every image names a
 - [Slurm metrics on ParallelCluster and AWS PCS: native metrics, the Slurm exporter and the Slurm snapshot](docs/slurm-metrics.md)
 - [Cognito SSO setup](cognito/README.md)
 - [Running the tests](tests/README.md)
+- [What each release was validated on](docs/validation-matrix.md)
+- [How a release is made](RELEASING.md)
 - [Reporting a security issue](SECURITY.md)
 
 ## Roadmap
