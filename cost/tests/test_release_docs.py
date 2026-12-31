@@ -3700,8 +3700,8 @@ class ParallelClusterVersionsDocsTest(unittest.TestCase):
         prose = self.prose(SLURM_METRICS)
         self.assertIn("Validated with Amazon Linux 2023, Ubuntu 24.04 and RHEL 9 head nodes on ParallelCluster 3.16.3 "
                       "(Slurm 25.11.8), and with v3.6 after its release on ParallelCluster 3.16.4 (Slurm 25.11.9), "
-                      "there also with Ubuntu 22.04 through [the switch](#enable-native-metrics), and with vNEXT on "
-                      "an arm64 head node with Amazon Linux 2023: the notes of vNEXT in "
+                      "there also with Ubuntu 22.04 through [the switch](#enable-native-metrics), and with v3.6.2 on "
+                      "an arm64 head node with Amazon Linux 2023: the notes of v3.6.2 in "
                       "[CHANGELOG.md](../CHANGELOG.md) say what ran. Not validated: ParallelCluster 3.15, a cluster "
                       "created with `MetricsType` on Ubuntu 22.04,", prose)
         self.assertIn("Slurm 25.11.8 has no setting that exempts the metrics, and no change of 25.11.9, which "

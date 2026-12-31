@@ -25,7 +25,7 @@ its validation ran, on which versions of ParallelCluster and Slurm, and
 what it didn't validate live. A row names the operating system as the
 README's table does.
 
-## vNEXT
+## v3.6.2
 
 Recorded in the notes of this release in [CHANGELOG.md](../CHANGELOG.md),
 under Validation:
@@ -75,7 +75,7 @@ Validation:
 | AWS PCS | Amazon Linux 2023, x86_64 (the PCS sample AMI) | compute node | "The compute nodes ran this release's installer at their first boot: a c6i.xlarge from a launch template" |
 | Amazon RES | Amazon Linux 2023, Rocky Linux 9 | desktop | "two stand-in instances, installed with the README's command for an Amazon RES desktop: one with Rocky Linux 9.9, and one with Amazon Linux 2023 behind the proxy" |
 
-Recorded in the notes of vNEXT in [CHANGELOG.md](../CHANGELOG.md), under
+Recorded in the notes of v3.6.2 in [CHANGELOG.md](../CHANGELOG.md), under
 Documentation: v3.6 was validated live on these operating systems after
 its release, on ParallelCluster 3.16.4. That validation also ran Amazon
 Linux 2023, whose rows are above.

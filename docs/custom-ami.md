@@ -74,7 +74,7 @@ parallelcluster-setup/build-ami.sh --type cpu --os alinux2023 --region us-east-1
 
 It uses the templates [`build-image-cpu.yaml`](../parallelcluster-setup/build-image-cpu.yaml) / [`build-image-gpu.yaml`](../parallelcluster-setup/build-image-gpu.yaml). The manual steps below explain what it does and how to customize the build. Either way, continue at Step 5 to use the resulting AMI.
 
-The build runs on an instance of the AMI's architecture. With `--arch x86_64`, the default, that is the template's `InstanceType`: `c5.xlarge` for a CPU AMI and `g4dn.xlarge` for a GPU AMI. With `--arch arm64` it is `c7g.xlarge` for a CPU AMI and `g5g.xlarge` for a GPU AMI. `--instance-type <type>` names another one, for example when that type has no capacity in your Region. The script prints the type next to the base AMI. A cluster's head node and compute nodes have one architecture, so an arm64 AMI is for the compute nodes of a cluster whose head node is arm64 too. With vNEXT on ParallelCluster 3.16.4, the arm64 CPU build took 30 minutes on a `c7g.xlarge`, and the install of a `c7g.large` compute node from its AMI ended 188 s after the node's launch, with no package-manager call and no image pull. The arm64 GPU build passed ParallelCluster's dry run only.
+The build runs on an instance of the AMI's architecture. With `--arch x86_64`, the default, that is the template's `InstanceType`: `c5.xlarge` for a CPU AMI and `g4dn.xlarge` for a GPU AMI. With `--arch arm64` it is `c7g.xlarge` for a CPU AMI and `g5g.xlarge` for a GPU AMI. `--instance-type <type>` names another one, for example when that type has no capacity in your Region. The script prints the type next to the base AMI. A cluster's head node and compute nodes have one architecture, so an arm64 AMI is for the compute nodes of a cluster whose head node is arm64 too. With v3.6.2 on ParallelCluster 3.16.4, the arm64 CPU build took 30 minutes on a `c7g.xlarge`, and the install of a `c7g.large` compute node from its AMI ended 188 s after the node's launch, with no package-manager call and no image pull. The arm64 GPU build passed ParallelCluster's dry run only.
 
 The image's ID is `monitoring-compute-<type>-<os>`, whatever the architecture, and ParallelCluster refuses an ID that is in use. `--image-id <id>` names another one: the arm64 example above needs it when the image of the first example exists.
 
@@ -92,9 +92,9 @@ Note the `amiId` returned for your OS (e.g. `ami-0123456789abcdef0`) — you'll 
 
 The build configuration references the component script by an `https` or `s3` URL.
 
-- **Simplest:** reference the raw file of this release, `vNEXT`, from this repository. A release tag can't be moved, so the build always runs the same script. The script installs the monitoring release that `latest` names when the AMI is built, which Step 4's log prints; a node whose `Args` name that release starts its containers from the baked images, and a node whose `Args` name another release downloads that release's tree and pulls the images that differ:
+- **Simplest:** reference the raw file of this release, `v3.6.2`, from this repository. A release tag can't be moved, so the build always runs the same script. The script installs the monitoring release that `latest` names when the AMI is built, which Step 4's log prints; a node whose `Args` name that release starts its containers from the baked images, and a node whose `Args` name another release downloads that release's tree and pulls the images that differ:
   ```
-  https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/parallelcluster-setup/build-custom-ami-component.sh
+  https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/parallelcluster-setup/build-custom-ami-component.sh
   ```
 - **Recommended for production:** upload a copy to your own S3 bucket so the build is reproducible and unaffected by upstream changes:
   ```bash
@@ -117,7 +117,7 @@ Build:
     Enabled: false
   Components:
     - Type: script
-      Value: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/parallelcluster-setup/build-custom-ami-component.sh
+      Value: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/parallelcluster-setup/build-custom-ami-component.sh
 ```
 
 For a **GPU** compute-node AMI, build on a GPU instance so the component installs the NVIDIA Container Toolkit and pre-pulls `dcgm-exporter`. You can also let ParallelCluster install the NVIDIA GPU driver/CUDA into the AMI:
@@ -133,7 +133,7 @@ Build:
       Enabled: true                    # installs the NVIDIA GPU driver + CUDA
   Components:
     - Type: script
-      Value: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/parallelcluster-setup/build-custom-ami-component.sh
+      Value: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/parallelcluster-setup/build-custom-ami-component.sh
 ```
 
 > **If you host the script in your own S3 bucket**, grant the build instance read access:

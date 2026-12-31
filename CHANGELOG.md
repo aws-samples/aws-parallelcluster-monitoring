@@ -1,6 +1,6 @@
 # Changelog
 
-## vNEXT — YYYY-MM-DD
+## v3.6.2 — 2026-12-31
 
 A fix release, and the sections that the README lacked. nginx starts on a
 head or login node whose kernel has no IPv6 address family, as one booted
@@ -46,8 +46,8 @@ whose reload of nginx doesn't take effect now fails.
 
   ```bash
   tmp="$(mktemp)" &&
-      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-      sudo bash "${tmp}" vNEXT
+      curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/post-install.sh -o "${tmp}" &&
+      sudo bash "${tmp}" v3.6.2
   ```
 
   From the release before this one, it recreates the `grafana` container,
@@ -59,7 +59,7 @@ whose reload of nginx doesn't take effect now fails.
   restarts in a loop, as on a kernel without the IPv6 address family, the
   upgrade makes the nginx container again. From an earlier release, the
   Upgrade notes of the releases in between apply too. `latest` resolves to
-  vNEXT once it is released.
+  v3.6.2 once it is released.
 - **A head or login node whose kernel has no IPv6 address family didn't
   install.** On a kernel booted with `ipv6.disable=1`, as some hardened
   images are, no program can open a socket of the IPv6 address family.
@@ -781,7 +781,7 @@ whose reload of nginx doesn't take effect now fails.
   `.github/ci/identifiers-allowed.txt` lists the value. Use the made-up
   values that the list holds where one fits.
 - **New clusters:** use the snippets of this release's README, which name
-  `vNEXT` in both the Script URL and Args, or `latest` to follow the
+  `v3.6.2` in both the Script URL and Args, or `latest` to follow the
   newest release.
 - **Running clusters:** run the upgrade under Fixed on the ParallelCluster
   head node or the AWS PCS login node. Compute nodes keep working on the
@@ -874,7 +874,7 @@ nodes were c6i.large, and c7g.large on arm64:
 The commands of these notes, and the commands that this release adds to the
 README and the docs or changes there, ran as printed, by the cluster's
 default user on the nodes and from a workstation for the AWS CLI,
-`pcluster` and git commands, with the branch under test in place of vNEXT
+`pcluster` and git commands, with the branch under test in place of v3.6.2
 and the placeholders replaced. On the nodes they ran through AWS Systems
 Manager Run Command, and in a Session Manager session or over SSH from the
 cluster's compute node where a check below says so. The Verify and Check

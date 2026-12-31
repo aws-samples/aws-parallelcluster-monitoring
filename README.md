@@ -181,9 +181,9 @@ SSM:
 HeadNode:
   CustomActions:
     OnNodeConfigured:
-      Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
+      Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/post-install.sh
       Args:
-        - vNEXT
+        - v3.6.2
   Iam:
     AdditionalIamPolicies:
       - Policy: arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
@@ -193,9 +193,9 @@ Scheduling:
     - Name: <queue-name>
       CustomActions:
         OnNodeConfigured:
-          Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
+          Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/post-install.sh
           Args:
-            - vNEXT
+            - v3.6.2
       Iam:
         AdditionalIamPolicies:
           - Policy: arn:aws:iam::<account-id>:policy/pcluster-monitoring-compute-nodes
@@ -234,7 +234,7 @@ then names the node. See
 > also need `Iam/S3Access` to the bucket that holds their `post-install.sh`.
 
 > **The version in these snippets.** Every snippet of this README names
-> one release, `vNEXT`, in two places: in the address of `post-install.sh`
+> one release, `v3.6.2`, in two places: in the address of `post-install.sh`
 > and as its argument. The script and the tree that it installs then come
 > from that release, and every node installs it at every boot. A release
 > tag can't be moved, and the tag and the files of a release are locked
@@ -440,9 +440,9 @@ actions**, choose **Add script**, then **Add via HTTPS**:
 | Field | Login node group | Compute node groups |
 |---|---|---|
 | Node stage | `nodeBootstrapped` | `nodeBootstrapped` |
-| Script location | `https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh` | the same |
+| Script location | `https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/post-install.sh` | the same |
 | Name | `aws-parallelcluster-monitoring` | the same |
-| Arguments | `--role`, `login`, `vNEXT` | `vNEXT` |
+| Arguments | `--role`, `login`, `v3.6.2` | `v3.6.2` |
 | Error handling behavior | `TERMINATE` | `TERMINATE` |
 | Execution policy | `FIRST_BOOT_ONLY` | `FIRST_BOOT_ONLY` |
 
@@ -462,9 +462,9 @@ With the AWS CLI, save the login node group's settings as
       {
         "name": "aws-parallelcluster-monitoring",
         "scriptSource": {
-          "scriptLocation": "https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh"
+          "scriptLocation": "https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/post-install.sh"
         },
-        "arguments": ["--role", "login", "vNEXT"],
+        "arguments": ["--role", "login", "v3.6.2"],
         "onError": "TERMINATE",
         "executionPolicy": "FIRST_BOOT_ONLY"
       }
@@ -482,9 +482,9 @@ and the compute node groups' settings as `monitoring-compute.json`:
       {
         "name": "aws-parallelcluster-monitoring",
         "scriptSource": {
-          "scriptLocation": "https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh"
+          "scriptLocation": "https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/post-install.sh"
         },
-        "arguments": ["vNEXT"],
+        "arguments": ["v3.6.2"],
         "onError": "TERMINATE",
         "executionPolicy": "FIRST_BOOT_ONLY"
       }
@@ -601,8 +601,8 @@ Content-Type: text/x-shellscript; charset="us-ascii"
 
 #!/bin/bash
 tmp="$(mktemp)" &&
-    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-    bash "${tmp}" vNEXT
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" v3.6.2
 
 --==BOUNDARY==--
 ```
@@ -740,7 +740,7 @@ these secrets protect nothing there.
 
 **To let only root use the role, pass `--imds-root-only`** to
 `post-install.sh` on the login node: in the node lifecycle action's
-arguments, as `["--role", "login", "vNEXT", "--imds-root-only"]`, or after
+arguments, as `["--role", "login", "v3.6.2", "--imds-root-only"]`, or after
 the version in the user data. It is off by default. The installer then adds
 a firewall rule, the one that
 [Limit access to the Instance Metadata Service](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-metadata-limiting-access.html)
@@ -1019,8 +1019,8 @@ cluster to this release:
 
    ```bash
    tmp="$(mktemp)" &&
-       curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-       sudo bash "${tmp}" vNEXT
+       curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/post-install.sh -o "${tmp}" &&
+       sudo bash "${tmp}" v3.6.2
    ```
 
    Run it over SSH, from Session Manager or through Run Command. It needs
@@ -1043,7 +1043,7 @@ grep -m 1 '^## v' /opt/aws-parallelcluster-monitoring/CHANGELOG.md
 ```
 
 It prints the first release heading of the CHANGELOG that the node's last
-install or upgrade unpacked: `## vNEXT` and the date of the release, once
+install or upgrade unpacked: `## v3.6.2` and the date of the release, once
 this release's tree is on the node. `post-install.sh` unpacks the tree
 before the installer runs, so the command names the new release also after
 an upgrade whose installer ended with an error. Whether the install
@@ -1082,7 +1082,7 @@ changes that you made there by hand go, and the containers whose
 definition the new release changes, which its notes name.
 
 **What an upgrade leaves:** the files of the tree that the new release no
-longer has. From vNEXT on, the source archive leaves out the tests, the CI
+longer has. From v3.6.2 on, the source archive leaves out the tests, the CI
 files, `test-clusters/` and the screenshots of this README. Seven
 images of 2020 that no page showed are gone from `docs/`, and so is
 `parallelcluster-setup/pcluster-template.config`, an example configuration
@@ -1360,9 +1360,9 @@ ParallelCluster, in each `SlurmQueue`:
 ```yaml
 CustomActions:
   OnNodeConfigured:
-    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
+    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/post-install.sh
     Args:
-      - vNEXT
+      - v3.6.2
       - --compute-failure=continue
 ```
 
@@ -1371,7 +1371,7 @@ AWS PCS, in the compute node groups' node lifecycle action
 [standard configuration](#standard-configuration-node-lifecycle-actions)):
 
 ```json
-"arguments": ["vNEXT", "--compute-failure=continue"]
+"arguments": ["v3.6.2", "--compute-failure=continue"]
 ```
 
 AWS PCS, compute node user data:
@@ -1379,8 +1379,8 @@ AWS PCS, compute node user data:
 ```bash
 #!/bin/bash
 tmp="$(mktemp)" &&
-    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-    bash "${tmp}" vNEXT --compute-failure=continue
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" v3.6.2 --compute-failure=continue
 ```
 
 ### Installed versions
@@ -1467,9 +1467,9 @@ ParallelCluster, under `HeadNode`:
 ```yaml
 CustomActions:
   OnNodeConfigured:
-    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
+    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/post-install.sh
     Args:
-      - vNEXT
+      - v3.6.2
       - --prometheus-retention-size=20GB
 ```
 
@@ -1478,8 +1478,8 @@ AWS PCS, login node user data:
 ```bash
 #!/bin/bash
 tmp="$(mktemp)" &&
-    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-    bash "${tmp}" vNEXT --prometheus-retention-size=20GB
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" v3.6.2 --prometheus-retention-size=20GB
 ```
 
 To change it on a running head or login node:
@@ -1584,9 +1584,9 @@ ParallelCluster, under `HeadNode`:
 ```yaml
 CustomActions:
   OnNodeConfigured:
-    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
+    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/post-install.sh
     Args:
-      - vNEXT
+      - v3.6.2
       - --prometheus-memory-limit=6GB
 ```
 
@@ -1595,7 +1595,7 @@ AWS PCS, in the login node group's node lifecycle action
 [standard configuration](#standard-configuration-node-lifecycle-actions)):
 
 ```json
-"arguments": ["--role", "login", "vNEXT", "--prometheus-memory-limit=6GB"]
+"arguments": ["--role", "login", "v3.6.2", "--prometheus-memory-limit=6GB"]
 ```
 
 AWS PCS, login node user data:
@@ -1603,8 +1603,8 @@ AWS PCS, login node user data:
 ```bash
 #!/bin/bash
 tmp="$(mktemp)" &&
-    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-    bash "${tmp}" vNEXT --prometheus-memory-limit=6GB
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" v3.6.2 --prometheus-memory-limit=6GB
 ```
 
 To change it on a running head or login node:
@@ -1827,7 +1827,7 @@ where the node can't reach GitHub without the proxy, host `post-install.sh`
 in Amazon S3, as for every lifecycle script stored there:
 
 ```json
-"arguments": ["--role", "login", "vNEXT", "--proxy=http://<proxy>:<port>"]
+"arguments": ["--role", "login", "v3.6.2", "--proxy=http://<proxy>:<port>"]
 ```
 
 AWS PCS, user data:
@@ -1835,8 +1835,8 @@ AWS PCS, user data:
 ```bash
 #!/bin/bash
 tmp="$(mktemp)" &&
-    curl -fsSL --proxy http://<proxy>:<port> https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-    bash "${tmp}" vNEXT --proxy=http://<proxy>:<port>
+    curl -fsSL --proxy http://<proxy>:<port> https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" v3.6.2 --proxy=http://<proxy>:<port>
 ```
 
 To check, on the head or login node:
@@ -1982,16 +1982,16 @@ ParallelCluster, in the `SlurmQueue` of those nodes:
 ```yaml
 CustomActions:
   OnNodeConfigured:
-    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh
+    Script: https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/post-install.sh
     Args:
-      - vNEXT
+      - v3.6.2
       - --no-gpu-profiling
 ```
 
 AWS PCS, in the node lifecycle action of those compute node groups:
 
 ```json
-"arguments": ["vNEXT", "--no-gpu-profiling"]
+"arguments": ["v3.6.2", "--no-gpu-profiling"]
 ```
 
 AWS PCS, compute node user data:
@@ -1999,8 +1999,8 @@ AWS PCS, compute node user data:
 ```bash
 #!/bin/bash
 tmp="$(mktemp)" &&
-    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-    bash "${tmp}" vNEXT --no-gpu-profiling
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/post-install.sh -o "${tmp}" &&
+    bash "${tmp}" v3.6.2 --no-gpu-profiling
 ```
 
 The installer saves the switch in
@@ -2238,8 +2238,8 @@ dcgm-exporter on GPU desktops):
 
 ```bash
 tmp="$(mktemp)" &&
-    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/vNEXT/post-install.sh -o "${tmp}" &&
-    RES_ENVIRONMENT_NAME=<your-res-env-name> bash "${tmp}" vNEXT
+    curl -fsSL https://raw.githubusercontent.com/aws-samples/aws-parallelcluster-monitoring/v3.6.2/post-install.sh -o "${tmp}" &&
+    RES_ENVIRONMENT_NAME=<your-res-env-name> bash "${tmp}" v3.6.2
 ```
 
 Always pass `RES_ENVIRONMENT_NAME` on RES desktops, as above: the installer
@@ -2279,7 +2279,7 @@ Health** shows the desktops' GPU faults when its Fleet selector is on RES.
 
 | Platform | Slurm Source | Notes |
 |----------|-------------|-------|
-| ParallelCluster 3.14–3.16 | Native OpenMetrics (slurmctld:6820) when slurmctld serves them ([3.15 and later, `MetricsType` set](#native-slurm-metrics-parallelcluster-315-and-later)); rivosinc/prometheus-slurm-exporter otherwise | AL2023, Ubuntu 22.04/24.04, RHEL 9; Amazon Linux 2 only on 3.14–3.15 (ParallelCluster 3.16 dropped it). Validated live on 3.16.4 with vNEXT, and with v3.6 after its release on Amazon Linux 2023, Ubuntu 22.04 and 24.04 and RHEL 9; on 3.16.3 with the releases from v3.2 to v3.6.1. Of 3.14 and 3.15, the last live run was v3.4.4's, on 3.15.1 with Amazon Linux 2. The table below names the release of each operating system and node role |
+| ParallelCluster 3.14–3.16 | Native OpenMetrics (slurmctld:6820) when slurmctld serves them ([3.15 and later, `MetricsType` set](#native-slurm-metrics-parallelcluster-315-and-later)); rivosinc/prometheus-slurm-exporter otherwise | AL2023, Ubuntu 22.04/24.04, RHEL 9; Amazon Linux 2 only on 3.14–3.15 (ParallelCluster 3.16 dropped it). Validated live on 3.16.4 with v3.6.2, and with v3.6 after its release on Amazon Linux 2023, Ubuntu 22.04 and 24.04 and RHEL 9; on 3.16.3 with the releases from v3.2 to v3.6.1. Of 3.14 and 3.15, the last live run was v3.4.4's, on 3.15.1 with Amazon Linux 2. The table below names the release of each operating system and node role |
 | AWS PCS (Slurm 25.11+) | Native OpenMetrics (slurmctld:6817) | Validated live on Slurm 25.11, and on 26.05 after an in-place upgrade. Both node group configurations: [standard configuration](#standard-configuration-node-lifecycle-actions) (node lifecycle actions) and [launch templates](#launch-template-configuration-user-data) (user data). Standard configuration validated live on Slurm 26.05 with login, CPU and GPU node groups on the PCS-ready DLAMI and a CPU node group on the AL2023 sample AMI. Clusters with IPv6 networking: Prometheus scrapes Slurm's metrics at the controller's IPv6 address, and nginx answers on port 443 over IPv6 as over IPv4 |
 | Amazon RES (VDI desktops) | n/a — not Slurm-managed | Add-on: desktops monitored as compute nodes via an existing ParallelCluster/PCS monitoring host; discovered by the `res:EnvironmentName` tag ([details](#2-run-the-exporters-on-the-res-desktops)). RES 2026.09 is its final release, which AWS supports until 2027-09-30: see [where Amazon RES stands](#monitoring-amazon-res-desktops) |
 
@@ -2308,16 +2308,16 @@ Each cell of this table has one of three values:
 
 | Platform | Operating system | Head or login node | Compute node | GPU compute node | Notes |
 |---|---|---|---|---|---|
-| ParallelCluster | Amazon Linux 2023, x86_64 | Validated: vNEXT | Validated: vNEXT | Validated: vNEXT | GPU nodes with a Tesla T4 |
-| ParallelCluster | Amazon Linux 2023, x86_64, a kernel without the IPv6 address family | Validated: vNEXT | Accepted, not validated | Accepted, not validated | A kernel booted with `ipv6.disable=1`: nginx listens on IPv4 only. Compute nodes run no nginx |
-| ParallelCluster | Amazon Linux 2023, arm64 | Validated: vNEXT | Validated: vNEXT | Accepted, not validated | Graviton instances: c7g.large nodes, the compute node from a custom AMI that [`build-ami.sh --arch arm64`](docs/custom-ami.md) built |
+| ParallelCluster | Amazon Linux 2023, x86_64 | Validated: v3.6.2 | Validated: v3.6.2 | Validated: v3.6.2 | GPU nodes with a Tesla T4 |
+| ParallelCluster | Amazon Linux 2023, x86_64, a kernel without the IPv6 address family | Validated: v3.6.2 | Accepted, not validated | Accepted, not validated | A kernel booted with `ipv6.disable=1`: nginx listens on IPv4 only. Compute nodes run no nginx |
+| ParallelCluster | Amazon Linux 2023, arm64 | Validated: v3.6.2 | Validated: v3.6.2 | Accepted, not validated | Graviton instances: c7g.large nodes, the compute node from a custom AMI that [`build-ami.sh --arch arm64`](docs/custom-ami.md) built |
 | ParallelCluster | Amazon Linux 2 | Validated: v3.4.4 | Accepted, not validated | Accepted, not validated | ParallelCluster 3.14 and 3.15 only. Amazon Linux 2 reached its end of support on 2026-06-30 |
-| ParallelCluster | Ubuntu 24.04 | Validated: vNEXT | Validated: v3.6 | Validated: v3.6 | Validated after the release of v3.6, on ParallelCluster 3.16.4; the head node again with vNEXT |
-| ParallelCluster | Ubuntu 22.04 | Validated: vNEXT | Validated: v3.6 | Validated: v3.6 | Validated after the release of v3.6, on ParallelCluster 3.16.4; the head node again with vNEXT. ParallelCluster's notes of 3.16.2 call it the last release that supports Ubuntu 22.04; 3.16.3 and 3.16.4 still offer it |
-| ParallelCluster | RHEL 9 | Validated: vNEXT | Validated: v3.6 | Validated: v3.6 | Validated after the release of v3.6, on ParallelCluster 3.16.4, with RHEL 9.9; the head node again with vNEXT, with SELinux enforcing |
+| ParallelCluster | Ubuntu 24.04 | Validated: v3.6.2 | Validated: v3.6 | Validated: v3.6 | Validated after the release of v3.6, on ParallelCluster 3.16.4; the head node again with v3.6.2 |
+| ParallelCluster | Ubuntu 22.04 | Validated: v3.6.2 | Validated: v3.6 | Validated: v3.6 | Validated after the release of v3.6, on ParallelCluster 3.16.4; the head node again with v3.6.2. ParallelCluster's notes of 3.16.2 call it the last release that supports Ubuntu 22.04; 3.16.3 and 3.16.4 still offer it |
+| ParallelCluster | RHEL 9 | Validated: v3.6.2 | Validated: v3.6 | Validated: v3.6 | Validated after the release of v3.6, on ParallelCluster 3.16.4, with RHEL 9.9; the head node again with v3.6.2, with SELinux enforcing |
 | ParallelCluster | Rocky Linux 9 | Accepted, not validated | Accepted, not validated | Accepted, not validated | |
 | ParallelCluster | RHEL 8, Rocky Linux 8 | Refused | Refused | Refused | |
-| AWS PCS | Amazon Linux 2023, x86_64 (the PCS sample AMI) | Validated: vNEXT | Validated: vNEXT | Accepted, not validated | |
+| AWS PCS | Amazon Linux 2023, x86_64 (the PCS sample AMI) | Validated: v3.6.2 | Validated: v3.6.2 | Accepted, not validated | |
 | AWS PCS | Ubuntu 24.04 | Validated: v3.1 | Validated: v3.1 | Validated: v3.5 | The PCS-ready DLAMI in v3.1. GPU nodes with a Tesla T4 |
 | AWS PCS | Ubuntu 22.04 | Accepted, not validated | Accepted, not validated | Accepted, not validated | |
 | AWS PCS | RHEL 10, Rocky Linux 10, Ubuntu 26.04 (custom AMIs) | Validated: v3.0 | Validated: v3.0 | Validated: v2.13 | x86_64, with a Tesla T4 on GPU nodes. [What the AMI must include](#rhel-10-rocky-linux-10-and-ubuntu-2604-on-aws-pcs) |
@@ -2443,7 +2443,7 @@ where its error shows, and how to let such a node join the cluster.
 | `nginx is not serving https://127.0.0.1/ after 60 s; another process may hold port 80 or 443` | nginx didn't start, or doesn't answer. The lines above it list the listeners on ports 80 and 443, and nginx's last log lines | Stop the process that holds the port, or take it out of the image, and run the installer again. The installer stops `apache2` itself where it holds one of these ports |
 | `nginx did not apply this run's configuration: it still runs the configuration and the certificate that it had before (no new worker process within 10 s of the reload). Its log since the reload is above. When another process holds port 80 or 443, stop it and run the installer again` | nginx took the reload, and kept the configuration of before: for example, another process holds an address that the new configuration listens on. nginx's log since the reload, with its `[emerg]` lines, and the listeners on ports 80 and 443 are above the line | Stop that process and run the installer again. Until then nginx serves what it served before the run |
 | `nginx did not reload: it still runs the configuration and the certificate it started with. See 'docker logs nginx'` | The reload command failed, for example on a configuration that nginx refuses | Read nginx's log, `sudo docker logs nginx` |
-| `Could not send SIGHUP to Prometheus (pid <pid>): 'docker exec prometheus kill -s HUP <pid>' failed, with the message above…` | Docker couldn't run `kill` in the `prometheus` container, which is how the installer has Prometheus load its configuration again. Prometheus keeps the configuration that it had. The line above is Docker's own message, or `kill`'s: for example, the container stopped at that moment | Read `sudo docker ps -a` and `sudo docker logs prometheus`, and run the installer again. A release from v3.4.2 to v3.6.1 ends with `Could not send SIGHUP to Prometheus (pid <pid>)`, after `kill: (<pid>) - Permission denied`, on an Ubuntu head node where Run Command or a Session Manager shell started the installer: upgrade to vNEXT or a later release, whose installer runs from there |
+| `Could not send SIGHUP to Prometheus (pid <pid>): 'docker exec prometheus kill -s HUP <pid>' failed, with the message above…` | Docker couldn't run `kill` in the `prometheus` container, which is how the installer has Prometheus load its configuration again. Prometheus keeps the configuration that it had. The line above is Docker's own message, or `kill`'s: for example, the container stopped at that moment | Read `sudo docker ps -a` and `sudo docker logs prometheus`, and run the installer again. A release from v3.4.2 to v3.6.1 ends with `Could not send SIGHUP to Prometheus (pid <pid>)`, after `kill: (<pid>) - Permission denied`, on an Ubuntu head node where Run Command or a Session Manager shell started the installer: upgrade to v3.6.2 or a later release, whose installer runs from there |
 | `These containers of the monitoring stack don't stay up: <containers>. …` | A container restarts or has exited | [Failed installs on compute nodes](#failed-installs-on-compute-nodes) has this line, with what to do |
 | A line that names the memory limit of Prometheus's container | The kernel may have stopped Prometheus at its memory limit | [Prometheus memory use](#prometheus-memory-use) |
 | `The monitoring stack's containers were not started or updated: <image> could not be pulled from <registry> (see 'Network requirements' in README.md)` | An image pull failed, after its attempts | The attempts and their messages are in [Failed installs on compute nodes](#failed-installs-on-compute-nodes), the hosts in [Network requirements](#network-requirements), and the proxy in [Clusters behind a proxy](#clusters-behind-a-proxy) |
@@ -2457,13 +2457,13 @@ head or login node logs which address families nginx listens on:
   on a node whose kernel has the IPv6 address family, also where IPv6 is
   switched off by a setting;
 - `[monitoring-install] This node's kernel has no IPv6 address family (booted with ipv6.disable=1, for example): nginx listens on ports 80 and 443 over IPv4 only`
-  on a kernel without it, where the releases before vNEXT didn't start
+  on a kernel without it, where the releases before v3.6.2 didn't start
   nginx. The node answers over IPv4 as any other;
 - `[monitoring-install][WARN] Could not tell whether this node's kernel has the IPv6 address family (python3 exited with <status>): nginx keeps its IPv6 listeners, and doesn't start on a kernel without that family`
   when the installer's test of the address family fails in another way.
 
 On a node whose nginx container restarts in a loop, as on such a kernel
-with a release before vNEXT, the install also logs
+with a release before v3.6.2, the install also logs
 `[monitoring-install] The nginx container is restarting, as it does when nginx can't start: it is made again, so that it starts now with this run's configuration`.
 To see the line on the address families, and the error of a reload that
 didn't take effect, on the head or login node:
